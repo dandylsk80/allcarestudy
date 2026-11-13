@@ -89,6 +89,47 @@ const DASH_SKIP_SQL = DASH_SKIP_IPS.length
   ? " AND COALESCE(ip,'') NOT IN (" + DASH_SKIP_IPS.map(function(x){ return "'" + String(x).replace(/[^0-9a-fA-F.:]/g, "") + "'"; }).join(",") + ") "
   : "";
 
+/* ===== 따로 기록되는 사이트(별도 D1) =====
+   통합 events 로 기록을 보내지 않고 자기 D1 에만 클릭(clicks)·상담 접수(leads)를 남기는 사이트 1곳을 대시보드에서 같이 본다.
+   - 바인딩 XDB 는 읽기(SELECT)만 한다. 그 사이트 쪽 코드는 손대지 않고, 그 사이트에서 이 워커로 오는 요청도 없다.
+   - 이름·주소는 시크릿 XSITE(JSON: key,name,domain,since)에서 읽는다. 소스와 로그인 전 화면·응답에는 두지 않는다.
+   - 방문(view) 기록은 없다. XDB·XSITE 중 하나라도 없으면 아무것도 하지 않는다. 조회가 실패해도 기존 대시보드는 그대로 나온다. */
+function xMeta(env) {
+  try {
+    if (!env || !env.XDB || !env.XSITE) return null;
+    const m = JSON.parse(env.XSITE);
+    if (!m || !m.key || !m.name) return null;
+    return { key: String(m.key), name: String(m.name), domain: String(m.domain || ''), since: String(m.since || '') };
+  } catch (e) { return null; }
+}
+function xq(env, sql) {
+  if (!/^\s*SELECT\s/i.test(sql) || sql.indexOf(';') >= 0) throw new Error('XDB 는 읽기 전용');
+  return env.XDB.prepare(sql);
+}
+/* clicks.src 는 한글 라벨로 저장돼 있다 → 대시보드 열(naver·daum·google·ai·etc)로 읽는다. 직접 접속·사이트 안 이동은 '' */
+const X_K = "CASE WHEN src LIKE 'AI%' THEN 'ai' WHEN src LIKE '네이버%' THEN 'naver' WHEN src = '구글' THEN 'google'"
+  + " WHEN src LIKE '다음%' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN src LIKE '다음%' THEN 'daum'"
+  + " WHEN COALESCE(src,'') IN ('','직접 접속','사이트 안 이동') THEN '' ELSE 'etc' END";
+async function xRecent(env, m, sinceIso, upto) {
+  const c = await xq(env, "SELECT at ts, kind type, page, " + X_K + " k FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " ORDER BY at DESC LIMIT 50").bind(sinceIso, upto).all();
+  const l = await xq(env, "SELECT at ts, page FROM leads WHERE at >= ? AND at < ? ORDER BY at DESC LIMIT 50").bind(sinceIso, upto).all();
+  const out = (c.results || []).map(function (r) { return { site: m.key, type: r.type, page: r.page, ts: r.ts, k: r.k || '', x: 1 }; })
+    .concat((l.results || []).map(function (r) { return { site: m.key, type: 'contact', page: r.page, ts: r.ts, k: null, x: 1 }; }));
+  out.sort(function (a, b) { return a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0; });
+  return out.slice(0, 50);
+}
+async function xSummary(env, sinceIso, upto) {
+  const m = xMeta(env);
+  if (!m) return null;
+  try {
+    const c = await xq(env, "SELECT kind type, COUNT(*) cnt, COUNT(DISTINCT COALESCE(NULLIF(ip,''),dev)) uniq FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " GROUP BY kind").bind(sinceIso, upto).all();
+    const l = await xq(env, "SELECT COUNT(*) cnt, COUNT(DISTINCT phone) uniq FROM leads WHERE at >= ? AND at < ?").bind(sinceIso, upto).first();
+    const rows = (c.results || []).filter(function (r) { return r.type === 'tel' || r.type === 'sms'; });
+    rows.push({ type: 'contact', cnt: (l && l.cnt) || 0, uniq: (l && l.uniq) || 0 });
+    return { key: m.key, name: m.name, domain: m.domain, since: m.since, rows: rows, recent: await xRecent(env, m, sinceIso, upto) };
+  } catch (e) { return { key: m.key, name: m.name, domain: m.domain, since: m.since, rows: [], recent: [], err: String(e).slice(0, 120) }; }
+}
+
 /* ===== 생성형 AI 유입 판별 =====
    ref(리퍼러 호스트) 또는 utm_source/ref 쿼리값에 AI 서비스가 있으면
    source 를 'ai' 로, 세부 서비스명은 keyword 자리에 넣는다. */
@@ -8721,7 +8762,8 @@ th{color:#64748b;font-weight:600}
 .srct th:first-child,.srct td:first-child{text-align:left}
 .srct td:first-child a{color:#1d4ed8;cursor:pointer;text-decoration:none;font-weight:600}
 .srct td.tot,.srct th.tot{font-weight:800;background:#f8fafc}
-.srct tfoot td{font-weight:800;border-top:2px solid #cbd5e1;background:#f8fafc}
+.srct tfoot td,.srct tbody.ft td{font-weight:800;border-top:2px solid #cbd5e1;background:#f8fafc}
+.sitesel{border:1px solid #e2e8f0;background:#fff;color:#334155;padding:5px 8px;border-radius:7px;font-size:12px;max-width:170px}
 .srct .z{color:#cbd5e1}
 .srct .up{color:#16a34a;font-size:11px;margin-left:3px}
 .srct .dn{color:#dc2626;font-size:11px;margin-left:3px}
@@ -8769,6 +8811,7 @@ th{color:#64748b;font-weight:600}
   <div class="chart">
     <div class="chhead"><h3>기간별 추이</h3>
       <div id="trendTabs">
+        <select id="trendSite" class="sitesel" onchange="loadTrend(TRENDRANGE,null)"><option value="">전체</option></select>
         <button data-r="7d" onclick="loadTrend('7d',this)">7일</button>
         <button data-r="30d" class="on" onclick="loadTrend('30d',this)">30일</button>
         <button data-r="90d" onclick="loadTrend('90d',this)">90일</button>
@@ -8776,6 +8819,7 @@ th{color:#64748b;font-weight:600}
     </div>
     <div class="chlegend" id="trendLegend"></div>
     <div id="chTrend"></div>
+    <div class="chnote" id="trendNote" style="display:none"></div>
   </div>
   <div class="chart">
     <div class="chhead"><h3>카테고리별 비교</h3></div>
@@ -8801,7 +8845,7 @@ th{color:#64748b;font-weight:600}
     <div class="chnote">상단 기간 탭과 별개로 동작합니다. 조회수·전환율은 같은 기간의 view 기준입니다.</div>
   </div>
   <div class="hist">
-    <h3 style="font-size:14px;margin-bottom:12px">최근 전환 이력 (최대 50건)</h3>
+    <div class="chhead" style="margin-bottom:12px"><h3 style="font-size:14px">최근 전환 이력 (최대 50건)</h3><select id="histSite" class="sitesel" onchange="loadHist()"><option value="">전체</option></select></div>
     <table><thead><tr><th>시간</th><th>사이트</th><th>전환</th><th>페이지</th><th>유입</th></tr></thead><tbody id="hist"></tbody></table>
   </div>
 </div>
@@ -8847,11 +8891,29 @@ var SITE_GROUP_ERR=(function(){var e=[],gk={},i,k,seen={};for(i=0;i<SITE_GROUP_O
   if(e.length&&window.console)console.error('[SITE_GROUP]',e);return e;})();
 var SITE_NAME={};for(var _i=0;_i<SITE_LIST.length;_i++)SITE_NAME[SITE_LIST[_i][1]]=SITE_LIST[_i][2];
 function siteLabel(s){return SITE_NAME[s]||s;}
+/* 따로 기록되는 사이트(별도 D1) — 이름·주소는 로그인 뒤 응답(d.x)으로만 받는다. 방문 기록이 없어 못 채우는 칸은 – */
+var XS=null,SELDONE=0,LASTREC=[];
+function fillSiteSel(){if(SELDONE)return;SELDONE=1;var o='<option value="">전체</option>',i;
+  for(i=0;i<SITE_LIST.length;i++)o+='<option value="'+esc(SITE_LIST[i][1])+'">'+esc(SITE_LIST[i][2])+'</option>';
+  if(XS)o+='<option value="'+esc(XS.key)+'">'+esc(XS.name)+'</option>';
+  document.getElementById('trendSite').innerHTML=o;document.getElementById('histSite').innerHTML=o;}
+function refLabel(e){if(e.x)return e.k==null?'–':(e.k?srcLabel(e.k):'직접');
+  return e.ref?(/chatgpt|openai|perplexity|gemini|claude|copilot/i.test(e.ref)?'AI':e.ref.indexOf('naver')>=0?'네이버':e.ref.indexOf('google')>=0?'구글':e.ref.indexOf('daum')>=0?'다음':'기타'):'직접';}
+function renderHist(rec){var hh='';
+  for(var j=0;j<rec.length;j++){var e=rec[j];var tl=e.x?(e.type==='tel'?'전화 클릭':e.type==='sms'?'문자 클릭':'상담 접수'):typeLabel(e.type);
+    hh+='<tr><td>'+kstTime(e.ts)+'</td><td>'+esc(siteLabel(e.site))+'</td><td><span class="tag '+esc(e.type)+'">'+esc(tl)+'</span></td><td>'+esc(e.page||'')+'</td><td>'+refLabel(e)+'</td></tr>';}
+  document.getElementById('hist').innerHTML=hh||'<tr><td colspan="5" style="color:#9ca3af">이력 없음</td></tr>';}
+function loadHist(){var s=document.getElementById('histSite').value;if(!s){renderHist(LASTREC);return;}
+  document.getElementById('hist').innerHTML='<tr><td colspan="5" style="color:#9ca3af">불러오는 중…</td></tr>';
+  fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,range:CURRANGE,op:'recent',site:s})})
+  .then(function(r){return r.json();}).then(function(d){renderHist(d.ok?(d.rows||[]):[]);}).catch(function(){renderHist([]);});}
 function load(range,btn){
   fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,range:range})})
   .then(function(r){return r.json();}).then(function(d){
     if(!d.ok){document.getElementById('err').style.display='block';return;}
     CURRANGE=range;
+    if(d.x&&d.x.key){XS=d.x;SITE_NAME[XS.key]=XS.name;if(XS.domain)SITE_DOMAIN[XS.key]=XS.domain;}
+    fillSiteSel();
     document.getElementById('login').style.display='none';
     document.getElementById('dash').style.display='block';
     if(btn){var bs=document.querySelectorAll('.tabs button');for(var i=0;i<bs.length;i++)bs[i].className='';btn.className='on';}
@@ -8885,10 +8947,9 @@ function load(range,btn){
     if(TRENDDATA===null) loadTrend(TRENDRANGE, document.querySelector('#trendTabs button.on'));
     if(!CONVLOADED){CONVLOADED=1;loadConv(CONVRANGE,null);}
     if(!SRCLOADED){SRCLOADED=1;loadSrc(SRCRANGE,null);}
-    var rec=d.recent||[];var hh='';
-    for(var j=0;j<rec.length;j++){var e=rec[j];var tm=kstTime(e.ts);
-      hh+='<tr><td>'+tm+'</td><td>'+siteLabel(e.site)+'</td><td><span class="tag '+esc(e.type)+'">'+typeLabel(e.type)+'</span></td><td>'+esc(e.page||'')+'</td><td>'+(e.ref?(/chatgpt|openai|perplexity|gemini|claude|copilot/i.test(e.ref)?'AI':e.ref.indexOf('naver')>=0?'네이버':e.ref.indexOf('google')>=0?'구글':e.ref.indexOf('daum')>=0?'다음':'기타'):'직접')+'</td></tr>';}
-    document.getElementById('hist').innerHTML=hh||'<tr><td colspan="5" style="color:#9ca3af">이력 없음</td></tr>';
+    LASTREC=(d.recent||[]).concat(XS&&XS.recent?XS.recent:[]);
+    LASTREC.sort(function(a,b){return a.ts<b.ts?1:a.ts>b.ts?-1:0;});LASTREC=LASTREC.slice(0,50);
+    if(document.getElementById('histSite').value)loadHist();else renderHist(LASTREC);
   }).catch(function(){document.getElementById('err').style.display='block';});
 }
 
@@ -8926,9 +8987,20 @@ function loadSrc(range,btn){
       h+='<tr class="grow" data-g="'+g+'"><td><span class="gtog">'+(SRCOPEN[g]?'▾':'▸')+'</span>'+esc(G[1])+' <span class="gn">'+G[2].length+'곳</span></td>';
       for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];h+=cell(gc[k]||0,gp[k]||0);sc[k]=(sc[k]||0)+(gc[k]||0);sp[k]=(sp[k]||0)+(gp[k]||0);}
       h+=cell(gtc,gtp,'tot')+'</tr>'+body;stc+=gtc;stp+=gtp;}
-    h+='</tbody><tfoot><tr><td>전체 합계</td>';
+    var xh='';
+    if(d.x&&XS){var xg=SRCGROUPS.length,xc={tel:{},sms:{}},xp={tel:{},sms:{}},xt={tel:[0,0],sms:[0,0]},lc=0,lp=0,xr,xi,xm;
+      for(i=0;i<d.x.rows.length;i++){xr=d.x.rows[i];if(!xc[xr.type])continue;xi=xr.per==='c'?0:1;xt[xr.type][xi]+=xr.cnt;if(xr.k){xm=xi?xp:xc;xm[xr.type][xr.k]=(xm[xr.type][xr.k]||0)+xr.cnt;}}
+      for(i=0;i<d.x.lead.length;i++){if(d.x.lead[i].per==='c')lc+=d.x.lead[i].cnt;else lp+=d.x.lead[i].cnt;}
+      var xtr='<tr class="srow" data-g="'+xg+'" style="display:'+(SRCOPEN[xg]?'table-row':'none')+'"><td style="padding-left:22px">';
+      var xsub=function(nm,ty){var t=xtr+nm+'</td>';for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];t+=cell(xc[ty][k]||0,xp[ty][k]||0);}return t+cell(xt[ty][0],xt[ty][1],'tot')+'</tr>';};
+      var xdash=function(nm,last){var t=xtr+nm+'</td>';for(j=0;j<SRCCOLS.length;j++)t+='<td class="z">–</td>';return t+last+'</tr>';};
+      xh='<tbody><tr class="grow" data-g="'+xg+'"><td><span class="gtog">'+(SRCOPEN[xg]?'▾':'▸')+'</span>'+esc(XS.name)+' <span class="gn">방문 기록 없음 · 클릭 기준</span></td>';
+      for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];xh+=cell((xc.tel[k]||0)+(xc.sms[k]||0),(xp.tel[k]||0)+(xp.sms[k]||0));}
+      xh+=cell(xt.tel[0]+xt.sms[0]+lc,xt.tel[1]+xt.sms[1]+lp,'tot')+'</tr>';
+      xh+=xdash('방문자','<td class="tot z">–</td>')+xsub('전화 클릭','tel')+xsub('문자 클릭','sms')+xdash('상담 접수',cell(lc,lp,'tot'))+'</tbody>';}
+    h+='</tbody><tbody class="ft"><tr><td>전체 합계</td>';
     for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];h+='<td>'+(sc[k]||0)+srcDelta(sc[k]||0,sp[k]||0)+'</td>';}
-    h+='<td class="tot">'+stc+srcDelta(stc,stp)+'</td></tr></tfoot></table>';
+    h+='<td class="tot">'+stc+srcDelta(stc,stp)+'</td></tr></tbody>'+xh+'</table>';
     document.getElementById('srcTable').innerHTML=h;
     var as=document.querySelectorAll('#srcTable a[data-vsite]');
     for(i=0;i<as.length;i++) as[i].onclick=function(){openVisits(this.getAttribute('data-vsite'));};
@@ -8936,7 +9008,7 @@ function loadSrc(range,btn){
     for(i=0;i<gs.length;i++) gs[i].onclick=function(){var g=+this.getAttribute('data-g');SRCOPEN[g]=!SRCOPEN[g];
       var rs=document.querySelectorAll('#srcTable tr.srow[data-g="'+g+'"]');for(var x=0;x<rs.length;x++)rs[x].style.display=SRCOPEN[g]?'table-row':'none';
       this.querySelector('.gtog').textContent=SRCOPEN[g]?'▾':'▸';};
-    document.getElementById('srcNote').innerHTML=esc(d.label)+' · 사람 방문만(봇 제외) · 같은 사이트 안 이동과 직접 방문은 빼고 외부에서 들어온 첫 방문만 셉니다 · ▲▼는 '+esc(d.prevLabel)+' 대비 · 그룹 줄을 누르면 사이트가 펼쳐지고, 사이트 이름을 누르면 방문 상세가 열립니다 · 기타 = 빙·카카오톡·그 밖의 사이트.';
+    document.getElementById('srcNote').innerHTML=esc(d.label)+' · 사람 방문만(봇 제외) · 같은 사이트 안 이동과 직접 방문은 빼고 외부에서 들어온 첫 방문만 셉니다 · ▲▼는 '+esc(d.prevLabel)+' 대비 · 그룹 줄을 누르면 사이트가 펼쳐지고, 사이트 이름을 누르면 방문 상세가 열립니다 · 기타 = 빙·카카오톡·그 밖의 사이트.'+(xh?' · 맨 아래 묶음은 방문 기록이 없는 사이트라 전화·문자 버튼을 누른 사람이 들어온 경로를 셉니다(합계에는 직접 접속·상담 접수 포함, 전체 합계에는 넣지 않음).':'');
   }).catch(function(){document.getElementById('srcTable').innerHTML='<div class="chmuted">불러오지 못했습니다.</div>';});
 }
 function loadConv(range,btn){
@@ -9063,8 +9135,11 @@ function loadTrend(range,btn){
   TRENDRANGE=range;
   if(btn){var bs=document.querySelectorAll('#trendTabs button');for(var q=0;q<bs.length;q++)bs[q].className='';btn.className='on';}
   var el=document.getElementById('chTrend');if(el)el.innerHTML='<div class="chmuted">불러오는 중…</div>';
-  fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,range:range,op:'series'})})
+  var tsel=document.getElementById('trendSite'),tsv=tsel?tsel.value:'';
+  fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,range:range,op:'series',site:tsv})})
   .then(function(r){return r.json();}).then(function(d){
+    var tn=document.getElementById('trendNote');
+    if(tn){if(d.ok&&d.nov){tn.style.display='block';tn.textContent='이 사이트는 방문 기록이 없어 방문자 선은 – 입니다. 전화·문자 클릭과 상담 접수만 그립니다.';}else tn.style.display='none';}
     if(!d.ok){TRENDDATA={days:[],series:[]};drawTrend();return;}
     var rows=d.rows||[],map={},dset={},i;
     for(i=0;i<rows.length;i++){var r=rows[i];if(!map[r.d])map[r.d]={};map[r.d][r.type]=r.cnt;dset[r.d]=1;}
@@ -9073,6 +9148,7 @@ function loadTrend(range,btn){
       while(cur<=end){full.push(cur.toISOString().slice(0,10));cur=new Date(cur.getTime()+86400000);}}
     var series=[];
     for(i=0;i<CH_KEYS.length;i++){var k=CH_KEYS[i],vals=[];
+      if(d.nov&&k==='view')continue;
       for(var m=0;m<full.length;m++)vals.push((map[full[m]]&&map[full[m]][k])||0);
       series.push({name:CH_NAMES[k],color:CH_COLORS[k],vals:vals});}
     TRENDDATA={days:full,series:series};drawTrend();
@@ -11923,7 +11999,16 @@ const ALLCARE_WORKER = {
               + " WHEN source='daum' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN source='daum' THEN 'daum' WHEN source='etc' THEN 'etc' ELSE '' END";
             const mx = await env.DB.prepare("SELECT site, " + SK + " k, CASE WHEN ts >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?"
               + DASH_SKIP_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
-            return new Response(JSON.stringify({ok:true, op:'srcmatrix', range, label, prevLabel, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], rows:(mx.results||[]).filter(x => x.k)}), { headers: { 'Content-Type':'application/json' } });
+            /* 따로 기록되는 사이트: 방문 기록이 없어 전화·문자 클릭이 들어온 경로와 상담 접수 수만 준다 */
+            let xm = null;
+            if (xMeta(env)) {
+              try {
+                const xc = await xq(env, "SELECT kind type, " + X_K + " k, CASE WHEN at >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " GROUP BY kind, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
+                const xl = await xq(env, "SELECT CASE WHEN at >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM leads WHERE at >= ? AND at < ? GROUP BY per").bind(iso(cs), iso(ps), iso(ce)).all();
+                xm = { rows: xc.results || [], lead: xl.results || [] };
+              } catch (e) { xm = null; }
+            }
+            return new Response(JSON.stringify({ok:true, op:'srcmatrix', range, label, prevLabel, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], rows:(mx.results||[]).filter(x => x.k), x: xm}), { headers: { 'Content-Type':'application/json' } });
           }
           let q;
           if (b.op === 'migrate') {
@@ -11988,7 +12073,23 @@ const ALLCARE_WORKER = {
             // ts 는 UTC ISO 문자열이다. SQLite 가 확실히 파싱하도록 'T'/'Z' 를 없앤 뒤
             // +9시간을 더해 KST 기준 날짜로 묶는다 (대시보드의 '오늘' 경계와 맞춘다).
             const DAY = "substr(datetime(replace(replace(ts,'T',' '),'Z',''),'+9 hours'),1,10)";
-            q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " GROUP BY d, type ORDER BY d").bind(sinceIso, upto).all();
+            const XM = xMeta(env);
+            if (b.site && XM && b.site === XM.key) {
+              /* 따로 기록되는 사이트: 클릭·상담 접수만 있다(방문 기록 없음 → nov) */
+              const XD = "substr(datetime(replace(replace(at,'T',' '),'Z',''),'+9 hours'),1,10)";
+              const xc = await xq(env, "SELECT " + XD + " d, kind type, COUNT(*) cnt FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " GROUP BY d, kind ORDER BY d").bind(sinceIso, upto).all();
+              const xl = await xq(env, "SELECT " + XD + " d, 'contact' type, COUNT(*) cnt FROM leads WHERE at >= ? AND at < ? GROUP BY d ORDER BY d").bind(sinceIso, upto).all();
+              return new Response(JSON.stringify({ok:true, op:'series', nov:true, rows:(xc.results||[]).concat(xl.results||[])}), { headers: { 'Content-Type':'application/json' } });
+            }
+            if (b.site) q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " AND site = ? GROUP BY d, type ORDER BY d").bind(sinceIso, upto, String(b.site)).all();
+            else q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " GROUP BY d, type ORDER BY d").bind(sinceIso, upto).all();
+          } else if (b.op === 'recent') {
+            /* 최근 전환 이력 — 사이트 하나만 골라 볼 때 */
+            const XM = xMeta(env);
+            if (XM && b.site === XM.key) {
+              return new Response(JSON.stringify({ok:true, op:'recent', rows: await xRecent(env, XM, sinceIso, upto)}), { headers: { 'Content-Type':'application/json' } });
+            }
+            q = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " AND site = ? AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto, String(b.site || '')).all();
           } else if (b.op === 'direct') {
             // 유입경로가 direct 인 view 트래픽을 IP·UA·페이지로 쪼개 본다 (봇 판별용)
             const SRC = b.src || 'direct';
@@ -12012,12 +12113,13 @@ const ALLCARE_WORKER = {
           rows = await env.DB.prepare("SELECT site, type, COUNT(*) as cnt, COUNT(DISTINCT ip) as uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " GROUP BY site, type").bind(sinceIso, upto).all();
           recent = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto).all();
         }
-        return new Response(JSON.stringify({ok:true, rows: rows.results||[], recent: recent.results||[]}), { headers: { 'Content-Type':'application/json' } });
+        const xs = await xSummary(env, sinceIso, upto);
+        return new Response(JSON.stringify({ok:true, rows: rows.results||[], recent: recent.results||[], x: xs}), { headers: { 'Content-Type':'application/json' } });
       } catch(e) {
         return new Response(JSON.stringify({ok:false, error:String(e)}), { headers: { 'Content-Type':'application/json' } });
       }
     }
-    if (path === '/dashboard') return new Response(makeDashboardPage(), { headers: { 'Content-Type':'text/html; charset=utf-8' } });
+    if (path === '/dashboard') return new Response(makeDashboardPage(), { headers: { 'Content-Type':'text/html; charset=utf-8', 'X-Robots-Tag':'noindex, nofollow', 'Cache-Control':'no-store' } });
     /* 정보성 글 — 지역 슬러그 판정보다 앞에 둔다.
        목록은 POSTS_CACHE 와 같은 5분으로 맞춘다(더 길면 새 글이 늦게 보인다). */
     if (path === '/post' || path === '/post/') {
