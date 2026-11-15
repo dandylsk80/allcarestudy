@@ -8972,6 +8972,7 @@ function loadSrc(range,btn){
     var cur={},prev={},i,j,k;
     for(i=0;i<SITE_LIST.length;i++){cur[SITE_LIST[i][1]]={};prev[SITE_LIST[i][1]]={};}
     for(i=0;i<d.rows.length;i++){var r=d.rows[i];var m=r.per==='c'?cur:prev;if(!m[r.site])continue;m[r.site][r.k]=(m[r.site][r.k]||0)+r.cnt;}
+    /* 따로 기록되는 사이트 묶음은 0건이어도, 조회가 실패해도(d.x 없음) 항상 맨 아래에 보인다. */
     /* 그룹·사이트 순서 고정(합계순 정렬 없음). 그룹 줄을 누르면 사이트가 펼쳐지고 다시 누르면 접힌다. 전체 합계 줄은 항상 보인다. */
     var row=function(m,sk,kk){return (m[sk]&&m[sk][kk])||0;};
     var cell=function(c,p,cls){return '<td'+(cls?' class="'+cls+'"':(c?'':' class="z"'))+'>'+c+srcDelta(c,p)+'</td>';};
@@ -8988,13 +8989,13 @@ function loadSrc(range,btn){
       for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];h+=cell(gc[k]||0,gp[k]||0);sc[k]=(sc[k]||0)+(gc[k]||0);sp[k]=(sp[k]||0)+(gp[k]||0);}
       h+=cell(gtc,gtp,'tot')+'</tr>'+body;stc+=gtc;stp+=gtp;}
     var xh='';
-    if(d.x&&XS){var xg=SRCGROUPS.length,xc={tel:{},sms:{}},xp={tel:{},sms:{}},xt={tel:[0,0],sms:[0,0]},lc=0,lp=0,xr,xi,xm;
-      for(i=0;i<d.x.rows.length;i++){xr=d.x.rows[i];if(!xc[xr.type])continue;xi=xr.per==='c'?0:1;xt[xr.type][xi]+=xr.cnt;if(xr.k){xm=xi?xp:xc;xm[xr.type][xr.k]=(xm[xr.type][xr.k]||0)+xr.cnt;}}
-      for(i=0;i<d.x.lead.length;i++){if(d.x.lead[i].per==='c')lc+=d.x.lead[i].cnt;else lp+=d.x.lead[i].cnt;}
+    if(XS){var DX=d.x||{rows:[],lead:[]},xg=SRCGROUPS.length,xc={tel:{},sms:{}},xp={tel:{},sms:{}},xt={tel:[0,0],sms:[0,0]},lc=0,lp=0,xr,xi,xm;
+      for(i=0;i<DX.rows.length;i++){xr=DX.rows[i];if(!xc[xr.type])continue;xi=xr.per==='c'?0:1;xt[xr.type][xi]+=xr.cnt;if(xr.k){xm=xi?xp:xc;xm[xr.type][xr.k]=(xm[xr.type][xr.k]||0)+xr.cnt;}}
+      for(i=0;i<DX.lead.length;i++){if(DX.lead[i].per==='c')lc+=DX.lead[i].cnt;else lp+=DX.lead[i].cnt;}
       var xtr='<tr class="srow" data-g="'+xg+'" style="display:'+(SRCOPEN[xg]?'table-row':'none')+'"><td style="padding-left:22px">';
       var xsub=function(nm,ty){var t=xtr+nm+'</td>';for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];t+=cell(xc[ty][k]||0,xp[ty][k]||0);}return t+cell(xt[ty][0],xt[ty][1],'tot')+'</tr>';};
       var xdash=function(nm,last){var t=xtr+nm+'</td>';for(j=0;j<SRCCOLS.length;j++)t+='<td class="z">–</td>';return t+last+'</tr>';};
-      xh='<tbody><tr class="grow" data-g="'+xg+'"><td><span class="gtog">'+(SRCOPEN[xg]?'▾':'▸')+'</span>'+esc(XS.name)+' <span class="gn">방문 기록 없음 · 클릭 기준</span></td>';
+      xh='<tbody><tr class="grow" data-g="'+xg+'"><td><span class="gtog">'+(SRCOPEN[xg]?'▾':'▸')+'</span>'+esc(XS.name)+' <span class="gn">방문 기록 없음 · 클릭 기준'+(d.x?'':' · 조회 실패')+'</span></td>';
       for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];xh+=cell((xc.tel[k]||0)+(xc.sms[k]||0),(xp.tel[k]||0)+(xp.sms[k]||0));}
       xh+=cell(xt.tel[0]+xt.sms[0]+lc,xt.tel[1]+xt.sms[1]+lp,'tot')+'</tr>';
       xh+=xdash('방문자','<td class="tot z">–</td>')+xsub('전화 클릭','tel')+xsub('문자 클릭','sms')+xdash('상담 접수',cell(lc,lp,'tot'))+'</tbody>';}
