@@ -100,6 +100,13 @@ const DASH_SKIP_SQL = DASH_SKIP_IPS.length
 const BOT_PROXY_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
 let BOT_SQL = " AND NOT (type = 'view' AND COALESCE(ua,'') = '" + BOT_PROXY_UA + "') ";
 let BOT_SQL_AT = 0;
+/* ===== 대시보드 집계 제외 — 기록할 때 국가 필터가 없는 사이트 (2026-11-25) =====
+   다른 워커는 skipViewCf 에서 cf.country !== "KR" 인 view 를 기록하지 않는데, globaltalkup 은
+   2026-09-07 d5762f4 "해외 대상 사이트라 KR 외 방문자도 view 로 센다" 로 그 줄을 뺐다. 실제로는 한국인 대상
+   사이트(2026-11-25 사용자 확인)라 대시보드에서 똑같이 맞춘다. 워커·원본 기록은 그대로 두고 조회할 때만 거른다.
+   events 에 국가 열이 없으므로 IP 로 판정(isKrIp). IP 가 비어 있으면 다른 워커의 "cf 없으면 기록" 과 같게 남긴다. */
+const GEO_NOCC_SITES = ["globaltalkup"];
+let GEO_SQL = "";
 const KR4_ENC = "af1mo.1ekg,5m9s.5m9s,2yr5s.mh34,2hwcg.2t4w,wb28.1ekg,8feo.1vf9c,3bvaww.iyo,4wzk.5m9s,xpmo.2hwcg,19ngg.23uo,b8jk.1ekg,22vwg.35s,j4zk.1ekg,3dt91c.sg,35s.1ekg,1acqo.1ekg,2czcw.cn4,59mo.3if4,bri8.6bk,1ekg.1ekg,2t4w.pa8,cn4.2ghs,cn4.2t4w,35s0.pa8,23uo.1ekg,pa8.cn4,1beo0.xpmo,1vf9c.b8jk,lf5s.cn4,29etxc.2t4w,sk7pc.5m9s,b8jk.mh34,34dfk.mh34,pa800.1k6ps,1brb4.1ekg,fi800.sg,49a8.1kw,1log.sg,i68.sg,1ds0.sg,e80.1kw,q2o.sg,etc0.1kw,1ekg.sg,1ybk.sg,3u9s.sg,4qo.sg,yrk.sg,glc.sg,3z0g.sg,pa8.sg,740.sg,9hc.sg,4veo.sg,1ekg.1kw,ci9ds.1kw,sg.sg,35s.sg,1uxvk.6bk,6bk.3y8,pa8.1kw,1tkw.sg,1iio.sg,20ow.sg,3if4.sg,xz4.1kw,1wqo.sg,5yww.sg,x6o.sg,4qxhc.sg,1c74.sg,i68.sg,1mgw.1kw,1kw.sg,u7dvk.1ekg,8feo.5m9s,5m9s.mh34,pa80.sg,2dc.9hc,cn4.cn4,7dhc.b8jk,2iy9s.6bk,ifpc.2mtc,mneo.mh34,1g7pc.e8,wem8.pa8,23uo.11xc,pa8.cn4,8s1s.pa8,pa8.1ekg,8feo.1ekg,292w3k.1ekg,1diio.cn4,94ow.b8jk,5uyo.sg,44jk.6bk,kpvk.2t4w,mh34.b8jk,f3ls.cn4,1ekg.5m9s,1ekg.pa8,1r7k.cn4,yrk.1kw,e80.5m9s,13bwg.1r7k,3v28.1ekg,1is5c.mh34,mh34.18y68,24wlc.cn4,2ghs0.1ekg,11xc.cn4,pa8.cn4,1apds.2t4w,aatxc.2t4w,2598g.iyo,acxs.cn4,vls.6bk,cq9s.sg,o4cg.gutc,59mo.cn4,xpmo.jny8,e1og.mh34,57sao.35s,6bk.6bk,1r7k.iyo,6bk.6bk,6bk.b8jk,rbfuo.35s,7jqayo.74,2ijrwg.1kw,35s.6bk,211j4.6bk,2a68.pa8,x0cg.1ekg,u77k.pa8,3wgsg.1ekg,18y68.1ekg,jny8.1ekg,a9udc.sg,sg.sg,sg.sg,12ps.sg,1g5c.sg,iyo.sg,4qo.1kw,13i8.sg,2dc.sg,zk0.sg,sg.sg,35s.sg,dfk.sg,m4g.sg,uf4.e8,a9s.sg,lc0.sg,ow0.74,b9c.sg,i68.sg,16o0.sg,npc.sg,buo.sg,35s.sg,1kw.sg,dfk.sg,mww.sg,1ds0.1kw,a9s.sg,kjk.sg,87i8.sg,1c74.sg,1s00.sg,1kw.sg,1hq8.sg,m4g.1kw,yrk.sg,1fcw.sg,3egw.sg,35s.sg,we8.1kw,311c.sg,9hc.sg,7wg.sg,191c.sg,8ydc.sg,1g5c.sg,4bnk.e8,o3k.sg,q2o.74,av4.sg,7zls.sg,1czk.sg,2328.2dc,sg.3y8,740.35s,13i8.sg,wsg.74,162o.sg,16gw.74,u0w.sg,2328.sg,3bb4.sg,16o0.1kw,cn4.sg,2zgg.sg,5dkw.1kw,nb4.e8,1log.sg,9hc.1kw,3dog.e8,46io.sg,4ni8.sg,1n9c.e8,1e68.sg,84cg.sg,16o0.sg,1s00.sg,4pa8.74,6ps.sg,iry8.74,1s74.1kw,19ts.sg,3rwg.sg,6znk.74,c1s.sg,3if4.sg,7shs.e8,7i8.sg,2br4.sg,1fcw.sg,1534.sg,wsg.e8,sg0.sg,glc.sg,2mtc.sg,2oe8.sg,npc.1kw,2i2o.e8,6y2o.e8,lq8.e8,6bk.e8,ikg.sg,9vk.e8,12bk.sg,c8w.e8,xkw.e8,1xj4.e8,8ow.e8,iyo.e8,lc0.e8,2eio.e8,17gg.e8,4ykg.e8,iyo.74,74.e8,7wg.e8,3bpc.e8,42yo.e8,251c.e8,9hc.e8,2j9c.e8,1xxc.e8,1nnk.e8,ow0.e8,28lc.e8,3l6o.e8,1fr4.e8,b280.e8,3aio.e8,8ow.e8,5u68.e8,e8.e8,o3k.e8,562o.e8,nb4.e8,e80.e8,1af4.74,8iyo.sg,rnk.sg,fuv4.e8,8ow0.sg,i68.sg,3y8.1kw,1k3k.sg,buo.sg,1ou8.sg,1p8g.e8,2jnk.1kw,1kw.e8,14ow.1kw,9i4g.1kw,35s.sg,4irk.sg,10cg.sg,3y8.sg,1gxs.sg,3if4.sg,1hq8.sg,2rk0.sg,2mtc.sg,mww.sg,npc.1kw,7wg.sg,35s.sg,1jb4.sg,740.sg,29ds.sg,yrk.sg,vls.sg,2i2o.sg,m4g.sg,buo.sg,1am8.sg,1kw.sg,ohs.sg,yrk.sg,37cw.sg,229s.sg,fsw.sg,zk0.sg,1fcw.sg,kensw.pa8,3c3k0.b8jk,5b18g.mh34,u4r28.cn4,1ekg.pa8,2t4w.b8jk,pla8.e80,pa8.cn4,6bk.vls,bev4.6bk,pa8.4kcg,s3cw.5m9s,5yww.cn4,2dc.sg,lslc.sg,kjk.pa8,4qo.1kw,fsw.fsw,2s2yo.6bk,6bk.cn4,9hc0.cn4,2c3r4.35s,3h3pc.cn4,2wao.9hc,x0cg.cn4,1ds0.sg,zgu8.pa8,21qtc.pa8,1tbeo.2t4w,1kw0.1kw,4660w.9hc,cn4.pa8,47pc.2t4w,13bwg.47pc,6bk.6bk,gi68.6bk,vls.cn4,fg8w.11xc,3v28.pa8,yrk.1kw,3k00.cn4,35s.35s,6bk.cn4,47pc.1vf9c,6o74.6bk,l8u8.1kw0,188w.1ekg,1ekg.b8jk,1mzuo.cn4,f3ls.6bk,bri8.fsw,9hc.pa8,uy2o.1kw,9hc.6bk,9b0g.cn4,cn4.1kw0,e80.sg,2oohs.6bk,6bk.23uo,2cmps.cn4,6rcw.35s,vls.23uo,n6dc.2t4w,2m41s.11xc,cn4.6bk,35s.35s,cn4.pa8,6bk.6bk,9hc.35s,ssn4.2t4w,mh34.2t4w,1ekg0.11xc,1vy8.1kw,iyo.pa8,6bk.6bk,pa8.cn4,o8ao.cn4,cn4.cn4,fg8w.6bk,1kw.1kw,yrk.6bk,282dc.cn4,cn4.bxts,1vf9c.xpmo,acxs.6bk,bxts.2t4w,10irk.1ekg,iyo.6bk,23uo.1ekg,hqf4.1kw,1czk.6bk,cn4.1ekg,1ekg.b8jk,176yo.cn4,cn40.e1og,jny8.pa8,pa8.1ekg,56gw.1kw,hfcw.35s,35s.6bk,c83k.e8,bgg.1kw,3xdz4.mh34,qosg.pa8,vls.6bk,x6o.1kw,l5og.1ekg,6hvk.6bk,1jb4.1kw,3v28.iyo,10irk.b8jk,2jqps.35s,8s1s.1kw,hds.2t4w,3qbk.sg,aakg.6bk,1okqo.cn4,n6dc.2t4w,38xs.35s,iyo.cn4,17jls.1ekg,cn4.cn4,cn4.cn4,23uo.cn4,3v28.35s,20934.2t4w,fg8w.1ekg,6ed4w.18y68,4wzk.cn4,wnpc.pa8,35s.35s,h14w.6bk,59mo.35s,s6io.5yww,avwg.cn4,1ekg0.1ekg,1is5c.b8jk,e1og.2t4w,1fz0g.6bk,6bk.cn4,11xc.cn4,gutc.cn4,1o1s.35s,exa8.6bk,jbb4.pa8,2t4w.cn4,6hvk.bev4,4kcg.pa8,2a68.6bk,6hvk.6bk,2kyyo.9hc,iyo.1ekg,fg8w.6bk,17da8.18y68,gi68.35s,6bk.1kw,1xkow.35s,t24g.iyo,vfgg.1ekg,2ffuo.cn4,7q4g.1ekg,vls.iyo,4do8w.11xc,cn4.cn4,1w7pc.35s,6bk.cn4,iyo.6bk,2t4w.1ekg,11xc.cn4,cn4.pa8,bl6o.5m9s,e1og.1ekg,cn40.1ekg,fsw0.cn4,1r7k.35s,35s.6bk,uwhs.47pc,cn4.pa8,cn4.2hwcg,bl6o.cn4,20c8w.35s0,cn4.pa8,1g5c.1kw,35s.6bk,18lj4.mh34,1r7k.cn4,1y8e8.pa8,6bk.6bk,11xc.1ekg,10p34.9hc,9hc.pa8,1534.1kw,4qo.35s,vfgg.6bk,pa8.1ekg,1rk74.11xc,2zgg.6bk,cn4.23uo,1vrwg.cn4,cn4.6bk,2a68.pa8,1ekg.35s,18v0g.mh34,1z400.cn4,iyo.cn4,1kw0.6bk,a6m8.1kw,1kw.35s,pa8.6bk,cn4.1ekg,1ekg.1ekg,13bwg.5m9s,2598g.pa8,11xc.cn4,g5j4.5m9s,gutc.2t4w,pa80.1ekg,1ekg.2t4w,2cjk.sg,sg0.6bk,6bk.pa8,1ekg.5m9s,1ekg.1ekg,uwhs.11xc,o8ao.1ekg,1ekg.mh34,3rwg.35s,35s.35s,ifpc.1ekg,1651c.1ekg,xpmo.5m9s,8feo.cn4,a6m8.pa8,1k6ps.1ekg,vls.6bk,6bk.6bk,23uo.iyo,6bk.pa8,pa8.cn4,cn4.pa8,mh34.1ekg,11xc.6bk,zaio.pa8,fg8w.pa8,bxts.pa8,x0cg.cn4,zgu8.1ekg,2t4w.pa8,pa8.pa8,1vy8.1kw,2jh8g.18y68,mh34.mh34,mtq8.cn4,cn4.pa8,pa8.cn4,1651c.h7gg,pcohs.1ekg,emqyo.1ekg,16x4ow.1ekg,tnjls.1ekg,h5ds0.e8,d4hs.sg,5mfb4.1ekg,msbnk.1ekg,kwwe8.1ekg,25h4w.1kw,8ow.sg,sg.sg,lj9j4.sg,6rxfk.1ekg,1ekg0.1ekg,2t4w.2t4w,wa134.sg,1kw.1kw,vncw.sg,s8w0.1ekg,18y68.1ekg,i9ds.1ekg,1qj28.sg,1kw.sg,6q1vk.74,7ng8w.1ekg,1wtts.1ekg,eij9c.1ekg,ij7r4.1ekg,6plog.1ekg,6srgg.e8,229ds.1kw,31ce8.1ekg,3z9xc.1ekg,jep6o.e8,nwg.74,e8.e8,74.74,649a8.e8,kwzk.sg,1kw.1kw,1azuo.74,k9og.sg,4yxvk.1ekg,5cgsg.74,8ow.e8,8ivi8.sg,3e3gg.sg,b8xs.1s,bsw.e8,2kvsw.e8,x6o.e8,wrnk.1ekg,11xc0.1ekg,18y68.1ekg,b8jk.1ekg,ikg.e8,7wg0.1ekg,cn40.1ekg,l2io.1ekg,4u6f4.2t4w,8y328.e8,2pkw.e8,177cw.2t4w,9tz4.1ekg,1pszk.1ekg,9tz4.1ekg,pa80.1ekg,l2io.1ekg,i9ds.2t4w,1ekg.1ekg,3flz4.1ekg,wb28.2t4w,s3cw.1ekg,c37cw.sg,60jcw.1ekg,1ekg0.1ekg,e1og.1ekg,5m9s.1ekg,uwhs.1ekg,1acqo.1ekg,1651c.1ekg,13bwg.2t4w,5p2ww.1ekg,2m41s.mh34,1gafb4.35s,hzwg.35s,6eps.1kw,4qo.cn4,2cmps.cn4,11xc.cn4,505c.35s,188w.mh34,1651c.6bk,pt6o.35s,lon4.2hwcg,16g9vk.b8jk,b8jk.5m9s,bl6o.cn4,m4g.35s,1fcw.74,1fy0w.cn4,11xc.5m9s,hudc.sg,2ups.7wg,17ocg.1ekg,8pog.sg,1kw.cn4,9hc.35s,sg00.pa8,cn4.1kw,b28.cn4,gb28.sg,1kw0.b8jk,2ghs.cn4,2t4w.5m9s,btm2o.1ekg,pgjk.6bk,4c3cw.2a68,pa8.pa8,b8jk.1ekg,fsw.9hc,6bk.6bk,pmv4.b8jk,b8jk.xpmo,775s.iyo,cn4.cn4,jny8.cn4,cn4.pa8,3if4.pa8,329kw.6bk,6bk.cn4,avwg.cn4,4wzk.6bk,1kw0.cn4,5m9s.18y68,k29kw.74,1t1slc.74,1cnwg.sg,2c9og.74,5on4.74,13bpc.74,19mo.zk,2fbpc.e8,brpc.1s0,1nk00.lc,4bnk.35s,1k0kjk.sg,y9pmo.35s,4k5c.74,35s0.6bk,7v9c.e8,268.74,c1s.74,7ytc.zk,2dc.74,3r4.74,1kw.qv4,1jb4.6bk,avwg.2t4w,fpq8.35s,61vk.74,h91c.1kw,cn40.6bk,6ccg.sg,hk3k.1kw,4t1c.sg,npc.sg,1ekg.sg,2ubk.e8,1axa8.1kw,2p6o.e8,3sao.1kw,2pz4.35s,4ni8.9hc,g8ow.sg,3hmo.35s,az28.35s,6uio.6bk,28lc.sg,3mdc.35s,5r0g.sg,3bb4.sg,7bwg.sg,4qo.1kw,dqm8.74,3aiv4.74,9m9s.74,22dj4.74,4ow0.sg,mww.6bk,1q80.lc,3k0.1kw,qv4.6bk,1udc.35s,775s.6bk,ekn4.6bk,bl6o.6bk,kjk0.6bk,6o74.cn4,2dc.sg,4cg.e8,1pmo.cn4,9hc.35s,2mtc.6bk,188w.6bk,cgsg.6bk,4qo.e8,991c.35s,4e0w.6bk,1534.35s,9o1s.e8,1kw.sg,8s1s.1kw,31ts.e8,1wcg.6bk,1kw0.6bk,2a68.6bk,2a68.6bk,ohs.sg,k1ds.sg,3k0.e8,1zi8.e8,ltds.35s,44jk.9hc,2zgg.6bk,6bk.6bk,47pc.6bk,11xc.6bk,1ekg.cn4,7jsw.6bk,9og.74,feo.18y68,1nxqm8.6bk,2mtc.6bk,2xvk.1kw,npc.1kw,g9hc.sg,e80.cn4,1leyo.6bk,vfgg.6bk,a6m8.6bk,2ghs.6bk,cn4.1hdkw,1y8e8.8feo,bl6o.6bk,gbuo.5m9s,3v28.fsw,9hc.6bk,6hvk.b8jk,2hwcg.18y68,1k6ps.mh34,1vf9c.3flz4,1pc4qo.5m9s,b8jk.b8jk,1rwu8.pa8,1mzuo.mh34,1wtts.1ekg,uwhs.b8jk,9zlds.2t4w,8feo.b8jk,2hwcg.18y68,9tz4.1ekg,gutc.gutc,thxc.1ekg,34dfk.1ekg,64vsw.6bk,1534.35s,cn4.cn4,5yww.17jls,751xc.11xc0,47pc0.cn4,11xc.b8jk,g5j4.pa8,16ubk.pa8,23uo.pa8,47pc.18y68,2l24g.2ghs,1b20w.pa8,2t4w.b8jk,pa80.2t4w,10irk.1ekg,1651c.1ekg,2ghs.6bk";
 const KR6_LIST = "2001:220::/35,2001:220:2000::/35,2001:220:4000::/34,2001:220:8000::/33,2001:230::/35,2001:230:2000::/35,2001:230:4000::/34,2001:230:8000::/33,2001:270::/35,2001:270:2000::/35,2001:270:4000::/34,2001:270:8000::/33,2001:280::/35,2001:280:2000::/35,2001:280:4000::/34,2001:280:8000::/33,2001:290::/35,2001:290:2000::/35,2001:290:4000::/34,2001:290:8000::/33,2001:2b0::/35,2001:2b0:2000::/35,2001:2b0:4000::/34,2001:2b0:8000::/33,2001:2b8::/35,2001:2b8:2000::/35,2001:2b8:4000::/34,2001:2b8:8000::/33,2001:2b9::/32,2001:2d8::/35,2001:2d8:2000::/35,2001:2d8:4000::/34,2001:2d8:8000::/33,2001:320::/35,2001:320:2000::/35,2001:320:4000::/34,2001:320:8000::/33,2001:330::/35,2001:330:2000::/35,2001:330:4000::/34,2001:330:8000::/33,2001:378::/35,2001:378:2000::/35,2001:378:4000::/34,2001:378:8000::/33,2001:390::/35,2001:390:2000::/35,2001:390:4000::/34,2001:390:8000::/33,2001:3a8::/35,2001:3a8:2000::/35,2001:3a8:4000::/34,2001:3a8:8000::/33,2001:7fa:0:2::/64,2001:7fa:8::/48,2001:c48::/32,2001:c98::/32,2001:cf0::/32,2001:d38::/32,2001:dc5::/32,2001:dcc::/32,2001:dd8:17::/48,2001:de8:e000::/48,2001:df0:32c0::/48,2001:df0:e540::/48,2001:df1:6c80::/48,2001:df4:f780::/48,2001:df5:5c40::/48,2001:df5:6800::/48,2001:df5:8c40::/48,2001:df5:c7c0::/48,2001:df7:22c0::/48,2001:df7:2940::/48,2001:e60::/32,2001:e70::/32,2001:e78::/32,2001:e98::/32,2001:ea0::/32,2001:ea8::/32,2001:eb8::/32,2001:ed0::/32,2001:ee8::/32,2001:ef0::/32,2001:ef8::/32,2001:f28::/32,2001:f48::/32,2001:4430::/32,2001:44d0::/28,2400::/20,2400:1800::/32,2400:3300::/32,2400:3460::/32,2400:4780::/32,2400:4980::/32,2400:5920::/32,2400:5ce0::/32,2400:9e80::/32,2400:9f80::/32,2400:a0a0::/32,2400:a580::/32,2400:ab00::/32,2400:b8c0::/32,2400:b8c1::/32,2400:cf00::/32,2400:e180::/32,2400:fd60::/32,2400:fd80::/32,2400:fda6::/32,2401:2700::/32,2401:4000::/32,2401:8ac0::/32,2401:9ec0::/32,2401:a000::/32,2401:a800::/32,2401:ae40::/32,2401:bca0::/32,2401:c500::/32,2401:e200::/32,2401:f560::/32,2402::/22,2402:be0::/32,2402:1a00::/32,2402:3100::/32,2402:5800::/32,2402:6100::/32,2402:7000::/32,2402:bcc0::/32,2402:be00::/32,2402:de00::/32,2402:f400::/32,2403:3700::/32,2403:3e00::/32,2403:6300::/32,2403:6500::/32,2404:180::/28,2404:800::/32,2404:2040::/32,2404:2300::/32,2404:4600::/32,2405:4c0::/32,2405:3500::/32,2405:3d00::/32,2405:4300::/32,2405:5800::/32,2405:5f00::/32,2405:7b00::/32,2405:8600::/32,2405:8dc0::/32,2405:9500::/32,2405:c000::/32,2405:d880::/32,2406:1ac0::/32,2406:4000::/32,2406:5900::/32,2406:6600::/32,2406:6800::/32,2406:6a00::/32,2406:ad00::/32,2406:b000::/32,2406:d000::/32,2406:d700::/32,2407:b00::/32,2407:2000::/32,2407:3500::/32,2407:5080::/32,2407:5180::/32,2407:64c0::/32,2407:6500::/32,2407:6700::/32,2407:77c0::/32,2407:9100::/32,2407:9b80::/32,2407:b200::/32,2407:b800::/32,2407:c000::/32,2407:c700::/32,2407:d100::/32";
 let KR4 = null, KR6 = null;
@@ -136,6 +143,10 @@ async function botSqlPrep(env){
     const kr = (r.results || []).map(function(x){ return String(x.ip || ''); }).filter(isKrIp)
       .map(function(x){ return "'" + x.replace(/[^0-9a-fA-F.:]/g, "") + "'"; });
     BOT_SQL = " AND NOT (type = 'view' AND COALESCE(ua,'') = '" + BOT_PROXY_UA + "'" + (kr.length ? " AND COALESCE(ip,'') NOT IN (" + kr.join(",") + ")" : "") + ") ";
+    const g = await env.DB.prepare("SELECT DISTINCT ip FROM events WHERE type = 'view' AND site IN (" + GEO_NOCC_SITES.map(function(x){ return "'" + x + "'"; }).join(",") + ") AND COALESCE(ip,'') <> ''").all();
+    const gk = (g.results || []).map(function(x){ return String(x.ip || ''); }).filter(isKrIp)
+      .map(function(x){ return "'" + x.replace(/[^0-9a-fA-F.:]/g, "") + "'"; });
+    GEO_SQL = " AND NOT (type = 'view' AND site IN (" + GEO_NOCC_SITES.map(function(x){ return "'" + x + "'"; }).join(",") + ") AND COALESCE(ip,'') <> ''" + (gk.length ? " AND ip NOT IN (" + gk.join(",") + ")" : "") + ") ";
     BOT_SQL_AT = Date.now();
   } catch (e) { /* 실패하면 직전 값(처음엔 UA 만으로 제외)을 쓴다 */ }
 }
@@ -8973,7 +8984,7 @@ function load(range,btn){
     var totV=0;for(var s in bySite){if(bySite[s].view)totV+=bySite[s].view.cnt;}
     document.getElementById('totView').textContent=totV;
     var BOTN={},botT=0;(d.bot||[]).forEach(function(x){BOTN[x.site]=x.cnt;botT+=x.cnt;});
-    document.getElementById('totBot').textContent=botT?('제외된 봇 '+botT+'건'):'';
+    document.getElementById('totBot').textContent=botT?('제외된 봇·해외 '+botT+'건'):'';
     document.getElementById('totClick').textContent=totC;
     document.getElementById('totUniq').textContent=totU;
     var html='';
@@ -8983,7 +8994,7 @@ function load(range,btn){
       if(g!==lastG){var _gc=0;for(var _q=0;_q<SITE_LIST.length;_q++)if(SITE_LIST[_q][0]===g)_gc++;html+='<div class="grouphdr">'+(GROUP_NAME[g]||g)+' <span class="gcnt">'+_gc+'개</span></div>';lastG=g;}
       var tel=types.tel||{cnt:0,uniq:0};var sms=types.sms||{cnt:0,uniq:0};var con=types.contact||{cnt:0,uniq:0};var vw=types.view||{cnt:0,uniq:0};
       var _url='https://'+SITE_LIST[k][3]+'/';html+='<div class="site"><h3><a class="slink" href="'+_url+'" target="_blank" rel="noopener">'+SITE_LIST[k][2]+'</a></h3>'+'<div class="meta"><a class="slink" href="'+_url+'" target="_blank" rel="noopener">'+SITE_LIST[k][3]+'</a></div>'+'<div class="meta">개설 '+SITE_LIST[k][4]+'</div>';
-      html+='<div class="row vrow" data-vsite="'+sk+'" title="클릭하면 방문 상세를 볼 수 있습니다"><span>방문자<span class="more">상세 ▸</span></span><span class="v">'+vw.cnt+' <span class="u">(순 '+vw.uniq+')</span></span></div>'+(BOTN[sk]?'<div class="botn">제외된 봇 '+BOTN[sk]+'건</div>':'');
+      html+='<div class="row vrow" data-vsite="'+sk+'" title="클릭하면 방문 상세를 볼 수 있습니다"><span>방문자<span class="more">상세 ▸</span></span><span class="v">'+vw.cnt+' <span class="u">(순 '+vw.uniq+')</span></span></div>'+(BOTN[sk]?'<div class="botn">제외된 봇·해외 '+BOTN[sk]+'건</div>':'');
       var cv=SITE_CONVERSIONS[sk]||TC;
       if(cv.indexOf('tel')>=0)html+='<div class="row"><span>전화 클릭</span><span class="v">'+tel.cnt+' <span class="u">(순 '+tel.uniq+')</span></span></div>';
       if(cv.indexOf('sms')>=0)html+='<div class="row"><span>문자 클릭</span><span class="v">'+sms.cnt+' <span class="u">(순 '+sms.uniq+')</span></span></div>';
@@ -12053,7 +12064,7 @@ const ALLCARE_WORKER = {
             const SK = "CASE WHEN source='ai' THEN 'ai' WHEN source='naver' THEN 'naver' WHEN source='google' THEN 'google'"
               + " WHEN source='daum' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN source='daum' THEN 'daum' WHEN source='etc' THEN 'etc' ELSE '' END";
             const mx = await env.DB.prepare("SELECT site, " + SK + " k, CASE WHEN ts >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?"
-              + DASH_SKIP_SQL + BOT_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
+              + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
             /* 따로 기록되는 사이트: 방문 기록이 없어 전화·문자 클릭이 들어온 경로와 상담 접수 수만 준다 */
             let xm = null;
             if (xMeta(env)) {
@@ -12081,13 +12092,13 @@ const ALLCARE_WORKER = {
             return new Response(JSON.stringify({ok:true, done:'ua_probe ready'}), { headers: { 'Content-Type':'application/json' } });
           }
           if (b.op === 'pages') {
-            q = await env.DB.prepare("SELECT page, COUNT(*) cnt, COUNT(DISTINCT ip) uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND site = ? AND type = 'view' GROUP BY page ORDER BY cnt DESC LIMIT 40").bind(sinceIso, upto, site).all();
+            q = await env.DB.prepare("SELECT page, COUNT(*) cnt, COUNT(DISTINCT ip) uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type = 'view' GROUP BY page ORDER BY cnt DESC LIMIT 40").bind(sinceIso, upto, site).all();
           } else if (b.op === 'refs') {
-            q = await env.DB.prepare("SELECT ref, COUNT(*) cnt, COUNT(DISTINCT ip) uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND site = ? AND type = 'view' GROUP BY ref ORDER BY cnt DESC LIMIT 40").bind(sinceIso, upto, site).all();
+            q = await env.DB.prepare("SELECT ref, COUNT(*) cnt, COUNT(DISTINCT ip) uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type = 'view' GROUP BY ref ORDER BY cnt DESC LIMIT 40").bind(sinceIso, upto, site).all();
           } else if (b.op === 'ips') {
-            q = await env.DB.prepare("SELECT ip, COUNT(*) cnt, COUNT(DISTINCT page) pages, MIN(ts) first, MAX(ts) last FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND site = ? AND type = 'view' GROUP BY ip ORDER BY cnt DESC LIMIT 40").bind(sinceIso, upto, site).all();
+            q = await env.DB.prepare("SELECT ip, COUNT(*) cnt, COUNT(DISTINCT page) pages, MIN(ts) first, MAX(ts) last FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type = 'view' GROUP BY ip ORDER BY cnt DESC LIMIT 40").bind(sinceIso, upto, site).all();
           } else if (b.op === 'visits') {
-            const W = " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND site = ? AND type = 'view' ";
+            const W = " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type = 'view' ";
             const rows = await env.DB.prepare("SELECT ts, " + SRC_SQL + " source, keyword, device, page, ip" + W + "ORDER BY ts DESC LIMIT 200").bind(sinceIso, upto, site).all();
             const src  = await env.DB.prepare("SELECT " + SRC_SQL + " k, COUNT(*) cnt" + W + "GROUP BY k ORDER BY cnt DESC").bind(sinceIso, upto, site).all();
             /* device 는 워커마다 영문(pc/mobile/tablet) 또는 한글(PC/모바일/태블릿)로 저장돼 있다 — 대시보드에서만 합쳐 읽는다(워커 22곳은 그대로) */
@@ -12106,7 +12117,7 @@ const ALLCARE_WORKER = {
               " SUM(CASE WHEN type='tel' THEN 1 ELSE 0 END) tel," +
               " SUM(CASE WHEN type='sms' THEN 1 ELSE 0 END) sms," +
               " SUM(CASE WHEN type='contact' THEN 1 ELSE 0 END) contact" +
-              " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL +
+              " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL +
               " AND type IN ('tel','sms','contact') GROUP BY site, page" +
               " HAVING conv >= ? ORDER BY conv DESC, uniq DESC LIMIT 20"
             ).bind(sinceIso, upto, MIN).all();
@@ -12115,7 +12126,7 @@ const ALLCARE_WORKER = {
             if (crows.length) {
               const ph = crows.map(function(){ return "?"; }).join(",");
               const vst = env.DB.prepare(
-                "SELECT site, page, COUNT(*) vw FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL +
+                "SELECT site, page, COUNT(*) vw FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL +
                 " AND type = 'view' AND page IN (" + ph + ") GROUP BY site, page"
               );
               /* bind 를 apply 로 부르면 this 가 끊긴다. 인자를 펼쳐서 넘긴다 */
@@ -12136,25 +12147,25 @@ const ALLCARE_WORKER = {
               const xl = await xq(env, "SELECT " + XD + " d, 'contact' type, COUNT(*) cnt FROM leads WHERE at >= ? AND at < ? GROUP BY d ORDER BY d").bind(sinceIso, upto).all();
               return new Response(JSON.stringify({ok:true, op:'series', nov:true, rows:(xc.results||[]).concat(xl.results||[])}), { headers: { 'Content-Type':'application/json' } });
             }
-            if (b.site) q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND site = ? GROUP BY d, type ORDER BY d").bind(sinceIso, upto, String(b.site)).all();
-            else q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " GROUP BY d, type ORDER BY d").bind(sinceIso, upto).all();
+            if (b.site) q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? GROUP BY d, type ORDER BY d").bind(sinceIso, upto, String(b.site)).all();
+            else q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " GROUP BY d, type ORDER BY d").bind(sinceIso, upto).all();
           } else if (b.op === 'recent') {
             /* 최근 전환 이력 — 사이트 하나만 골라 볼 때 */
             const XM = xMeta(env);
             if (XM && b.site === XM.key) {
               return new Response(JSON.stringify({ok:true, op:'recent', rows: await xRecent(env, XM, sinceIso, upto)}), { headers: { 'Content-Type':'application/json' } });
             }
-            q = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND site = ? AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto, String(b.site || '')).all();
+            q = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto, String(b.site || '')).all();
           } else if (b.op === 'direct') {
             // 유입경로가 direct 인 view 트래픽을 IP·UA·페이지로 쪼개 본다 (봇 판별용)
             const SRC = b.src || 'direct';
-            const W = " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND site = ? AND type = 'view' AND " + SRC_SQL + " = ? ";
+            const W = " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type = 'view' AND " + SRC_SQL + " = ? ";
             const ips = await env.DB.prepare("SELECT ip, COUNT(*) cnt, COUNT(DISTINCT page) pages, COUNT(DISTINCT ua) uas, MAX(ua) ua, MIN(ts) first, MAX(ts) last" + W + "GROUP BY ip ORDER BY cnt DESC LIMIT 60").bind(sinceIso, upto, site, SRC).all();
             const uas = await env.DB.prepare("SELECT COALESCE(NULLIF(ua,''),'(없음)') ua, COUNT(*) cnt, COUNT(DISTINCT ip) uniq" + W + "GROUP BY ua ORDER BY cnt DESC LIMIT 40").bind(sinceIso, upto, site, SRC).all();
             const pgs = await env.DB.prepare("SELECT page, COUNT(*) cnt, COUNT(DISTINCT ip) uniq" + W + "GROUP BY page ORDER BY cnt DESC LIMIT 30").bind(sinceIso, upto, site, SRC).all();
             return new Response(JSON.stringify({ok:true, op:'direct', src:SRC, ips:ips.results||[], uas:uas.results||[], pages:pgs.results||[]}), { headers: { 'Content-Type':'application/json' } });
           } else if (b.op === 'page') {
-            q = await env.DB.prepare("SELECT site, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND page = ? GROUP BY site, type").bind(sinceIso, upto, b.page || '').all();
+            q = await env.DB.prepare("SELECT site, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND page = ? GROUP BY site, type").bind(sinceIso, upto, b.page || '').all();
           } else if (b.op === 'ua') {
             q = await env.DB.prepare("SELECT ua, bot, COUNT(*) cnt, COUNT(DISTINCT ip) uniq FROM ua_probe WHERE ts >= ? AND site = ? GROUP BY ua, bot ORDER BY cnt DESC LIMIT 60").bind(sinceIso, site).all();
           } else {
@@ -12165,10 +12176,10 @@ const ALLCARE_WORKER = {
 
         let rows = { results: [] }, recent = { results: [] }, botx = { results: [] };
         if (env && env.DB) {
-          /* 제외된 봇 건수(사이트별) — 전체 봇 UA view 에서 BOT_SQL 을 통과한(=한국 IP) 건을 뺀 값 */
-          botx = await env.DB.prepare("SELECT site, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " AND type = 'view' AND ua = ? AND NOT (1=1" + BOT_SQL + ") GROUP BY site").bind(sinceIso, upto, BOT_PROXY_UA).all();
-          rows = await env.DB.prepare("SELECT site, type, COUNT(*) as cnt, COUNT(DISTINCT ip) as uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " GROUP BY site, type").bind(sinceIso, upto).all();
-          recent = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + " AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto).all();
+          /* 제외된 건수(사이트별) — 봇 UA(BOT_SQL)·해외 IP(GEO_SQL) 조건에 걸린 view */
+          botx = await env.DB.prepare("SELECT site, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " AND type = 'view' AND NOT (1=1" + BOT_SQL + GEO_SQL + ") GROUP BY site").bind(sinceIso, upto).all();
+          rows = await env.DB.prepare("SELECT site, type, COUNT(*) as cnt, COUNT(DISTINCT ip) as uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " GROUP BY site, type").bind(sinceIso, upto).all();
+          recent = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto).all();
         }
         const xs = await xSummary(env, sinceIso, upto);
         return new Response(JSON.stringify({ok:true, rows: rows.results||[], recent: recent.results||[], x: xs, bot: botx.results||[]}), { headers: { 'Content-Type':'application/json' } });
