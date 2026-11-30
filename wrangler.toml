@@ -11,7 +11,7 @@ database_name = "allcare_stats"
 database_id = "d53a86d3-c541-4a3d-9358-bca98b1f71b4"
 
 [triggers]
-crons = ["0 0 * * *", "0 1 * * *"]   # KST 09:00 일일 네이버 요약 · KST 10:00 발행·IndexNow
+crons = ["0 0 * * *", "0 1 * * *", "40 */3 * * *"]   # KST 09:00 일일 네이버 요약 · KST 10:00 발행·IndexNow · 3시간마다 유튜브 조회수(YT_CRON 과 같은 문자열)
 
 # 따로 기록되는 사이트의 D1 — 대시보드에서 읽기(SELECT)만 한다. 이름·주소는 시크릿 XSITE 에 둔다.
 [[d1_databases]]

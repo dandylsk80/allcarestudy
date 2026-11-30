@@ -84,7 +84,12 @@ function tkDevice(ua){
 const DASH_SKIP_IPS = ["175.198.190.81", "1.214.33.210"];  /* 1.214.33.210 = 운영자 윈도우 PC(2026-11-02 사용자 확인) */
 /* 유입경로 읽기 규칙 — 다른 워커 24곳은 같은 사이트 안 이동도 source='direct' 로 적는다(리퍼러는 남음).
    tkSource 는 리퍼러가 있으면 자기 호스트일 때만 direct 를 주므로, direct 인데 ref 가 있으면 내부 이동이다. 워커는 그대로 두고 조회할 때만 나눈다. */
-const SRC_SQL = "CASE WHEN COALESCE(source,'') IN ('direct','internal') AND COALESCE(ref,'') <> '' THEN 'internal' ELSE COALESCE(NULLIF(source,''),'unknown') END";
+/* 유튜브 유입(2026-12-01) — 프라임 5곳 워커가 ?from=youtube·유튜브 리퍼러를 source='youtube' 로 적는다. 그 전 기록·다른 사이트는 리퍼러로 읽는다 */
+const YT_COND = "(COALESCE(source,'') = 'youtube' OR lower(COALESCE(ref,'')) LIKE '%youtube.com%' OR lower(COALESCE(ref,'')) LIKE '%youtu.be%')";
+/* 최근 전환 이력의 유입 — 전환 행 자체 + 같은 사이트·같은 IP 의 30분 안 첫 방문 유입(fs). 전화 버튼은 다른 쪽으로 옮겨 가서 누르는 일이 많아
+   첫 방문이 유튜브였으면 유튜브로 보인다. (site,type,ip,ts) 인덱스(idx_events_dedup)를 탄다 */
+const RECENT_FS = "(SELECT CASE WHEN COALESCE(v.source,'') = 'youtube' OR lower(COALESCE(v.ref,'')) LIKE '%youtube.com%' OR lower(COALESCE(v.ref,'')) LIKE '%youtu.be%' THEN 'youtube' ELSE v.source END FROM events v WHERE v.site = events.site AND v.type = 'view' AND v.ip = events.ip AND COALESCE(events.ip,'') <> '' AND v.ts >= strftime('%Y-%m-%dT%H:%M:%fZ', events.ts, '-30 minutes') AND v.ts <= events.ts ORDER BY v.ts LIMIT 1) fs";
+const SRC_SQL = "CASE WHEN " + YT_COND + " THEN 'youtube' WHEN COALESCE(source,'') IN ('direct','internal') AND COALESCE(ref,'') <> '' THEN 'internal' ELSE COALESCE(NULLIF(source,''),'unknown') END";
 const DASH_SKIP_SQL = DASH_SKIP_IPS.length
   ? " AND COALESCE(ip,'') NOT IN (" + DASH_SKIP_IPS.map(function(x){ return "'" + String(x).replace(/[^0-9a-fA-F.:]/g, "") + "'"; }).join(",") + ") "
   : "";
@@ -189,6 +194,7 @@ function xKeyA(src) {
   if (/^네이버/.test(src)) return ['naver', ''];
   if (src === '구글') return ['google', ''];
   if (/^다음/.test(src)) return ['daum', ''];
+  if (src === '유튜브') return ['youtube', ''];
   if (src === '사이트 안 이동') return ['internal', ''];
   if (src === '' || src === '직접 접속') return ['direct', ''];
   return ['etc', ''];
@@ -255,6 +261,88 @@ async function xSync(env, force) {
     XSYNC_ERR = err;
   })();
   try { await XSYNC_P; } finally { XSYNC_P = null; XSYNC_AT = Date.now(); }
+}
+/* ===== 유튜브 조회수 (2026-12-01) =====
+   YouTube Data API 키(시크릿 YT_API_KEY — OAuth 가 아니라 만료가 없다)로 채널(시크릿 YT_CHANNEL)의 공개 영상 조회수를 가져와
+   D1 yt_stats(day, vid, views, title, pub, ts) 에 KST 날짜별 마지막 값으로 남긴다. vid '_channel' = 채널 전체.
+   크론 YT_CRON(3시간마다) + 대시보드 op ytfetch(수동). 한 번에 약 3단위(무료 한도 하루 1만).
+   오늘·어제·7일·30일 조회수는 날짜별 값의 차이라 값이 쌓이기 전 기간은 비어 있다(–). 키·채널이 없으면 아무것도 하지 않는다. */
+const YT_CRON = "40 */3 * * *";
+function kstDay(off) { return new Date(Date.now() + 9 * 36e5 + (off || 0) * 864e5).toISOString().slice(0, 10); }
+function kstOf(iso) { const t = Date.parse(iso || ''); return isNaN(t) ? '' : new Date(t + 9 * 36e5).toISOString().slice(0, 10); }
+async function ytFetch(env) {
+  if (!env || !env.DB) return { ok: false, why: 'DB 없음' };
+  const key = env.YT_API_KEY, ch = env.YT_CHANNEL;
+  if (!key || !ch) return { ok: false, why: 'YT_API_KEY·YT_CHANNEL 시크릿 없음' };
+  const api = async function (p, q) {
+    const r = await fetch('https://www.googleapis.com/youtube/v3/' + p + '?' + new URLSearchParams(Object.assign({ key: key }, q)));
+    const j = await r.json().catch(function () { return {}; });
+    if (!r.ok) throw new Error(p + ' ' + r.status + ' ' + ((j.error && j.error.message) || ''));
+    return j;
+  };
+  const c = await api('channels', { part: 'statistics,contentDetails', id: ch });
+  const it = (c.items || [])[0];
+  if (!it) throw new Error('채널을 찾지 못함');
+  const ids = []; let pt = '';
+  do {
+    const q = { part: 'contentDetails', playlistId: it.contentDetails.relatedPlaylists.uploads, maxResults: '50' };
+    if (pt) q.pageToken = pt;
+    const p = await api('playlistItems', q);
+    (p.items || []).forEach(function (x) { ids.push(x.contentDetails.videoId); });
+    pt = p.nextPageToken || '';
+  } while (pt && ids.length < 500);
+  const vids = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const v = await api('videos', { part: 'snippet,statistics,status', id: ids.slice(i, i + 50).join(',') });
+    (v.items || []).forEach(function (x) { vids.push(x); });
+  }
+  const day = kstDay(0), ts = new Date().toISOString();
+  const rows = [['_channel', Number((it.statistics && it.statistics.viewCount) || 0), '채널 전체', '']];
+  vids.forEach(function (v) {
+    if (v.status && v.status.privacyStatus === 'public')
+      rows.push([v.id, Number((v.statistics && v.statistics.viewCount) || 0), String((v.snippet && v.snippet.title) || '').slice(0, 200), String((v.snippet && v.snippet.publishedAt) || '')]);
+  });
+  await env.DB.batch(rows.map(function (r) {
+    return env.DB.prepare("INSERT INTO yt_stats (day,vid,views,title,pub,ts) VALUES (?,?,?,?,?,?) ON CONFLICT(day,vid) DO UPDATE SET views=max(views,excluded.views), title=excluded.title, pub=excluded.pub, ts=excluded.ts")
+      .bind(day, r[0], r[1], r[2], r[3], ts);
+  }));
+  return { ok: true, day: day, videos: rows.length - 1, channel: rows[0][1] };
+}
+/* 대시보드 유튜브 묶음 — 영상별 총·오늘·어제·7일·30일 조회수 + 유튜브에서 사이트로 들어온 방문·전환 */
+async function ytReport(env, skipSql) {
+  const D = { d0: kstDay(0), d1: kstDay(-1), d2: kstDay(-2), d7: kstDay(-7), d30: kstDay(-30) };
+  let st = { results: [] }, err = '';
+  try { st = await env.DB.prepare("SELECT day, vid, views, title, pub, ts FROM yt_stats WHERE day >= ? ORDER BY day").bind(kstDay(-31)).all(); }
+  catch (e) { err = String(e && e.message || e).slice(0, 120); }
+  const by = {}; let last = '';
+  (st.results || []).forEach(function (r) {
+    const o = by[r.vid] || (by[r.vid] = { vid: r.vid, v: {} });
+    o.v[r.day] = r.views; o.title = r.title; o.pub = r.pub; if (r.ts > last) last = r.ts;
+  });
+  /* d 날짜가 끝날 때의 조회수 = d 이하 날짜 중 가장 늦은 값. 그날 아직 공개 전이었으면 0 */
+  const at = function (o, d) {
+    let best = null, bd = '';
+    for (const k in o.v) if (k <= d && k > bd) { bd = k; best = o.v[k]; }
+    if (best === null && o.pub && kstOf(o.pub) > d) return 0;
+    return best;
+  };
+  const diff = function (a, b) { return a === null || b === null ? null : Math.max(0, a - b); };
+  const videos = Object.keys(by).map(function (k) {
+    const o = by[k], c = at(o, D.d0);
+    return { vid: o.vid, title: o.title, pub: o.pub, total: c,
+      today: diff(c, at(o, D.d1)), yday: diff(at(o, D.d1), at(o, D.d2)), d7: diff(c, at(o, D.d7)), d30: diff(c, at(o, D.d30)) };
+  });
+  /* 유튜브에서 사이트로 들어온 방문(KST 자정 기준 오늘·어제, 최근 7·30일) */
+  const nowMs = Date.now(), kst0 = Math.floor((nowMs + 9 * 36e5) / 864e5) * 864e5 - 9 * 36e5, iso = function (x) { return new Date(x).toISOString(); };
+  const t0 = iso(kst0), y0 = iso(kst0 - 864e5), w0 = iso(nowMs - 7 * 864e5), m0 = iso(nowMs - 30 * 864e5);
+  let vis = { results: [] }, conv = { results: [] };
+  try {
+    vis = await env.DB.prepare("SELECT site, SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) t, SUM(CASE WHEN ts >= ? AND ts < ? THEN 1 ELSE 0 END) y, SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END) w, COUNT(*) m FROM events WHERE ts >= ?"
+      + skipSql + " AND type = 'view' AND " + YT_COND + " GROUP BY site").bind(t0, y0, t0, w0, m0).all();
+    conv = await env.DB.prepare("SELECT site, type, COUNT(*) cnt FROM (SELECT site, type, source, ref, " + RECENT_FS + " FROM events WHERE ts >= ?" + skipSql
+      + " AND type IN ('tel','sms','contact')) WHERE source = 'youtube' OR fs = 'youtube' OR lower(COALESCE(ref,'')) LIKE '%youtu%' GROUP BY site, type").bind(m0).all();
+  } catch (e) { err = err || String(e && e.message || e).slice(0, 120); }
+  return { ok: true, op: 'yt', ready: !!(env.YT_API_KEY && env.YT_CHANNEL), last: last, days: D, videos: videos, visits: vis.results || [], conv: conv.results || [], err: err };
 }
 /* 국가를 거르지 않는 사이트는 globaltalkup 과 같이 대시보드에서 IP 로 거른다 */
 function xGeoPrep(xs) {
@@ -8934,6 +9022,11 @@ th{color:#64748b;font-weight:600}
     <div class="srcwrap" id="srcTable"><div class="chmuted">불러오는 중…</div></div>
     <div class="chnote" id="srcNote">사람 방문만(봇 제외) · 같은 사이트 안 이동과 직접 방문은 빼고 외부에서 들어온 첫 방문만 셉니다 · ▲▼는 직전 같은 기간 대비 · 사이트 이름을 누르면 방문 상세가 열립니다.</div>
   </div>
+  <div class="chart" id="ytBox">
+    <div class="chhead"><h3>유튜브</h3><div id="ytAct"></div></div>
+    <div class="srcwrap" id="ytTable"><div class="chmuted">불러오는 중…</div></div>
+    <div class="chnote" id="ytNote"></div>
+  </div>
   <div class="summary">
     <div class="card"><div class="label">전체 방문자</div><div class="num" id="totView">0</div><div class="botn" id="totBot"></div></div>
     <div class="card"><div class="label">전체 클릭</div><div class="num" id="totClick">0</div></div>
@@ -8995,7 +9088,7 @@ var PW='';var CURRANGE='today';
 function doLogin(){PW=document.getElementById('pw').value;load('today',null);}
 function typeLabel(t){return t==='tel'?'전화 클릭':t==='contact'?'상담 클릭':t;}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-function srcLabel(k){return k==='ai'?'AI':k==='naver'?'네이버':k==='google'?'구글':k==='daum'?'다음':k==='direct'?'직접':k==='internal'?'내부 이동':k==='etc'?'기타':'기록 이전';}
+function srcLabel(k){return k==='youtube'?'유튜브':k==='ai'?'AI':k==='naver'?'네이버':k==='google'?'구글':k==='daum'?'다음':k==='direct'?'직접':k==='internal'?'내부 이동':k==='etc'?'기타':'기록 이전';}
 function devLabel(k){return (k==='pc'||k==='PC')?'PC':(k==='mobile'||k==='모바일')?'모바일':(k==='tablet'||k==='태블릿')?'태블릿':'기록 이전';}
 var SITE_LIST=[["edu","allcarestudy","올케어스터디","allcarestudy.com","2026-03-06"],["edu","studyonlive","스터디온라이브","studyonlive.com","2026-06-03"],["edu","semogwa","세상의모든과외","semogwa.com","2026-06-30"],["edu","myclassup","우리동네과외","myclassup.com","2026-08-04"],["edu","king-study","공부끝판왕","king-study.com","2026-08-18"],["aca","semoacademy","세상의모든학원","semoacademy.com","2026-06-26"],["aca","classwawa","우리동네와와학원","classwawa.com","2026-07-13"],["aca","hakwon1","스터디스쿨핏","studyschoolfit.com","2026-10-13"],["aca","hakwon2","스터디클래스핏","studyclassfit.com","2026-10-13"],["aca","hakwon3","스터디코치핏","studycoachfit.com","2026-10-13"],["ben","allpaystore","올페이스토어","allpaystore.com","2026-03-09"],["ben","thecardpos","더카드포스","thecardpos.com","2026-06-07"],["ben","danmalgi","단말기닷컴","danmalgi.com","2026-06-13"],["ben","24payshop","24페이","24payshop.com","2026-06-23"],["ben","365posmall","365포스","365posmall.com","2026-07-03"],["ben","primeposkorea","프라임 POS 코리아","primeposkorea.com","2026-09-08"],["ben","primecardkorea","프라임 CARD 코리아","primecardkorea.com","2026-09-13"],["ben","primepaykorea","프라임 PAY 코리아","primepaykorea.com","2026-09-13"],["ben","primebizkorea","프라임 BIZ 코리아","primebizkorea.com","2026-09-13"],["ben","primeshopkorea","프라임 SHOP 코리아","primeshopkorea.com","2026-09-13"],["pow","globaltalkup","글로벌톡업","globaltalkup.com","2026-08-25"],["pow","powerlandschool","파워랜드 우리아이 회화수업","powerlandschool.com","2026-09-19"],["pow","powerlandprep","파워랜드 특목고 회화수업","powerlandprep.com","2026-09-20"],["pow","powerlandtest","파워랜드 자격증대비","powerlandtest.com","2026-09-20"],["pow","powerlandbiz","파워랜드 비즈니스회화","powerlandbiz.com","2026-09-20"]];
 /* 사이트별 방문자 막대: 사이트 → 상품군 매핑 (이 순서대로 묶어 보여 준다) */
@@ -9035,6 +9128,7 @@ function fillSiteSel(){if(SELDONE)return;SELDONE=1;var o='<option value="">전�
   for(i=0;i<SITE_LIST.length;i++)o+='<option value="'+esc(SITE_LIST[i][1])+'">'+esc(SITE_LIST[i][2])+'</option>';
   document.getElementById('trendSite').innerHTML=o;document.getElementById('histSite').innerHTML=o;}
 function refLabel(e){if(e.x)return e.k==null?'–':(e.k?srcLabel(e.k):'직접');
+  if(e.source==='youtube'||e.fs==='youtube'||String(e.ref||'').indexOf('youtu')>=0)return '유튜브';
   return e.ref?(/chatgpt|openai|perplexity|gemini|claude|copilot/i.test(e.ref)?'AI':e.ref.indexOf('naver')>=0?'네이버':e.ref.indexOf('google')>=0?'구글':e.ref.indexOf('daum')>=0?'다음':'기타'):'직접';}
 function renderHist(rec){var hh='';
   for(var j=0;j<rec.length;j++){var e=rec[j];var tl=e.x?(e.type==='tel'?'전화 클릭':e.type==='sms'?'문자 클릭':'상담 접수'):typeLabel(e.type);
@@ -9086,16 +9180,45 @@ function load(range,btn){
     if(TRENDDATA===null) loadTrend(TRENDRANGE, document.querySelector('#trendTabs button.on'));
     if(!CONVLOADED){CONVLOADED=1;loadConv(CONVRANGE,null);}
     if(!SRCLOADED){SRCLOADED=1;loadSrc(SRCRANGE,null);}
+    if(!YTLOADED){YTLOADED=1;loadYt();}
     LASTREC=(d.recent||[]).slice(0,50);
     if(document.getElementById('histSite').value)loadHist();else renderHist(LASTREC);
   }).catch(function(){document.getElementById('err').style.display='block';});
+}
+
+/* ===== 유튜브 묶음 ===== 채널·영상별 조회수(오늘·어제·7일·30일)와 유튜브에서 사이트로 들어온 방문·전환 */
+var YTLOADED=0;
+function ytN(v){return v===null||v===undefined?'<span class="z">–</span>':String(v);}
+function loadYt(){
+  document.getElementById('ytTable').innerHTML='<div class="chmuted">불러오는 중…</div>';
+  fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,range:'today',op:'yt'})})
+  .then(function(r){return r.json();}).then(function(d){
+    if(!d.ok){document.getElementById('ytTable').innerHTML='<div class="chmuted">불러오지 못했습니다.</div>';return;}
+    var h='',i,v,vs=(d.videos||[]).slice(),ch=null;
+    for(i=0;i<vs.length;i++)if(vs[i].vid==='_channel'){ch=vs[i];vs.splice(i,1);break;}
+    vs.sort(function(a,b){return (b.total||0)-(a.total||0);});
+    h+='<table class="srct"><thead><tr><th>영상</th><th>총 조회</th><th>오늘</th><th>어제</th><th>7일</th><th>30일</th></tr></thead><tbody>';
+    if(ch)h+='<tr class="grow"><td>채널 전체 <span class="gn">공개 '+vs.length+'편</span></td><td>'+ytN(ch.total)+'</td><td>'+ytN(ch.today)+'</td><td>'+ytN(ch.yday)+'</td><td>'+ytN(ch.d7)+'</td><td>'+ytN(ch.d30)+'</td></tr>';
+    for(i=0;i<vs.length;i++){v=vs[i];h+='<tr><td style="padding-left:22px"><a href="https://www.youtube.com/watch?v='+encodeURIComponent(v.vid)+'" target="_blank" rel="noopener">'+esc(v.title||v.vid)+'</a></td><td>'+ytN(v.total)+'</td><td>'+ytN(v.today)+'</td><td>'+ytN(v.yday)+'</td><td>'+ytN(v.d7)+'</td><td>'+ytN(v.d30)+'</td></tr>';}
+    if(!ch&&!vs.length)h+='<tr><td colspan="6" class="z">'+(d.ready?'아직 가져온 조회수가 없습니다(3시간마다 가져옵니다).':'YouTube API 키가 아직 등록되지 않았습니다.')+'</td></tr>';
+    h+='</tbody></table>';
+    var cv={},k;for(i=0;i<(d.conv||[]).length;i++){k=d.conv[i];cv[k.site]=cv[k.site]||{tel:0,sms:0,contact:0};cv[k.site][k.type]=(cv[k.site][k.type]||0)+k.cnt;}
+    var vr=(d.visits||[]).slice();for(k in cv){var f=0;for(i=0;i<vr.length;i++)if(vr[i].site===k)f=1;if(!f)vr.push({site:k,t:0,y:0,w:0,m:0});}
+    h+='<table class="srct" style="margin-top:14px"><thead><tr><th>유튜브에서 사이트로</th><th>오늘</th><th>어제</th><th>7일</th><th>30일</th><th>전화·문자·상담(30일)</th></tr></thead><tbody>';
+    for(i=0;i<vr.length;i++){var r=vr[i],c=cv[r.site]||{tel:0,sms:0,contact:0};h+='<tr><td><a data-vsite="'+esc(r.site)+'">'+esc(siteLabel(r.site))+'</a></td><td>'+r.t+'</td><td>'+r.y+'</td><td>'+r.w+'</td><td>'+r.m+'</td><td>'+(c.tel+c.sms+c.contact)+(c.tel+c.sms+c.contact?' <span class="gn">(전화 '+c.tel+' · 문자 '+c.sms+' · 상담 '+c.contact+')</span>':'')+'</td></tr>';}
+    if(!vr.length)h+='<tr><td colspan="6" class="z">최근 30일 동안 유튜브에서 들어온 방문이 없습니다.</td></tr>';
+    h+='</tbody></table>';
+    document.getElementById('ytTable').innerHTML=h;
+    var as=document.querySelectorAll('#ytTable a[data-vsite]');for(i=0;i<as.length;i++)as[i].onclick=function(){openVisits(this.getAttribute('data-vsite'));};
+    document.getElementById('ytNote').innerHTML='조회수는 3시간마다 YouTube에서 가져온 값의 날짜별 차이입니다(가져오기 시작한 날 이전은 –)'+(d.last?' · 마지막 수집 '+kstTime(d.last):'')+' · 사이트 방문은 영상 설명란 링크(?from=youtube)나 유튜브 리퍼러로 판정, 전화·문자는 같은 IP 30분 안 첫 방문이 유튜브인 것까지 셉니다'+(d.err?' · 오류: '+esc(d.err):'');
+  }).catch(function(){document.getElementById('ytTable').innerHTML='<div class="chmuted">불러오지 못했습니다.</div>';});
 }
 
 /* ===== 전환 만든 페이지 TOP 20 ===== */
 var CONVRANGE='90d', CONVLOADED=0;
 var SITE_DOMAIN={};for(var _d=0;_d<SITE_LIST.length;_d++)SITE_DOMAIN[SITE_LIST[_d][1]]=SITE_LIST[_d][3];
 var SRCGROUPS=[['tutor','과외',['allcarestudy','studyonlive','semogwa','myclassup','king-study']],['academy','학원',['semoacademy','classwawa','hakwon1','hakwon2','hakwon3']],['pay','더세이브(결제/POS)',['allpaystore','thecardpos','danmalgi','24payshop','365posmall','primeposkorea','primecardkorea','primepaykorea','primebizkorea','primeshopkorea']],['lang','파워(어학)',['globaltalkup','powerlandprep','powerlandtest','powerlandbiz','powerlandschool']]],SRCOPEN={};
-var SRCRANGE='today',SRCLOADED=0,SRCCOLS=[['naver','네이버'],['daum','다음'],['google','구글'],['ai','AI'],['etc','기타']];
+var SRCRANGE='today',SRCLOADED=0,SRCCOLS=[['naver','네이버'],['daum','다음'],['google','구글'],['ai','AI'],['youtube','유튜브'],['etc','기타']];
 function srcDelta(c,p){
   if(c===p) return c?'<span class="eq">–</span>':'';
   var d=c-p; return d>0?'<span class="up">▲'+d+'</span>':'<span class="dn">▼'+(-d)+'</span>';
@@ -12127,12 +12250,18 @@ const ALLCARE_WORKER = {
             else if (range === '7d') { cs = nowMs - 7*DAY; ce = nowMs; ps = cs - 7*DAY; label = '최근 7일'; prevLabel = '그 전 7일'; }
             else { cs = nowMs - 30*DAY; ce = nowMs; ps = cs - 30*DAY; label = '최근 30일'; prevLabel = '그 전 30일'; }
             const iso = x => new Date(x).toISOString();
-            const SK = "CASE WHEN source='ai' THEN 'ai' WHEN source='naver' THEN 'naver' WHEN source='google' THEN 'google'"
+            const SK = "CASE WHEN " + YT_COND + " THEN 'youtube' WHEN source='ai' THEN 'ai' WHEN source='naver' THEN 'naver' WHEN source='google' THEN 'google'"
               + " WHEN source='daum' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN source='daum' THEN 'daum' WHEN source='etc' THEN 'etc' ELSE '' END";
             const mx = await env.DB.prepare("SELECT site, " + SK + " k, CASE WHEN ts >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?"
-              + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
+              + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc','youtube') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
             /* 따로 기록되는 사이트도 events 로 복사돼 있어 같은 조회에 들어온다(xSync) */
             return new Response(JSON.stringify({ok:true, op:'srcmatrix', range, label, prevLabel, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], rows:(mx.results||[]).filter(x => x.k)}), { headers: { 'Content-Type':'application/json' } });
+          }
+          /* 유튜브 묶음(조회수·유튜브 유입) · 수동 수집 */
+          if (b.op === 'yt') return new Response(JSON.stringify(await ytReport(env, DASH_SKIP_SQL + BOT_SQL + GEO_SQL)), { headers: { 'Content-Type':'application/json' } });
+          if (b.op === 'ytfetch') {
+            let r; try { r = await ytFetch(env); } catch (e) { r = { ok: false, why: String(e && e.message || e).slice(0, 200) }; }
+            return new Response(JSON.stringify(Object.assign({ op: 'ytfetch' }, r)), { headers: { 'Content-Type':'application/json' } });
           }
           let q;
           if (b.op === 'migrate') {
@@ -12201,7 +12330,7 @@ const ALLCARE_WORKER = {
             else q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " GROUP BY d, type ORDER BY d").bind(sinceIso, upto).all();
           } else if (b.op === 'recent') {
             /* 최근 전환 이력 — 사이트 하나만 골라 볼 때 */
-            q = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto, String(b.site || '')).all();
+            q = await env.DB.prepare("SELECT site,type,page,ref,ts,source," + RECENT_FS + " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto, String(b.site || '')).all();
           } else if (b.op === 'direct') {
             // 유입경로가 direct 인 view 트래픽을 IP·UA·페이지로 쪼개 본다 (봇 판별용)
             const SRC = b.src || 'direct';
@@ -12225,7 +12354,7 @@ const ALLCARE_WORKER = {
           /* 제외된 건수(사이트별) — 봇 UA(BOT_SQL)·해외 IP(GEO_SQL) 조건에 걸린 view */
           botx = await env.DB.prepare("SELECT site, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + " AND type = 'view' AND NOT (1=1" + BOT_SQL + GEO_SQL + ") GROUP BY site").bind(sinceIso, upto).all();
           rows = await env.DB.prepare("SELECT site, type, COUNT(*) as cnt, COUNT(DISTINCT ip) as uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " GROUP BY site, type").bind(sinceIso, upto).all();
-          recent = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto).all();
+          recent = await env.DB.prepare("SELECT site,type,page,ref,ts,source," + RECENT_FS + " FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto).all();
         }
         return new Response(JSON.stringify({ok:true, rows: rows.results||[], recent: recent.results||[], xs: xPublic(XS_NOW), xerr: XSYNC_ERR, bot: botx.results||[]}), { headers: { 'Content-Type':'application/json' } });
       } catch(e) {
@@ -12374,6 +12503,11 @@ ${HEADER}<div class="wrap" style="text-align:center;padding-top:80px">
   },
   async scheduled(event, env, ctx) {
     INDEXNOW_ENV = env;
+    /* 3시간마다 유튜브 조회수만 가져온다 — 아래 발행·IndexNow 로 흘러가지 않게 바로 끝낸다 */
+    if (event.cron === YT_CRON) {
+      try { const r = await ytFetch(env); console.log('유튜브 조회수 ' + JSON.stringify(r)); } catch (e) { console.log('유튜브 조회수 실패: ' + (e && e.message)); }
+      return;
+    }
     /* 09:00 KST 크론은 일일 네이버 요약만 보낸다 — 발행·IndexNow 는 10:00 KST 크론의 몫 */
     if (event.cron === DAILY_REPORT_CRON) {
       /* 따로 기록되는 사이트의 어제 기록도 요약에 들어가게 먼저 복사한다 */
