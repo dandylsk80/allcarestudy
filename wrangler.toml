@@ -17,3 +17,8 @@ crons = ["0 0 * * *", "0 1 * * *"]   # KST 09:00 일일 네이버 요약 · KST 
 [[d1_databases]]
 binding = "XDB"
 database_id = "e3b081c6-1307-4afa-956f-93f405f97aa4"
+
+# 따로 기록되는 사이트 2 — 위와 같은 방식(읽기만, 이름·주소는 시크릿 XSITE2)
+[[d1_databases]]
+binding = "XDB2"
+database_id = "82753971-dd59-45fa-98b8-3a519ee16ab7"

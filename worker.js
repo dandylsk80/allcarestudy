@@ -151,45 +151,114 @@ async function botSqlPrep(env){
   } catch (e) { /* 실패하면 직전 값(처음엔 UA 만으로 제외)을 쓴다 */ }
 }
 
-/* ===== 따로 기록되는 사이트(별도 D1) =====
-   통합 events 로 기록을 보내지 않고 자기 D1 에만 클릭(clicks)·상담 접수(leads)를 남기는 사이트 1곳을 대시보드에서 같이 본다.
-   - 바인딩 XDB 는 읽기(SELECT)만 한다. 그 사이트 쪽 코드는 손대지 않고, 그 사이트에서 이 워커로 오는 요청도 없다.
-   - 이름·주소는 시크릿 XSITE(JSON: key,name,domain,since)에서 읽는다. 소스와 로그인 전 화면·응답에는 두지 않는다.
-   - 방문(view) 기록은 없다. XDB·XSITE 중 하나라도 없으면 아무것도 하지 않는다. 조회가 실패해도 기존 대시보드는 그대로 나온다. */
-function xMeta(env) {
-  try {
-    if (!env || !env.XDB || !env.XSITE) return null;
-    const m = JSON.parse(env.XSITE);
-    if (!m || !m.key || !m.name) return null;
-    return { key: String(m.key), name: String(m.name), domain: String(m.domain || ''), since: String(m.since || '') };
-  } catch (e) { return null; }
+/* ===== 따로 기록되는 사이트(별도 D1) — 2026-12-01 부터 events 로 복사해 다른 사이트와 같은 줄로 본다 =====
+   자기 D1 에만 방문·클릭·상담 접수를 남기는 사이트를 대시보드에서 다른 사이트와 똑같이(묶음 안 한 줄·합계 포함) 본다.
+   - 대시보드 API 가 불릴 때(1분에 한 번까지)와 매일 크론에서 그 D1 의 새 행만 events 로 복사한다. 그 D1 은 읽기(SELECT)만 한다.
+   - 어디까지 복사했는지는 site_state(<사이트 키>, xsync:<표>) 에 마지막 id 로 남긴다. 복사 INSERT 와 표시 갱신을 한 batch(트랜잭션)로
+     묶고 INSERT 마다 "표시가 아직 옛 값일 때만" 조건을 걸어, 두 요청이 동시에 돌아도 같은 행이 두 번 들어가지 않는다.
+   - 이름·주소·키는 시크릿(XSITE·XSITE2, JSON: key,name,domain,since)에만 둔다. 이 저장소는 공개라 소스·커밋에 이름을 쓰지 않는다.
+   - 바인딩·시크릿이 없으면 아무것도 하지 않는다. 복사가 실패해도 대시보드는 그대로 나온다.
+   - 원본 열 → events 열: 유입은 대시보드 키(naver·daum·google·ai·etc·direct·internal)로, 리퍼러가 호스트만 있으면 https://호스트/ 로 적는다. */
+const XSRC = [
+  /* a: 클릭(clicks)·상담(leads)·방문(visits, 2026-12-01 추가). 유입은 한글 라벨로 저장. 방문은 그 워커가 봇·해외를 걸러 기록한다 */
+  { sec: 'XSITE',  db: 'XDB',  kind: 'a', group: 'pay',   conv: ['tel', 'sms', 'contact'], nocc: false },
+  /* b: 방문(visits)·클릭(clicks)·상담(leads). 유입은 영문 키. 그 워커는 국가를 거르지 않아 대시보드가 IP 로 거른다(nocc) */
+  { sec: 'XSITE2', db: 'XDB2', kind: 'b', group: 'tutor', conv: ['tel', 'sms', 'contact'], nocc: true }
+];
+function xSites(env) {
+  const out = [];
+  for (const s of XSRC) {
+    try {
+      if (!env || !env[s.db] || !env[s.sec]) continue;
+      const m = JSON.parse(env[s.sec]);
+      const key = String((m && m.key) || '').replace(/[^a-z0-9-]/gi, '');
+      if (!key || !m.name) continue;
+      out.push({ key: key, name: String(m.name), domain: String(m.domain || ''), since: String(m.since || ''), group: s.group, conv: s.conv, nocc: s.nocc, kind: s.kind, db: env[s.db] });
+    } catch (e) { /* 시크릿 형식이 틀리면 그 사이트만 건너뛴다 */ }
+  }
+  return out;
 }
-function xq(env, sql) {
-  if (!/^\s*SELECT\s/i.test(sql) || sql.indexOf(';') >= 0) throw new Error('XDB 는 읽기 전용');
-  return env.XDB.prepare(sql);
+/* 대시보드 화면에 넘기는 정보(이름·묶음·전환 종류) — 로그인 뒤 응답에만 실린다 */
+function xPublic(xs) { return xs.map(function (x) { return { key: x.key, name: x.name, domain: x.domain, since: x.since, group: x.group, conv: x.conv }; }); }
+const X_AI_KO = { '챗GPT': 'ChatGPT', '퍼플렉시티': 'Perplexity', '클로드': 'Claude', '제미나이': 'Gemini', '코파일럿': 'Copilot' };
+/* a 의 한글 유입 라벨 → [유입 키, AI 이름] */
+function xKeyA(src) {
+  src = String(src || '');
+  const ai = /^AI\((.*)\)$/.exec(src);
+  if (ai) return ['ai', X_AI_KO[ai[1]] || ai[1]];
+  if (/^네이버/.test(src)) return ['naver', ''];
+  if (src === '구글') return ['google', ''];
+  if (/^다음/.test(src)) return ['daum', ''];
+  if (src === '사이트 안 이동') return ['internal', ''];
+  if (src === '' || src === '직접 접속') return ['direct', ''];
+  return ['etc', ''];
 }
-/* clicks.src 는 한글 라벨로 저장돼 있다 → 대시보드 열(naver·daum·google·ai·etc)로 읽는다. 직접 접속·사이트 안 이동은 '' */
-const X_K = "CASE WHEN src LIKE 'AI%' THEN 'ai' WHEN src LIKE '네이버%' THEN 'naver' WHEN src = '구글' THEN 'google'"
-  + " WHEN src LIKE '다음%' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN src LIKE '다음%' THEN 'daum'"
-  + " WHEN COALESCE(src,'') IN ('','직접 접속','사이트 안 이동') THEN '' ELSE 'etc' END";
-async function xRecent(env, m, sinceIso, upto) {
-  const c = await xq(env, "SELECT at ts, kind type, page, " + X_K + " k FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " ORDER BY at DESC LIMIT 50").bind(sinceIso, upto).all();
-  const l = await xq(env, "SELECT at ts, page FROM leads WHERE at >= ? AND at < ? ORDER BY at DESC LIMIT 50").bind(sinceIso, upto).all();
-  const out = (c.results || []).map(function (r) { return { site: m.key, type: r.type, page: r.page, ts: r.ts, k: r.k || '', x: 1 }; })
-    .concat((l.results || []).map(function (r) { return { site: m.key, type: 'contact', page: r.page, ts: r.ts, k: null, x: 1 }; }));
-  out.sort(function (a, b) { return a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0; });
-  return out.slice(0, 50);
+function xKeyB(src) {
+  src = String(src || '');
+  if (src === 'naver' || src === 'google' || src === 'daum' || src === 'ai' || src === 'internal' || src === 'direct') return src;
+  return src ? 'etc' : 'direct';
 }
-async function xSummary(env, sinceIso, upto) {
-  const m = xMeta(env);
-  if (!m) return null;
-  try {
-    const c = await xq(env, "SELECT kind type, COUNT(*) cnt, COUNT(DISTINCT COALESCE(NULLIF(ip,''),dev)) uniq FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " GROUP BY kind").bind(sinceIso, upto).all();
-    const l = await xq(env, "SELECT COUNT(*) cnt, COUNT(DISTINCT phone) uniq FROM leads WHERE at >= ? AND at < ?").bind(sinceIso, upto).first();
-    const rows = (c.results || []).filter(function (r) { return r.type === 'tel' || r.type === 'sms'; });
-    rows.push({ type: 'contact', cnt: (l && l.cnt) || 0, uniq: (l && l.uniq) || 0 });
-    return { key: m.key, name: m.name, domain: m.domain, since: m.since, rows: rows, recent: await xRecent(env, m, sinceIso, upto) };
-  } catch (e) { return { key: m.key, name: m.name, domain: m.domain, since: m.since, rows: [], recent: [], err: String(e).slice(0, 120) }; }
+const xDev = function (ua) { ua = String(ua || ''); return /iPad|Tablet/i.test(ua) ? 'tablet' : /Mobi|Android|iPhone|iPod/i.test(ua) ? 'mobile' : 'pc'; };
+const xHostRef = function (h) { h = String(h || ''); return !h ? '' : /^https?:/i.test(h) ? h : 'https://' + h + '/'; };
+/* 표마다: 원본 조회(SELECT 만) + events 한 행 [type,page,ref,ip,ts,ua,device,source,keyword] 으로 바꾸기 */
+const XTABLES = {
+  a: [
+    { t: 'visits', sql: "SELECT id, at, page, ref, src, kw, device, ua, ip FROM visits WHERE id > ? ORDER BY id LIMIT ?",
+      row: function (r) { const k = xKeyA(r.src); return ['view', r.page, r.ref, r.ip, r.at, r.ua, r.device, k[0], k[1] || r.kw || tkKeyword(r.ref, '')]; } },
+    { t: 'clicks', sql: "SELECT id, at, kind, page, ref, src, device, ua, ip FROM clicks WHERE id > ? ORDER BY id LIMIT ?",
+      row: function (r) { const k = xKeyA(r.src); return [r.kind, r.page, r.ref, r.ip, r.at, r.ua, r.device, k[0], k[1] || tkKeyword(r.ref, '')]; } },
+    { t: 'leads', sql: "SELECT id, at, page, ua FROM leads WHERE id > ? ORDER BY id LIMIT ?",
+      row: function (r) { return ['contact', r.page, '', '', r.at, r.ua, xDev(r.ua), '', '']; } }
+  ],
+  b: [
+    { t: 'visits', sql: "SELECT id, at, page, src, keyword, ref, device, ip FROM visits WHERE id > ? ORDER BY id LIMIT ?",
+      row: function (r) { return ['view', r.page, xHostRef(r.ref), r.ip, r.at, '', r.device, xKeyB(r.src), r.keyword]; } },
+    { t: 'clicks', sql: "SELECT id, at, kind, page, src, keyword, ref, device, ip, ua FROM clicks WHERE id > ? ORDER BY id LIMIT ?",
+      row: function (r) { return [r.kind, r.page, xHostRef(r.ref), r.ip, r.at, r.ua, r.device, xKeyB(r.src), r.keyword]; } },
+    { t: 'leads', sql: "SELECT id, at, page, src, ip, ua FROM leads WHERE id > ? ORDER BY id LIMIT ?",
+      row: function (r) { return ['contact', r.page, '', r.ip, r.at, r.ua, xDev(r.ua), xKeyB(r.src), '']; } }
+  ]
+};
+const XSYNC_BATCH = 200;
+let XSYNC_AT = 0, XSYNC_P = null, XSYNC_ERR = [];
+async function xSyncTable(env, x, t) {
+  const k = 'xsync:' + t.t, now = new Date().toISOString();
+  await env.DB.prepare("INSERT OR IGNORE INTO site_state (site,key,value,ts) VALUES (?,?,?,?)").bind(x.key, k, '0', now).run();
+  const st = await env.DB.prepare("SELECT value FROM site_state WHERE site=? AND key=?").bind(x.key, k).first();
+  const last = String((st && st.value) || '0');
+  if (!/^\s*SELECT\s/i.test(t.sql)) throw new Error('읽기 전용');
+  const r = await x.db.prepare(t.sql).bind(Number(last) || 0, XSYNC_BATCH).all();
+  const rows = r.results || [];
+  if (!rows.length) return 0;
+  const cut = function (v, n) { return String(v == null ? '' : v).slice(0, n); };
+  const ins = "INSERT INTO events (site,type,page,ref,ip,ts,ua,device,source,keyword) SELECT ?,?,?,?,?,?,?,?,?,? WHERE (SELECT value FROM site_state WHERE site=? AND key=?) = ?";
+  const stmts = rows.map(function (row) {
+    const v = t.row(row);
+    return env.DB.prepare(ins).bind(x.key, cut(v[0], 20), cut(v[1], 300), cut(v[2], 120), cut(v[3], 60), cut(v[4], 40), cut(v[5], 250), cut(v[6], 20), cut(v[7], 20), cut(v[8], 100), x.key, k, last);
+  });
+  stmts.push(env.DB.prepare("UPDATE site_state SET value=?, ts=? WHERE site=? AND key=? AND value=?").bind(String(rows[rows.length - 1].id), now, x.key, k, last));
+  await env.DB.batch(stmts);
+  return rows.length;
+}
+async function xSync(env, force) {
+  if (!env || !env.DB) return;
+  if (!force && Date.now() - XSYNC_AT < 60000) return;
+  if (XSYNC_P) return XSYNC_P;
+  XSYNC_P = (async function () {
+    const err = [];
+    for (const x of xSites(env)) {
+      for (const t of XTABLES[x.kind] || []) {
+        try { for (let i = 0; i < 10; i++) { if ((await xSyncTable(env, x, t)) < XSYNC_BATCH) break; } }
+        catch (e) { err.push(x.key + '/' + t.t + ': ' + String(e && e.message || e).slice(0, 100)); }
+      }
+    }
+    XSYNC_ERR = err;
+  })();
+  try { await XSYNC_P; } finally { XSYNC_P = null; XSYNC_AT = Date.now(); }
+}
+/* 국가를 거르지 않는 사이트는 globaltalkup 과 같이 대시보드에서 IP 로 거른다 */
+function xGeoPrep(xs) {
+  for (const x of xs) if (x.nocc && GEO_NOCC_SITES.indexOf(x.key) < 0) { GEO_NOCC_SITES.push(x.key); BOT_SQL_AT = 0; }
 }
 
 /* ===== 생성형 AI 유입 판별 =====
@@ -8953,11 +9022,17 @@ var SITE_GROUP_ERR=(function(){var e=[],gk={},i,k,seen={};for(i=0;i<SITE_GROUP_O
   if(e.length&&window.console)console.error('[SITE_GROUP]',e);return e;})();
 var SITE_NAME={};for(var _i=0;_i<SITE_LIST.length;_i++)SITE_NAME[SITE_LIST[_i][1]]=SITE_LIST[_i][2];
 function siteLabel(s){return SITE_NAME[s]||s;}
-/* 따로 기록되는 사이트(별도 D1) — 이름·주소는 로그인 뒤 응답(d.x)으로만 받는다. 방문 기록이 없어 못 채우는 칸은 – */
-var XS=null,SELDONE=0,LASTREC=[];
+/* 따로 기록되는 사이트(별도 D1) — 이름·주소는 로그인 뒤 응답(d.xs)으로만 받는다. 기록은 서버가 events 로 복사해 둔다 */
+var XSADD=0,SELDONE=0,LASTREC=[];
+/* 2026-12-01: 따로 기록되는 사이트는 서버가 events 로 복사해 두므로, 받은 정보(d.xs)로 해당 묶음 끝에 한 줄로 끼워 넣기만 한다 */
+function addXSites(xs){if(XSADD)return;XSADD=1;var GC={pay:'ben',tutor:'edu',academy:'aca',lang:'pow'},i,j,x,g,at;
+  for(i=0;i<xs.length;i++){x=xs[i];if(!x||!x.key||SITE_NAME[x.key])continue;g=GC[x.group]||'ben';
+    at=SITE_LIST.length;for(j=SITE_LIST.length-1;j>=0;j--){if(SITE_LIST[j][0]===g){at=j+1;break;}}
+    SITE_LIST.splice(at,0,[g,x.key,x.name,x.domain||'',x.since||'']);
+    SITE_GROUP[x.key]=x.group;SITE_CONVERSIONS[x.key]=x.conv||TS;SITE_NAME[x.key]=x.name;SITE_DOMAIN[x.key]=x.domain||'';
+    for(j=0;j<SRCGROUPS.length;j++)if(SRCGROUPS[j][0]===x.group){SRCGROUPS[j][2].push(x.key);break;}}}
 function fillSiteSel(){if(SELDONE)return;SELDONE=1;var o='<option value="">전체</option>',i;
   for(i=0;i<SITE_LIST.length;i++)o+='<option value="'+esc(SITE_LIST[i][1])+'">'+esc(SITE_LIST[i][2])+'</option>';
-  if(XS)o+='<option value="'+esc(XS.key)+'">'+esc(XS.name)+'</option>';
   document.getElementById('trendSite').innerHTML=o;document.getElementById('histSite').innerHTML=o;}
 function refLabel(e){if(e.x)return e.k==null?'–':(e.k?srcLabel(e.k):'직접');
   return e.ref?(/chatgpt|openai|perplexity|gemini|claude|copilot/i.test(e.ref)?'AI':e.ref.indexOf('naver')>=0?'네이버':e.ref.indexOf('google')>=0?'구글':e.ref.indexOf('daum')>=0?'다음':'기타'):'직접';}
@@ -8974,7 +9049,7 @@ function load(range,btn){
   .then(function(r){return r.json();}).then(function(d){
     if(!d.ok){document.getElementById('err').style.display='block';return;}
     CURRANGE=range;
-    if(d.x&&d.x.key){XS=d.x;SITE_NAME[XS.key]=XS.name;if(XS.domain)SITE_DOMAIN[XS.key]=XS.domain;}
+    if(d.xs)addXSites(d.xs);
     fillSiteSel();
     document.getElementById('login').style.display='none';
     document.getElementById('dash').style.display='block';
@@ -9011,8 +9086,7 @@ function load(range,btn){
     if(TRENDDATA===null) loadTrend(TRENDRANGE, document.querySelector('#trendTabs button.on'));
     if(!CONVLOADED){CONVLOADED=1;loadConv(CONVRANGE,null);}
     if(!SRCLOADED){SRCLOADED=1;loadSrc(SRCRANGE,null);}
-    LASTREC=(d.recent||[]).concat(XS&&XS.recent?XS.recent:[]);
-    LASTREC.sort(function(a,b){return a.ts<b.ts?1:a.ts>b.ts?-1:0;});LASTREC=LASTREC.slice(0,50);
+    LASTREC=(d.recent||[]).slice(0,50);
     if(document.getElementById('histSite').value)loadHist();else renderHist(LASTREC);
   }).catch(function(){document.getElementById('err').style.display='block';});
 }
@@ -9036,7 +9110,6 @@ function loadSrc(range,btn){
     var cur={},prev={},i,j,k;
     for(i=0;i<SITE_LIST.length;i++){cur[SITE_LIST[i][1]]={};prev[SITE_LIST[i][1]]={};}
     for(i=0;i<d.rows.length;i++){var r=d.rows[i];var m=r.per==='c'?cur:prev;if(!m[r.site])continue;m[r.site][r.k]=(m[r.site][r.k]||0)+r.cnt;}
-    /* 따로 기록되는 사이트 묶음은 0건이어도, 조회가 실패해도(d.x 없음) 항상 맨 아래에 보인다. */
     /* 그룹·사이트 순서 고정(합계순 정렬 없음). 그룹 줄을 누르면 사이트가 펼쳐지고 다시 누르면 접힌다. 전체 합계 줄은 항상 보인다. */
     var row=function(m,sk,kk){return (m[sk]&&m[sk][kk])||0;};
     var cell=function(c,p,cls){return '<td'+(cls?' class="'+cls+'"':(c?'':' class="z"'))+'>'+c+srcDelta(c,p)+'</td>';};
@@ -9052,20 +9125,9 @@ function loadSrc(range,btn){
       h+='<tr class="grow" data-g="'+g+'"><td><span class="gtog">'+(SRCOPEN[g]?'▾':'▸')+'</span>'+esc(G[1])+' <span class="gn">'+G[2].length+'곳</span></td>';
       for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];h+=cell(gc[k]||0,gp[k]||0);sc[k]=(sc[k]||0)+(gc[k]||0);sp[k]=(sp[k]||0)+(gp[k]||0);}
       h+=cell(gtc,gtp,'tot')+'</tr>'+body;stc+=gtc;stp+=gtp;}
-    var xh='';
-    if(XS){var DX=d.x||{rows:[],lead:[]},xg=SRCGROUPS.length,xc={tel:{},sms:{}},xp={tel:{},sms:{}},xt={tel:[0,0],sms:[0,0]},lc=0,lp=0,xr,xi,xm;
-      for(i=0;i<DX.rows.length;i++){xr=DX.rows[i];if(!xc[xr.type])continue;xi=xr.per==='c'?0:1;xt[xr.type][xi]+=xr.cnt;if(xr.k){xm=xi?xp:xc;xm[xr.type][xr.k]=(xm[xr.type][xr.k]||0)+xr.cnt;}}
-      for(i=0;i<DX.lead.length;i++){if(DX.lead[i].per==='c')lc+=DX.lead[i].cnt;else lp+=DX.lead[i].cnt;}
-      var xtr='<tr class="srow" data-g="'+xg+'" style="display:'+(SRCOPEN[xg]?'table-row':'none')+'"><td style="padding-left:22px">';
-      var xsub=function(nm,ty){var t=xtr+nm+'</td>';for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];t+=cell(xc[ty][k]||0,xp[ty][k]||0);}return t+cell(xt[ty][0],xt[ty][1],'tot')+'</tr>';};
-      var xdash=function(nm,last){var t=xtr+nm+'</td>';for(j=0;j<SRCCOLS.length;j++)t+='<td class="z">–</td>';return t+last+'</tr>';};
-      xh='<tbody><tr class="grow" data-g="'+xg+'"><td><span class="gtog">'+(SRCOPEN[xg]?'▾':'▸')+'</span>'+esc(XS.name)+' <span class="gn">방문 기록 없음 · 클릭 기준'+(d.x?'':' · 조회 실패')+'</span></td>';
-      for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];xh+=cell((xc.tel[k]||0)+(xc.sms[k]||0),(xp.tel[k]||0)+(xp.sms[k]||0));}
-      xh+=cell(xt.tel[0]+xt.sms[0]+lc,xt.tel[1]+xt.sms[1]+lp,'tot')+'</tr>';
-      xh+=xdash('방문자','<td class="tot z">–</td>')+xsub('전화 클릭','tel')+xsub('문자 클릭','sms')+xdash('상담 접수',cell(lc,lp,'tot'))+'</tbody>';}
     h+='</tbody><tbody class="ft"><tr><td>전체 합계</td>';
     for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];h+='<td>'+(sc[k]||0)+srcDelta(sc[k]||0,sp[k]||0)+'</td>';}
-    h+='<td class="tot">'+stc+srcDelta(stc,stp)+'</td></tr></tbody>'+xh+'</table>';
+    h+='<td class="tot">'+stc+srcDelta(stc,stp)+'</td></tr></tbody></table>';
     document.getElementById('srcTable').innerHTML=h;
     var as=document.querySelectorAll('#srcTable a[data-vsite]');
     for(i=0;i<as.length;i++) as[i].onclick=function(){openVisits(this.getAttribute('data-vsite'));};
@@ -9073,7 +9135,7 @@ function loadSrc(range,btn){
     for(i=0;i<gs.length;i++) gs[i].onclick=function(){var g=+this.getAttribute('data-g');SRCOPEN[g]=!SRCOPEN[g];
       var rs=document.querySelectorAll('#srcTable tr.srow[data-g="'+g+'"]');for(var x=0;x<rs.length;x++)rs[x].style.display=SRCOPEN[g]?'table-row':'none';
       this.querySelector('.gtog').textContent=SRCOPEN[g]?'▾':'▸';};
-    document.getElementById('srcNote').innerHTML=esc(d.label)+' · 사람 방문만(봇 제외) · 같은 사이트 안 이동과 직접 방문은 빼고 외부에서 들어온 첫 방문만 셉니다 · ▲▼는 '+esc(d.prevLabel)+' 대비 · 그룹 줄을 누르면 사이트가 펼쳐지고, 사이트 이름을 누르면 방문 상세가 열립니다 · 기타 = 빙·카카오톡·그 밖의 사이트.'+(xh?' · 맨 아래 묶음은 방문 기록이 없는 사이트라 전화·문자 버튼을 누른 사람이 들어온 경로를 셉니다(합계에는 직접 접속·상담 접수 포함, 전체 합계에는 넣지 않음).':'');
+    document.getElementById('srcNote').innerHTML=esc(d.label)+' · 사람 방문만(봇 제외) · 같은 사이트 안 이동과 직접 방문은 빼고 외부에서 들어온 첫 방문만 셉니다 · ▲▼는 '+esc(d.prevLabel)+' 대비 · 그룹 줄을 누르면 사이트가 펼쳐지고, 사이트 이름을 누르면 방문 상세가 열립니다 · 기타 = 빙·카카오톡·그 밖의 사이트.';
   }).catch(function(){document.getElementById('srcTable').innerHTML='<div class="chmuted">불러오지 못했습니다.</div>';});
 }
 function loadConv(range,btn){
@@ -12035,6 +12097,10 @@ const ALLCARE_WORKER = {
         const DASH_PW = (env && env.DASH_PW) || '';
         if (!DASH_PW) return new Response(JSON.stringify({ok:false, error:'DASH_PW 시크릿이 등록되어 있지 않습니다'}), { status:503, headers: { 'Content-Type':'application/json' } });
         if (b.pw !== DASH_PW) return new Response(JSON.stringify({ok:false}), { headers: { 'Content-Type':'application/json' } });
+        /* 따로 기록되는 사이트의 새 행을 events 로 복사(1분에 한 번까지) — 실패해도 아래 조회는 그대로 */
+        const XS_NOW = xSites(env);
+        try { await xSync(env, false); } catch (e) {}
+        xGeoPrep(XS_NOW);
         await botSqlPrep(env);
         const range = b.range || 'today';
         const now = new Date();
@@ -12065,16 +12131,8 @@ const ALLCARE_WORKER = {
               + " WHEN source='daum' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN source='daum' THEN 'daum' WHEN source='etc' THEN 'etc' ELSE '' END";
             const mx = await env.DB.prepare("SELECT site, " + SK + " k, CASE WHEN ts >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?"
               + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
-            /* 따로 기록되는 사이트: 방문 기록이 없어 전화·문자 클릭이 들어온 경로와 상담 접수 수만 준다 */
-            let xm = null;
-            if (xMeta(env)) {
-              try {
-                const xc = await xq(env, "SELECT kind type, " + X_K + " k, CASE WHEN at >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " GROUP BY kind, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
-                const xl = await xq(env, "SELECT CASE WHEN at >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM leads WHERE at >= ? AND at < ? GROUP BY per").bind(iso(cs), iso(ps), iso(ce)).all();
-                xm = { rows: xc.results || [], lead: xl.results || [] };
-              } catch (e) { xm = null; }
-            }
-            return new Response(JSON.stringify({ok:true, op:'srcmatrix', range, label, prevLabel, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], rows:(mx.results||[]).filter(x => x.k), x: xm}), { headers: { 'Content-Type':'application/json' } });
+            /* 따로 기록되는 사이트도 events 로 복사돼 있어 같은 조회에 들어온다(xSync) */
+            return new Response(JSON.stringify({ok:true, op:'srcmatrix', range, label, prevLabel, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], rows:(mx.results||[]).filter(x => x.k)}), { headers: { 'Content-Type':'application/json' } });
           }
           let q;
           if (b.op === 'migrate') {
@@ -12139,22 +12197,10 @@ const ALLCARE_WORKER = {
             // ts 는 UTC ISO 문자열이다. SQLite 가 확실히 파싱하도록 'T'/'Z' 를 없앤 뒤
             // +9시간을 더해 KST 기준 날짜로 묶는다 (대시보드의 '오늘' 경계와 맞춘다).
             const DAY = "substr(datetime(replace(replace(ts,'T',' '),'Z',''),'+9 hours'),1,10)";
-            const XM = xMeta(env);
-            if (b.site && XM && b.site === XM.key) {
-              /* 따로 기록되는 사이트: 클릭·상담 접수만 있다(방문 기록 없음 → nov) */
-              const XD = "substr(datetime(replace(replace(at,'T',' '),'Z',''),'+9 hours'),1,10)";
-              const xc = await xq(env, "SELECT " + XD + " d, kind type, COUNT(*) cnt FROM clicks WHERE at >= ? AND at < ?" + DASH_SKIP_SQL + " GROUP BY d, kind ORDER BY d").bind(sinceIso, upto).all();
-              const xl = await xq(env, "SELECT " + XD + " d, 'contact' type, COUNT(*) cnt FROM leads WHERE at >= ? AND at < ? GROUP BY d ORDER BY d").bind(sinceIso, upto).all();
-              return new Response(JSON.stringify({ok:true, op:'series', nov:true, rows:(xc.results||[]).concat(xl.results||[])}), { headers: { 'Content-Type':'application/json' } });
-            }
             if (b.site) q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? GROUP BY d, type ORDER BY d").bind(sinceIso, upto, String(b.site)).all();
             else q = await env.DB.prepare("SELECT " + DAY + " d, type, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " GROUP BY d, type ORDER BY d").bind(sinceIso, upto).all();
           } else if (b.op === 'recent') {
             /* 최근 전환 이력 — 사이트 하나만 골라 볼 때 */
-            const XM = xMeta(env);
-            if (XM && b.site === XM.key) {
-              return new Response(JSON.stringify({ok:true, op:'recent', rows: await xRecent(env, XM, sinceIso, upto)}), { headers: { 'Content-Type':'application/json' } });
-            }
             q = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto, String(b.site || '')).all();
           } else if (b.op === 'direct') {
             // 유입경로가 direct 인 view 트래픽을 IP·UA·페이지로 쪼개 본다 (봇 판별용)
@@ -12181,8 +12227,7 @@ const ALLCARE_WORKER = {
           rows = await env.DB.prepare("SELECT site, type, COUNT(*) as cnt, COUNT(DISTINCT ip) as uniq FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " GROUP BY site, type").bind(sinceIso, upto).all();
           recent = await env.DB.prepare("SELECT site,type,page,ref,ts FROM events WHERE ts >= ? AND ts < ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type != 'view' ORDER BY ts DESC LIMIT 50").bind(sinceIso, upto).all();
         }
-        const xs = await xSummary(env, sinceIso, upto);
-        return new Response(JSON.stringify({ok:true, rows: rows.results||[], recent: recent.results||[], x: xs, bot: botx.results||[]}), { headers: { 'Content-Type':'application/json' } });
+        return new Response(JSON.stringify({ok:true, rows: rows.results||[], recent: recent.results||[], xs: xPublic(XS_NOW), xerr: XSYNC_ERR, bot: botx.results||[]}), { headers: { 'Content-Type':'application/json' } });
       } catch(e) {
         return new Response(JSON.stringify({ok:false, error:String(e)}), { headers: { 'Content-Type':'application/json' } });
       }
@@ -12331,6 +12376,8 @@ ${HEADER}<div class="wrap" style="text-align:center;padding-top:80px">
     INDEXNOW_ENV = env;
     /* 09:00 KST 크론은 일일 네이버 요약만 보낸다 — 발행·IndexNow 는 10:00 KST 크론의 몫 */
     if (event.cron === DAILY_REPORT_CRON) {
+      /* 따로 기록되는 사이트의 어제 기록도 요약에 들어가게 먼저 복사한다 */
+      try { await xSync(env, true); } catch (e) { console.log('xsync 실패: ' + (e && e.message)); }
       try { await dailyNaverReport(env, event.scheduledTime); } catch (e) { console.log('일일 요약 실패: ' + (e && e.message)); }
       return;
     }
