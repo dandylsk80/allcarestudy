@@ -90,9 +90,17 @@ const YT_COND = "(COALESCE(source,'') = 'youtube' OR lower(COALESCE(ref,'')) LIK
    첫 방문이 유튜브였으면 유튜브로 보인다. (site,type,ip,ts) 인덱스(idx_events_dedup)를 탄다 */
 const RECENT_FS = "(SELECT CASE WHEN COALESCE(v.source,'') = 'youtube' OR lower(COALESCE(v.ref,'')) LIKE '%youtube.com%' OR lower(COALESCE(v.ref,'')) LIKE '%youtu.be%' THEN 'youtube' ELSE v.source END FROM events v WHERE v.site = events.site AND v.type = 'view' AND v.ip = events.ip AND COALESCE(events.ip,'') <> '' AND v.ts >= strftime('%Y-%m-%dT%H:%M:%fZ', events.ts, '-30 minutes') AND v.ts <= events.ts ORDER BY v.ts LIMIT 1) fs";
 const SRC_SQL = "CASE WHEN " + YT_COND + " THEN 'youtube' WHEN COALESCE(source,'') IN ('direct','internal') AND COALESCE(ref,'') <> '' THEN 'internal' ELSE COALESCE(NULLIF(source,''),'unknown') END";
-const DASH_SKIP_SQL = DASH_SKIP_IPS.length
+/* 시험 방문 표식(2026-12-01) — 라이브 확인 때 UA 끝에 붙이는 표식(optest·yttest·cctest)이 든 기록은 방문·전환 모두 집계에서 뺀다.
+   앞으로 라이브 시험은 UA 에 cctest 를 붙인다. 원본은 지우지 않는다 */
+const TEST_UA_SQL = " AND COALESCE(ua,'') NOT LIKE '%optest%' AND COALESCE(ua,'') NOT LIKE '%yttest%' AND COALESCE(ua,'') NOT LIKE '%cctest%' ";
+const DASH_SKIP_SQL = (DASH_SKIP_IPS.length
   ? " AND COALESCE(ip,'') NOT IN (" + DASH_SKIP_IPS.map(function(x){ return "'" + String(x).replace(/[^0-9a-fA-F.:]/g, "") + "'"; }).join(",") + ") "
-  : "";
+  : "") + TEST_UA_SQL;
+/* 링크 확인 봇(2026-12-01) — 유튜브 영상이 공개되는 09:00 KST 와 설명란을 고친 직후에만, 휴대폰 통신사 IP 여러 개에서 PC(Windows) 화면으로
+   설명란 링크(primecardkorea 홈·/card-terminal/)를 몇 초 안에 한꺼번에 여는 자동 방문(11/22~12/1 22건, 사람 방문 0).
+   ① 그 IP 묶음(223.62.225·226·233.x, 223.33.161.x)의 Windows 방문 ② 유튜브 유입인데 리퍼러가 없는 Windows 방문
+   (사람이 PC 유튜브에서 누르면 리퍼러 youtube.com 이 남고, 앱에서 누르면 휴대폰 UA 다) — 방문(view)에만 건다 */
+const LINKBOT_SQL = " AND NOT (type = 'view' AND COALESCE(ua,'') LIKE '%Windows NT%' AND (COALESCE(ip,'') LIKE '223.62.225.%' OR COALESCE(ip,'') LIKE '223.62.226.%' OR COALESCE(ip,'') LIKE '223.62.233.%' OR COALESCE(ip,'') LIKE '223.33.161.%' OR (COALESCE(source,'') = 'youtube' AND COALESCE(ref,'') = ''))) ";
 
 /* ===== 대시보드 집계 제외 — 주거용 프록시 봇 (2026-11-25) =====
    UA 가 정확히 아래 문자열(리눅스 크롬 156)이고 접속 IP 가 한국 대역이 아니면 view 를 집계에서 뺀다.
@@ -103,7 +111,7 @@ const DASH_SKIP_SQL = DASH_SKIP_IPS.length
      events 에 국가 열이 없어서 IP 로 판정한다. 한국 IP 인 기록은 사람일 수 있으므로 남긴다.
    - 다른 사이트 워커는 기록할 때 이미 해외를 걸러서, 실제로 빠지는 건 globaltalkup 뿐이다. */
 const BOT_PROXY_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
-let BOT_SQL = " AND NOT (type = 'view' AND COALESCE(ua,'') = '" + BOT_PROXY_UA + "') ";
+let BOT_SQL = " AND NOT (type = 'view' AND COALESCE(ua,'') = '" + BOT_PROXY_UA + "') " + LINKBOT_SQL;
 let BOT_SQL_AT = 0;
 /* ===== 대시보드 집계 제외 — 기록할 때 국가 필터가 없는 사이트 (2026-11-25) =====
    다른 워커는 skipViewCf 에서 cf.country !== "KR" 인 view 를 기록하지 않는데, globaltalkup 은
@@ -147,7 +155,7 @@ async function botSqlPrep(env){
     const r = await env.DB.prepare("SELECT DISTINCT ip FROM events WHERE type = 'view' AND ua = ?").bind(BOT_PROXY_UA).all();
     const kr = (r.results || []).map(function(x){ return String(x.ip || ''); }).filter(isKrIp)
       .map(function(x){ return "'" + x.replace(/[^0-9a-fA-F.:]/g, "") + "'"; });
-    BOT_SQL = " AND NOT (type = 'view' AND COALESCE(ua,'') = '" + BOT_PROXY_UA + "'" + (kr.length ? " AND COALESCE(ip,'') NOT IN (" + kr.join(",") + ")" : "") + ") ";
+    BOT_SQL = " AND NOT (type = 'view' AND COALESCE(ua,'') = '" + BOT_PROXY_UA + "'" + (kr.length ? " AND COALESCE(ip,'') NOT IN (" + kr.join(",") + ")" : "") + ") " + LINKBOT_SQL;
     const g = await env.DB.prepare("SELECT DISTINCT ip FROM events WHERE type = 'view' AND site IN (" + GEO_NOCC_SITES.map(function(x){ return "'" + x + "'"; }).join(",") + ") AND COALESCE(ip,'') <> ''").all();
     const gk = (g.results || []).map(function(x){ return String(x.ip || ''); }).filter(isKrIp)
       .map(function(x){ return "'" + x.replace(/[^0-9a-fA-F.:]/g, "") + "'"; });
@@ -9090,7 +9098,7 @@ function typeLabel(t){return t==='tel'?'전화 클릭':t==='contact'?'상담 클
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function srcLabel(k){return k==='youtube'?'유튜브':k==='ai'?'AI':k==='naver'?'네이버':k==='google'?'구글':k==='daum'?'다음':k==='direct'?'직접':k==='internal'?'내부 이동':k==='etc'?'기타':'기록 이전';}
 function devLabel(k){return (k==='pc'||k==='PC')?'PC':(k==='mobile'||k==='모바일')?'모바일':(k==='tablet'||k==='태블릿')?'태블릿':'기록 이전';}
-var SITE_LIST=[["edu","allcarestudy","올케어스터디","allcarestudy.com","2026-03-06"],["edu","studyonlive","스터디온라이브","studyonlive.com","2026-06-03"],["edu","semogwa","세상의모든과외","semogwa.com","2026-06-30"],["edu","myclassup","우리동네과외","myclassup.com","2026-08-04"],["edu","king-study","공부끝판왕","king-study.com","2026-08-18"],["aca","semoacademy","세상의모든학원","semoacademy.com","2026-06-26"],["aca","classwawa","우리동네와와학원","classwawa.com","2026-07-13"],["aca","hakwon1","스터디스쿨핏","studyschoolfit.com","2026-10-13"],["aca","hakwon2","스터디클래스핏","studyclassfit.com","2026-10-13"],["aca","hakwon3","스터디코치핏","studycoachfit.com","2026-10-13"],["ben","allpaystore","올페이스토어","allpaystore.com","2026-03-09"],["ben","thecardpos","더카드포스","thecardpos.com","2026-06-07"],["ben","danmalgi","단말기닷컴","danmalgi.com","2026-06-13"],["ben","24payshop","24페이","24payshop.com","2026-06-23"],["ben","365posmall","365포스","365posmall.com","2026-07-03"],["ben","primeposkorea","프라임 POS 코리아","primeposkorea.com","2026-09-08"],["ben","primecardkorea","프라임 CARD 코리아","primecardkorea.com","2026-09-13"],["ben","primepaykorea","프라임 PAY 코리아","primepaykorea.com","2026-09-13"],["ben","primebizkorea","프라임 BIZ 코리아","primebizkorea.com","2026-09-13"],["ben","primeshopkorea","프라임 SHOP 코리아","primeshopkorea.com","2026-09-13"],["pow","globaltalkup","글로벌톡업","globaltalkup.com","2026-08-25"],["pow","powerlandschool","파워랜드 우리아이 회화수업","powerlandschool.com","2026-09-19"],["pow","powerlandprep","파워랜드 특목고 회화수업","powerlandprep.com","2026-09-20"],["pow","powerlandtest","파워랜드 자격증대비","powerlandtest.com","2026-09-20"],["pow","powerlandbiz","파워랜드 비즈니스회화","powerlandbiz.com","2026-09-20"]];
+var SITE_LIST=[["edu","allcarestudy","올케어스터디","allcarestudy.com","2026-03-06"],["edu","studyonlive","스터디온라이브","studyonlive.com","2026-06-03"],["edu","semogwa","세상의모든과외","semogwa.com","2026-06-30"],["edu","myclassup","우리동네과외","myclassup.com","2026-08-04"],["edu","king-study","공부끝판왕","king-study.com","2026-08-18"],["aca","semoacademy","세상의모든학원","semoacademy.com","2026-06-26"],["aca","classwawa","우리동네와와학원","classwawa.com","2026-07-13"],["aca","hakwon1","스터디스쿨핏","studyschoolfit.com","2026-10-13"],["aca","hakwon2","스터디클래스핏","studyclassfit.com","2026-10-13"],["aca","hakwon3","스터디코치핏","studycoachfit.com","2026-10-13"],["ben","allpaystore","올페이스토어","allpaystore.com","2026-03-09"],["ben","thecardpos","더카드포스","thecardpos.com","2026-06-07"],["ben","danmalgi","단말기닷컴","danmalgi.com","2026-06-13"],["ben","24payshop","24페이","24payshop.com","2026-06-23"],["ben","365posmall","365포스","365posmall.com","2026-07-03"],["ben","primeposkorea","프라임 POS 코리아","primeposkorea.com","2026-09-08"],["ben","primecardkorea","프라임카드코리아","primecardkorea.com","2026-09-13"],["ben","primepaykorea","프라임 PAY 코리아","primepaykorea.com","2026-09-13"],["ben","primebizkorea","프라임 BIZ 코리아","primebizkorea.com","2026-09-13"],["ben","primeshopkorea","프라임 SHOP 코리아","primeshopkorea.com","2026-09-13"],["pow","globaltalkup","글로벌톡업","globaltalkup.com","2026-08-25"],["pow","powerlandschool","파워랜드 우리아이 회화수업","powerlandschool.com","2026-09-19"],["pow","powerlandprep","파워랜드 특목고 회화수업","powerlandprep.com","2026-09-20"],["pow","powerlandtest","파워랜드 자격증대비","powerlandtest.com","2026-09-20"],["pow","powerlandbiz","파워랜드 비즈니스회화","powerlandbiz.com","2026-09-20"]];
 /* 사이트별 방문자 막대: 사이트 → 상품군 매핑 (이 순서대로 묶어 보여 준다) */
 /* [키, 이름, 묶음 바탕(파스텔), 막대·제목 색] */
 var SITE_GROUP_ORDER=[["tutor","과외","#DCE8FF","#4F7BE8"],["academy","학원","#D9F2E0","#3FA76B"],["pay","결제/POS","#FFE3CC","#E8873A"],["lang","어학(파워랜드)","#EADCFF","#8E5BD8"]];
@@ -9187,7 +9195,7 @@ function load(range,btn){
 }
 
 /* ===== 유튜브 묶음 ===== 채널·영상별 조회수(오늘·어제·7일·30일)와 유튜브에서 사이트로 들어온 방문·전환 */
-var YTLOADED=0;
+var YTLOADED=0,YTOPEN=false;
 function ytN(v){return v===null||v===undefined?'<span class="z">–</span>':String(v);}
 function loadYt(){
   document.getElementById('ytTable').innerHTML='<div class="chmuted">불러오는 중…</div>';
@@ -9198,8 +9206,9 @@ function loadYt(){
     for(i=0;i<vs.length;i++)if(vs[i].vid==='_channel'){ch=vs[i];vs.splice(i,1);break;}
     vs.sort(function(a,b){return (b.total||0)-(a.total||0);});
     h+='<table class="srct"><thead><tr><th>영상</th><th>총 조회</th><th>오늘</th><th>어제</th><th>7일</th><th>30일</th></tr></thead><tbody>';
-    if(ch)h+='<tr class="grow"><td>채널 전체 <span class="gn">공개 '+vs.length+'편</span></td><td>'+ytN(ch.total)+'</td><td>'+ytN(ch.today)+'</td><td>'+ytN(ch.yday)+'</td><td>'+ytN(ch.d7)+'</td><td>'+ytN(ch.d30)+'</td></tr>';
-    for(i=0;i<vs.length;i++){v=vs[i];h+='<tr><td style="padding-left:22px"><a href="https://www.youtube.com/watch?v='+encodeURIComponent(v.vid)+'" target="_blank" rel="noopener">'+esc(v.title||v.vid)+'</a></td><td>'+ytN(v.total)+'</td><td>'+ytN(v.today)+'</td><td>'+ytN(v.yday)+'</td><td>'+ytN(v.d7)+'</td><td>'+ytN(v.d30)+'</td></tr>';}
+    /* 영상별 줄은 기본으로 접어 두고 채널 전체 줄(▸)을 누르면 펼친다 — 다른 묶음과 같은 방식 */
+    if(ch)h+='<tr class="grow" id="ytGrow" style="cursor:pointer"><td><span class="gtog">'+(YTOPEN?'▾':'▸')+'</span>채널 전체 <span class="gn">공개 '+vs.length+'편</span></td><td>'+ytN(ch.total)+'</td><td>'+ytN(ch.today)+'</td><td>'+ytN(ch.yday)+'</td><td>'+ytN(ch.d7)+'</td><td>'+ytN(ch.d30)+'</td></tr>';
+    for(i=0;i<vs.length;i++){v=vs[i];h+='<tr class="srow ytv" style="display:'+(YTOPEN||!ch?'table-row':'none')+'"><td style="padding-left:22px"><a href="https://www.youtube.com/watch?v='+encodeURIComponent(v.vid)+'" target="_blank" rel="noopener">'+esc(v.title||v.vid)+'</a></td><td>'+ytN(v.total)+'</td><td>'+ytN(v.today)+'</td><td>'+ytN(v.yday)+'</td><td>'+ytN(v.d7)+'</td><td>'+ytN(v.d30)+'</td></tr>';}
     if(!ch&&!vs.length)h+='<tr><td colspan="6" class="z">'+(d.ready?'아직 가져온 조회수가 없습니다(3시간마다 가져옵니다).':'YouTube API 키가 아직 등록되지 않았습니다.')+'</td></tr>';
     h+='</tbody></table>';
     var cv={},k;for(i=0;i<(d.conv||[]).length;i++){k=d.conv[i];cv[k.site]=cv[k.site]||{tel:0,sms:0,contact:0};cv[k.site][k.type]=(cv[k.site][k.type]||0)+k.cnt;}
@@ -9209,6 +9218,8 @@ function loadYt(){
     if(!vr.length)h+='<tr><td colspan="6" class="z">최근 30일 동안 유튜브에서 들어온 방문이 없습니다.</td></tr>';
     h+='</tbody></table>';
     document.getElementById('ytTable').innerHTML=h;
+    var yg=document.getElementById('ytGrow');if(yg)yg.onclick=function(){YTOPEN=!YTOPEN;this.querySelector('.gtog').textContent=YTOPEN?'▾':'▸';
+      var rs=document.querySelectorAll('#ytTable tr.ytv');for(var x=0;x<rs.length;x++)rs[x].style.display=YTOPEN?'table-row':'none';};
     var as=document.querySelectorAll('#ytTable a[data-vsite]');for(i=0;i<as.length;i++)as[i].onclick=function(){openVisits(this.getAttribute('data-vsite'));};
     document.getElementById('ytNote').innerHTML='조회수는 3시간마다 YouTube에서 가져온 값의 날짜별 차이입니다(가져오기 시작한 날 이전은 –)'+(d.last?' · 마지막 수집 '+kstTime(d.last):'')+' · 사이트 방문은 영상 설명란 링크(?from=youtube)나 유튜브 리퍼러로 판정, 전화·문자는 같은 IP 30분 안 첫 방문이 유튜브인 것까지 셉니다'+(d.err?' · 오류: '+esc(d.err):'');
   }).catch(function(){document.getElementById('ytTable').innerHTML='<div class="chmuted">불러오지 못했습니다.</div>';});
@@ -11396,7 +11407,7 @@ const POST_SITES = {
   '24payshop':    ['pay', '24페이', '24payshop.com'],
   '365posmall':   ['pay', '365포스', '365posmall.com'],
   primeposkorea:  ['pay', '프라임 POS 코리아', 'primeposkorea.com'],
-  primecardkorea: ['pay', '프라임 CARD 코리아', 'primecardkorea.com'],
+  primecardkorea: ['pay', '프라임카드코리아', 'primecardkorea.com'],
   primepaykorea:  ['pay', '프라임 PAY 코리아', 'primepaykorea.com'],
   primebizkorea:  ['pay', '프라임 BIZ 코리아', 'primebizkorea.com'],
   primeshopkorea: ['pay', '프라임 SHOP 코리아', 'primeshopkorea.com'],
