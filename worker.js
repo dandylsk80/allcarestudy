@@ -8987,6 +8987,9 @@ th{color:#64748b;font-weight:600}
 .srct th,.srct td{padding:7px 8px;border-bottom:1px solid #f1f5f9;text-align:right;white-space:nowrap}
 .srct th{background:#f8fafc;color:#475569;font-weight:700;font-size:12px}
 .srct th:first-child,.srct td:first-child{text-align:left}
+/* 유튜브 영상 목록: 위 표와 열 너비를 맞추고(고정 배치), 줄 10개 높이까지만 보이며 나머지는 그 칸 안에서 스크롤 */
+.ytt{table-layout:fixed}.ytt td:first-child{overflow:hidden;text-overflow:ellipsis}
+.ytscroll{overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;border-bottom:1px solid #e2e8f0}
 .srct td:first-child a{color:#1d4ed8;cursor:pointer;text-decoration:none;font-weight:600}
 .srct td.tot,.srct th.tot{font-weight:800;background:#f8fafc}
 .srct tfoot td,.srct tbody.ft td{font-weight:800;border-top:2px solid #cbd5e1;background:#f8fafc}
@@ -9196,6 +9199,9 @@ function load(range,btn){
 
 /* ===== 유튜브 묶음 ===== 채널·영상별 조회수(오늘·어제·7일·30일)와 유튜브에서 사이트로 들어온 방문·전환 */
 var YTLOADED=0,YTOPEN=false;
+/* 영상 칸 높이 = 앞 10줄 높이(글꼴·화면 폭에 따라 줄 높이가 달라 실제로 잰다) */
+function ytFit(){var b=document.getElementById('ytVids');if(!b||b.style.display==='none')return;var rs=b.querySelectorAll('tr'),hh=0,x;for(x=0;x<rs.length&&x<10;x++)hh+=rs[x].getBoundingClientRect().height;b.style.maxHeight=Math.ceil(hh)+'px';}
+window.addEventListener('resize',ytFit);
 function ytN(v){return v===null||v===undefined?'<span class="z">–</span>':String(v);}
 function loadYt(){
   document.getElementById('ytTable').innerHTML='<div class="chmuted">불러오는 중…</div>';
@@ -9205,12 +9211,16 @@ function loadYt(){
     var h='',i,v,vs=(d.videos||[]).slice(),ch=null;
     for(i=0;i<vs.length;i++)if(vs[i].vid==='_channel'){ch=vs[i];vs.splice(i,1);break;}
     vs.sort(function(a,b){return (b.total||0)-(a.total||0);});
-    h+='<table class="srct"><thead><tr><th>영상</th><th>총 조회</th><th>오늘</th><th>어제</th><th>7일</th><th>30일</th></tr></thead><tbody>';
+    var COLS='<colgroup><col style="width:46%"><col style="width:10.8%"><col style="width:10.8%"><col style="width:10.8%"><col style="width:10.8%"><col style="width:10.8%"></colgroup>';
+    h+='<table class="srct ytt">'+COLS+'<thead><tr><th>영상</th><th>총 조회</th><th>오늘</th><th>어제</th><th>7일</th><th>30일</th></tr></thead><tbody>';
     /* 영상별 줄은 기본으로 접어 두고 채널 전체 줄(▸)을 누르면 펼친다 — 다른 묶음과 같은 방식 */
     if(ch)h+='<tr class="grow" id="ytGrow" style="cursor:pointer"><td><span class="gtog">'+(YTOPEN?'▾':'▸')+'</span>채널 전체 <span class="gn">공개 '+vs.length+'편</span></td><td>'+ytN(ch.total)+'</td><td>'+ytN(ch.today)+'</td><td>'+ytN(ch.yday)+'</td><td>'+ytN(ch.d7)+'</td><td>'+ytN(ch.d30)+'</td></tr>';
-    for(i=0;i<vs.length;i++){v=vs[i];h+='<tr class="srow ytv" style="display:'+(YTOPEN||!ch?'table-row':'none')+'"><td style="padding-left:22px"><a href="https://www.youtube.com/watch?v='+encodeURIComponent(v.vid)+'" target="_blank" rel="noopener">'+esc(v.title||v.vid)+'</a></td><td>'+ytN(v.total)+'</td><td>'+ytN(v.today)+'</td><td>'+ytN(v.yday)+'</td><td>'+ytN(v.d7)+'</td><td>'+ytN(v.d30)+'</td></tr>';}
     if(!ch&&!vs.length)h+='<tr><td colspan="6" class="z">'+(d.ready?'아직 가져온 조회수가 없습니다(3시간마다 가져옵니다).':'YouTube API 키가 아직 등록되지 않았습니다.')+'</td></tr>';
     h+='</tbody></table>';
+    /* 영상 줄(총 조회수 많은 순)은 따로 스크롤 칸에 — 펼쳤을 때 줄 10개 높이까지(ytFit) */
+    if(vs.length){h+='<div id="ytVids" class="ytscroll" style="display:'+(YTOPEN||!ch?'block':'none')+'"><table class="srct ytt">'+COLS+'<tbody>';
+    for(i=0;i<vs.length;i++){v=vs[i];h+='<tr class="srow ytv"><td style="padding-left:22px" title="'+esc(v.title||v.vid)+'"><a href="https://www.youtube.com/watch?v='+encodeURIComponent(v.vid)+'" target="_blank" rel="noopener">'+esc(v.title||v.vid)+'</a></td><td>'+ytN(v.total)+'</td><td>'+ytN(v.today)+'</td><td>'+ytN(v.yday)+'</td><td>'+ytN(v.d7)+'</td><td>'+ytN(v.d30)+'</td></tr>';}
+    h+='</tbody></table></div>';}
     var cv={},k;for(i=0;i<(d.conv||[]).length;i++){k=d.conv[i];cv[k.site]=cv[k.site]||{tel:0,sms:0,contact:0};cv[k.site][k.type]=(cv[k.site][k.type]||0)+k.cnt;}
     var vr=(d.visits||[]).slice();for(k in cv){var f=0;for(i=0;i<vr.length;i++)if(vr[i].site===k)f=1;if(!f)vr.push({site:k,t:0,y:0,w:0,m:0});}
     h+='<table class="srct" style="margin-top:14px"><thead><tr><th>유튜브에서 사이트로</th><th>오늘</th><th>어제</th><th>7일</th><th>30일</th><th>전화·문자·상담(30일)</th></tr></thead><tbody>';
@@ -9219,7 +9229,8 @@ function loadYt(){
     h+='</tbody></table>';
     document.getElementById('ytTable').innerHTML=h;
     var yg=document.getElementById('ytGrow');if(yg)yg.onclick=function(){YTOPEN=!YTOPEN;this.querySelector('.gtog').textContent=YTOPEN?'▾':'▸';
-      var rs=document.querySelectorAll('#ytTable tr.ytv');for(var x=0;x<rs.length;x++)rs[x].style.display=YTOPEN?'table-row':'none';};
+      var b=document.getElementById('ytVids');if(b){b.style.display=YTOPEN?'block':'none';ytFit();}};
+    ytFit();
     var as=document.querySelectorAll('#ytTable a[data-vsite]');for(i=0;i<as.length;i++)as[i].onclick=function(){openVisits(this.getAttribute('data-vsite'));};
     document.getElementById('ytNote').innerHTML='조회수는 3시간마다 YouTube에서 가져온 값의 날짜별 차이입니다(가져오기 시작한 날 이전은 –)'+(d.last?' · 마지막 수집 '+kstTime(d.last):'')+' · 사이트 방문은 영상 설명란 링크(?from=youtube)나 유튜브 리퍼러로 판정, 전화·문자는 같은 IP 30분 안 첫 방문이 유튜브인 것까지 셉니다'+(d.err?' · 오류: '+esc(d.err):'');
   }).catch(function(){document.getElementById('ytTable').innerHTML='<div class="chmuted">불러오지 못했습니다.</div>';});
