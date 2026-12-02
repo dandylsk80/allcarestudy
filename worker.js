@@ -9013,7 +9013,7 @@ th{color:#64748b;font-weight:600}
 </div>
 <div id="dash" class="wrap" style="display:none">
   <div class="top">
-    <h1>통합 대시보드</h1>
+    <h1>통합 대시보드 <a href="/dashboard/search" style="display:inline-block;vertical-align:middle;margin-left:8px;font-size:13px;font-weight:700;color:#fff;background:#0f766e;padding:6px 12px;border-radius:8px;text-decoration:none">검색 노출·색인 →</a></h1>
     <div class="tabs">
       <button data-r="today" class="on" onclick="load('today',this)">오늘</button>
       <button data-r="yesterday" onclick="load('yesterday',this)">어제</button>
@@ -9153,6 +9153,7 @@ function load(range,btn){
   fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,range:range})})
   .then(function(r){return r.json();}).then(function(d){
     if(!d.ok){document.getElementById('err').style.display='block';return;}
+    try{sessionStorage.setItem('dpw',PW);}catch(e){}
     CURRANGE=range;
     if(d.xs)addXSites(d.xs);
     fillSiteSel();
@@ -11788,6 +11789,527 @@ function blockScraper(request){
   return null;
 }
 
+/* ===================== 검색 노출·색인 한눈에 (/dashboard/search) =====================
+   하루 1번 자동 수집 → D1(search_daily·search_idx) → 페이지가 읽는다. 대시보드와 같은 비밀번호(DASH_PW)로 보호.
+   수집은 SEARCH_CRON(KST 03:00~05:40, 20분마다)이 조각으로 나눠 돈다 — 첫 조각에서 구글·빙, 이어서 4곳씩 색인율.
+   어디까지 했는지는 site_state(allcarestudy, search_job) 에 남긴다(같은 날 다시 돌면 이어서).
+   - 구글: Search Console API(webmasters.readonly). 시크릿 GSC_OAUTH = {client_id,client_secret,refresh_token} JSON.
+     속성 목록과 사이트 짝은 site_state(allcarestudy, search_gprops). 짝이 없으면 화면에 '미등록'.
+   - 빙: Bing Webmaster API(GetUserSites·GetRankAndTrafficStats), 시크릿 BING_WM_KEY. 목록·짝은 search_bsites.
+   - 네이버·다음: 노출 API 가 없어 색인율만 추정한다. 사이트맵에서 무작위 50쪽 → 페이지 제목을 읽어
+     네이버 검색 API(웹문서, 시크릿 NAVER_ID·NAVER_SECRET)·카카오 다음 웹문서 검색 API(시크릿 KAKAO_REST_KEY)에
+     "site:<호스트> <제목>" 으로 묻고, 결과 링크에 그 주소가 있으면 색인으로 센다.
+     주소 자체를 검색어로 넣으면 다음은 색인된 페이지도 0건이다(2026-12-02 확인) — 그래서 제목으로 묻는다.
+     검색 결과 본문(제목·요약)에는 검색어가 되비치므로 링크만 대조한다. 응답 실패는 미색인이 아니라 err 로 따로 센다.
+   - 하루 호출량(사이트 27곳 기준): 네이버 1,350건(검색 API 하루 25,000) · 다음 1,350건(웹문서 하루 30,000)
+     · 구글 28건 · 빙 28건 · 자기 사이트 페이지 읽기 1,600쪽 안팎(제목만 읽고 끊는다).
+   키 값은 시크릿에만 둔다 — 응답·로그에 싣지 않는다. */
+const SEARCH_CRON = '*/20 18-20 * * *';
+const SEARCH_SAMPLE = 50, SEARCH_SITES_PER_RUN = 4;
+const SEARCH_UA = 'Mozilla/5.0 (compatible; allcare-search-check/1.0; +https://allcarestudy.com/)';
+const SEARCH_GROUPS = [['edu', '과외'], ['aca', '학원'], ['ben', '더세이브'], ['pow', '파워']];
+const SEARCH_SITES = [
+  ['edu', 'allcarestudy', '올케어스터디', 'allcarestudy.com'], ['edu', 'studyonlive', '스터디온라이브', 'studyonlive.com'],
+  ['edu', 'semogwa', '세상의모든과외', 'semogwa.com'], ['edu', 'myclassup', '우리동네과외', 'myclassup.com'],
+  ['edu', 'king-study', '공부끝판왕', 'king-study.com'],
+  ['aca', 'semoacademy', '세상의모든학원', 'semoacademy.com'], ['aca', 'classwawa', '우리동네와와학원', 'classwawa.com'],
+  ['aca', 'hakwon1', '스터디스쿨핏', 'studyschoolfit.com'], ['aca', 'hakwon2', '스터디클래스핏', 'studyclassfit.com'],
+  ['aca', 'hakwon3', '스터디코치핏', 'studycoachfit.com'],
+  ['ben', 'allpaystore', '올페이스토어', 'allpaystore.com'], ['ben', 'thecardpos', '더카드포스', 'thecardpos.com'],
+  ['ben', 'danmalgi', '단말기닷컴', 'danmalgi.com'], ['ben', '24payshop', '24페이', '24payshop.com'],
+  ['ben', '365posmall', '365포스', '365posmall.com'], ['ben', 'primeposkorea', '프라임 POS 코리아', 'primeposkorea.com'],
+  ['ben', 'primecardkorea', '프라임카드코리아', 'primecardkorea.com'], ['ben', 'primepaykorea', '프라임 PAY 코리아', 'primepaykorea.com'],
+  ['ben', 'primebizkorea', '프라임 BIZ 코리아', 'primebizkorea.com'], ['ben', 'primeshopkorea', '프라임 SHOP 코리아', 'primeshopkorea.com'],
+  ['pow', 'globaltalkup', '글로벌톡업', 'globaltalkup.com'], ['pow', 'powerlandschool', '파워랜드 우리아이 회화수업', 'powerlandschool.com'],
+  ['pow', 'powerlandprep', '파워랜드 특목고 회화수업', 'powerlandprep.com'], ['pow', 'powerlandtest', '파워랜드 자격증대비', 'powerlandtest.com'],
+  ['pow', 'powerlandbiz', '파워랜드 비즈니스회화', 'powerlandbiz.com']
+];
+/* 따로 기록되는 사이트는 각자 한 묶음(묶음 이름 = 사이트 이름, 시크릿에서 읽는다) */
+function searchSites(env) {
+  const out = SEARCH_SITES.map(function (s) { return { group: s[0], key: s[1], name: s[2], host: s[3] }; });
+  for (const x of xSites(env)) {
+    const h = String(x.domain || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/^www\./i, '').toLowerCase();
+    if (h) out.push({ group: 'x:' + x.key, key: x.key, name: x.name, host: h });
+  }
+  return out;
+}
+function searchGroups(env) {
+  return SEARCH_GROUPS.concat(xSites(env).map(function (x) { return ['x:' + x.key, x.name]; }));
+}
+async function searchGetState(env, k) {
+  const r = await env.DB.prepare("SELECT value FROM site_state WHERE site='allcarestudy' AND key=?").bind(k).first();
+  return r ? r.value : null;
+}
+async function searchSetState(env, k, v) {
+  await env.DB.prepare("INSERT INTO site_state (site,key,value,ts) VALUES ('allcarestudy',?,?,?) ON CONFLICT(site,key) DO UPDATE SET value=excluded.value, ts=excluded.ts")
+    .bind(k, v, new Date().toISOString()).run();
+}
+async function searchTables(env) {
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS search_daily (day TEXT, site TEXT, eng TEXT, impr INTEGER, clicks INTEGER, PRIMARY KEY (day, site, eng))"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS search_idx (day TEXT, site TEXT, eng TEXT, n INTEGER, hit INTEGER, miss INTEGER, err INTEGER, sitemap INTEGER, PRIMARY KEY (day, site, eng))")
+  ]);
+}
+const searchSleep = (ms) => new Promise(function (r) { setTimeout(r, ms); });
+function searchShuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+/* 주소 비교용: 프로토콜·www·쿼리·해시·끝 슬래시를 떼고 %인코딩을 푼다(한글 주소는 검색 결과마다 인코딩이 다르다) */
+function searchNorm(u) {
+  let x = String(u || '').trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+  try { x = decodeURIComponent(x); } catch (e) {}
+  const i = x.indexOf('/');
+  return i < 0 ? x.toLowerCase() : x.slice(0, i).toLowerCase() + x.slice(i);
+}
+function searchHostOf(u) { try { return new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch (e) { return ''; } }
+function searchErrMsg(e) { return String((e && e.message) || e).slice(0, 160); }
+
+/* ---------- 구글 Search Console ---------- */
+async function gscToken(env) {
+  const c = JSON.parse(env.GSC_OAUTH);
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: c.client_id, client_secret: c.client_secret, refresh_token: c.refresh_token, grant_type: 'refresh_token' })
+  });
+  const j = await r.json().catch(function () { return {}; });
+  if (!j.access_token) throw new Error('구글 토큰 갱신 실패(' + (j.error || r.status) + ') — 다시 로그인 필요');
+  return j.access_token;
+}
+/* 사이트 호스트에 맞는 속성 고르기: 도메인 속성(sc-domain:) > https 접두어 > http 접두어. 소유 확인 안 된 속성은 뺀다 */
+function gscPick(props, host) {
+  let best = '', score = -1;
+  for (const p of props) {
+    if (p.perm === 'siteUnverifiedUser') continue;
+    let ok = false, s = 0;
+    if (p.url.indexOf('sc-domain:') === 0) { const d = p.url.slice(10).toLowerCase(); ok = host === d || host.endsWith('.' + d); s = 3; }
+    else { ok = searchHostOf(p.url) === host && /^https?:\/\/[^/]+\/?$/i.test(p.url); s = /^https:/i.test(p.url) ? 2 : 1; }
+    if (ok && s > score) { score = s; best = p.url; }
+  }
+  return best;
+}
+async function searchGoogle(env, sites) {
+  if (!env.GSC_OAUTH) return { skip: 'GSC_OAUTH 없음' };
+  const H = { authorization: 'Bearer ' + (await gscToken(env)) };
+  const lr = await fetch('https://www.googleapis.com/webmasters/v3/sites', { headers: H });
+  const lj = await lr.json().catch(function () { return {}; });
+  if (!lr.ok) throw new Error('구글 속성 목록 ' + lr.status + ' ' + String((lj.error && lj.error.message) || '').slice(0, 200));
+  const props = (lj.siteEntry || []).map(function (e) { return { url: e.siteUrl, perm: e.permissionLevel }; });
+  const map = {}, errs = [];
+  let rows = 0;
+  const start = kstDay(-75), end = kstDay(0);
+  for (const s of sites) {
+    const p = gscPick(props, s.host); map[s.key] = p;
+    if (!p) continue;
+    const r = await fetch('https://www.googleapis.com/webmasters/v3/sites/' + encodeURIComponent(p) + '/searchAnalytics/query', {
+      method: 'POST', headers: Object.assign({ 'content-type': 'application/json' }, H),
+      body: JSON.stringify({ startDate: start, endDate: end, dimensions: ['date'], rowLimit: 1000 })
+    });
+    const j = await r.json().catch(function () { return {}; });
+    if (!r.ok) { errs.push(s.key + ' ' + r.status + ' ' + String((j.error && j.error.message) || '').slice(0, 80)); continue; }
+    const st = (j.rows || []).map(function (x) {
+      return env.DB.prepare("INSERT INTO search_daily (day,site,eng,impr,clicks) VALUES (?,?,'g',?,?) ON CONFLICT(day,site,eng) DO UPDATE SET impr=excluded.impr, clicks=excluded.clicks")
+        .bind(String(x.keys[0]), s.key, Math.round(x.impressions || 0), Math.round(x.clicks || 0));
+    });
+    if (st.length) await env.DB.batch(st);
+    rows += st.length;
+  }
+  await searchSetState(env, 'search_gprops', JSON.stringify({ at: new Date().toISOString(), props: props, map: map, errs: errs }));
+  return { props: props.length, matched: Object.keys(map).filter(function (k) { return map[k]; }).length, rows: rows, errs: errs.length };
+}
+
+/* ---------- 빙 웹마스터 ---------- */
+/* "/Date(1733040000000-0800)/" → 그 시간대 기준 날짜 */
+function bingDay(s) {
+  const m = /Date\((-?\d+)([+-]\d{4})?\)/.exec(String(s || ''));
+  if (!m) return '';
+  let ms = Number(m[1]);
+  if (m[2]) ms += (m[2][0] === '-' ? -1 : 1) * (Number(m[2].slice(1, 3)) * 60 + Number(m[2].slice(3))) * 60000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+async function searchBing(env, sites) {
+  if (!env.BING_WM_KEY) return { skip: 'BING_WM_KEY 없음' };
+  const K = encodeURIComponent(env.BING_WM_KEY), B = 'https://ssl.bing.com/webmaster/api.svc/json/';
+  const ur = await fetch(B + 'GetUserSites?apikey=' + K);
+  const uj = await ur.json().catch(function () { return null; });
+  if (!ur.ok || !uj) throw new Error('빙 사이트 목록 ' + ur.status);   /* 주소에 키가 들어 있으므로 주소는 남기지 않는다 */
+  const list = (uj.d || []).map(function (x) { return { url: x.Url, verified: !!x.IsVerified }; });
+  const map = {}, errs = [];
+  let rows = 0;
+  for (const s of sites) {
+    const m = list.find(function (x) { return x.verified && searchHostOf(x.url) === s.host; });
+    map[s.key] = m ? m.url : '';
+    if (!m) continue;
+    const r = await fetch(B + 'GetRankAndTrafficStats?siteUrl=' + encodeURIComponent(m.url) + '&apikey=' + K);
+    const j = await r.json().catch(function () { return null; });
+    if (!r.ok || !j) { errs.push(s.key + ' ' + r.status); continue; }
+    const by = {};
+    for (const x of (j.d || [])) { const d = bingDay(x.Date); if (!d) continue; const o = by[d] || (by[d] = [0, 0]); o[0] += Number(x.Impressions || 0); o[1] += Number(x.Clicks || 0); }
+    const st = Object.keys(by).map(function (d) {
+      return env.DB.prepare("INSERT INTO search_daily (day,site,eng,impr,clicks) VALUES (?,?,'b',?,?) ON CONFLICT(day,site,eng) DO UPDATE SET impr=excluded.impr, clicks=excluded.clicks")
+        .bind(d, s.key, by[d][0], by[d][1]);
+    });
+    if (st.length) await env.DB.batch(st);
+    rows += st.length;
+  }
+  await searchSetState(env, 'search_bsites', JSON.stringify({ at: new Date().toISOString(), list: list, map: map, errs: errs }));
+  return { sites: list.length, matched: Object.keys(map).filter(function (k) { return map[k]; }).length, rows: rows, errs: errs.length };
+}
+
+/* ---------- 네이버·다음 색인율 추정 ---------- */
+/* 자기 자신(allcarestudy)은 같은 워커 안에서 바로 부른다 — 자기 주소로 fetch 하면 워커를 다시 거치지 못한다 */
+async function searchFetch(env, url) {
+  if (searchHostOf(url) === 'allcarestudy.com') {
+    return ALLCARE_WORKER.fetch(new Request(url, { headers: { 'user-agent': SEARCH_UA } }), env, { waitUntil: function () {}, passThroughOnException: function () {} });
+  }
+  return fetch(url, { headers: { 'user-agent': SEARCH_UA, 'accept-language': 'ko-KR' }, redirect: 'follow' });
+}
+async function searchLocs(env, url) {
+  const r = await searchFetch(env, url);
+  if (!r.ok) { try { if (r.body) await r.body.cancel(); } catch (e) {} return { idx: false, urls: [] }; }
+  const x = await r.text(), urls = [], re = /<loc>\s*([^<\s]+)\s*<\/loc>/g;
+  let m;
+  while ((m = re.exec(x))) urls.push(m[1].replace(/&amp;/g, '&'));
+  return { idx: /<sitemapindex/i.test(x), urls: urls };
+}
+/* 사이트맵에서 무작위 표본. 인덱스 사이트맵이면 하위 사이트맵 3개를 무작위로 골라 합친다.
+   /sitemap.xml 이 없으면 robots.txt 의 Sitemap: 줄을 본다. */
+async function searchSample(env, host, n) {
+  let top = await searchLocs(env, 'https://' + host + '/sitemap.xml');
+  if (!top.urls.length) {
+    try {
+      const rb = await searchFetch(env, 'https://' + host + '/robots.txt');
+      const t = rb.ok ? await rb.text() : '';
+      const sm = (t.match(/^\s*sitemap:\s*(\S+)/gim) || []).map(function (l) { return l.replace(/^\s*sitemap:\s*/i, ''); });
+      const merged = { idx: false, urls: [] };
+      for (const u of sm.slice(0, 3)) { const c = await searchLocs(env, u); if (c.idx) merged.idx = true; merged.urls = merged.urls.concat(c.urls); }
+      top = merged;
+    } catch (e) {}
+  }
+  let urls = top.urls;
+  if (top.idx) {
+    urls = [];
+    for (const k of searchShuffle(top.urls.filter(function (u) { return /\.xml/i.test(u) || /sitemap/i.test(u); })).slice(0, 3)) {
+      const c = await searchLocs(env, k);
+      if (!c.idx) urls = urls.concat(c.urls);
+    }
+  }
+  urls = Array.from(new Set(urls.filter(function (u) { return searchHostOf(u) === host; })));
+  return { total: urls.length, pick: searchShuffle(urls).slice(0, n) };
+}
+/* 페이지 제목만 읽고 끊는다. 다른 주소로 넘어가는 페이지(301 등)는 표본에서 뺀다. 끝의 " | 사이트이름" 은 떼고 묻는다 */
+async function searchTitle(env, url) {
+  let r;
+  try { r = await searchFetch(env, url); } catch (e) { return null; }
+  if (!r.ok || r.redirected || !r.body) { try { if (r.body) await r.body.cancel(); } catch (e) {} return null; }
+  const rd = r.body.getReader(), dec = new TextDecoder();
+  let s = '';
+  try {
+    while (s.length < 300000) {
+      const c = await rd.read();
+      if (c.done) break;
+      s += dec.decode(c.value, { stream: true });
+      if (/<\/title>/i.test(s)) break;
+    }
+  } catch (e) {}
+  try { await rd.cancel(); } catch (e) {}
+  const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(s);
+  if (!m) return null;
+  let t = m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&middot;/g, '·').replace(/&nbsp;/g, ' ').replace(/&#(\d+);/g, function (_, d) { return String.fromCharCode(Number(d)); })
+    .replace(/\s+/g, ' ').trim();
+  const i = t.lastIndexOf(' | ');
+  if (i >= 6) t = t.slice(0, i).trim();
+  return t ? t.slice(0, 90) : null;
+}
+/* 검색 API 한 번 — 결과 링크 목록을 돌려준다. 실패는 null(재시도 3번). 인증 오류는 바로 null */
+async function searchApi(env, eng, q) {
+  for (let t = 0; t < 3; t++) {
+    try {
+      let r;
+      if (eng === 'n') {
+        r = await fetch('https://openapi.naver.com/v1/search/webkr.json?display=30&query=' + encodeURIComponent(q),
+          { headers: { 'X-Naver-Client-Id': env.NAVER_ID, 'X-Naver-Client-Secret': env.NAVER_SECRET } });
+      } else {
+        r = await fetch('https://dapi.kakao.com/v2/search/web?size=30&query=' + encodeURIComponent(q),
+          { headers: { authorization: 'KakaoAK ' + env.KAKAO_REST_KEY } });
+      }
+      if (r.status === 200) {
+        const j = await r.json();
+        return eng === 'n' ? (j.items || []).map(function (x) { return x.link; }) : (j.documents || []).map(function (x) { return x.url; });
+      }
+      if (r.status === 401 || r.status === 403) return null;
+    } catch (e) {}
+    await searchSleep(700 * (t + 1));
+  }
+  return null;
+}
+async function searchCheck(env, eng, host, title, url) {
+  const links = await searchApi(env, eng, 'site:' + host + ' ' + title);
+  if (!links) return 'err';
+  const want = searchNorm(url);
+  return links.some(function (l) { return searchNorm(l) === want; }) ? 'hit' : 'miss';
+}
+function searchEngines(env) {
+  const e = [];
+  if (env.NAVER_ID && env.NAVER_SECRET) e.push('n');
+  if (env.KAKAO_REST_KEY) e.push('d');
+  return e;
+}
+async function searchMeasure(env, s, day) {
+  const engs = searchEngines(env);
+  if (!engs.length) return { site: s.key, skip: '네이버·카카오 키 없음' };
+  const smp = await searchSample(env, s.host, SEARCH_SAMPLE + 20);
+  if (!smp.pick.length) return { site: s.key, err: '사이트맵을 읽지 못함' };
+  const tally = {};
+  engs.forEach(function (e) { tally[e] = { hit: 0, miss: 0, err: 0 }; });
+  let used = 0, i = 0;
+  const lane = async function () {
+    while (used < SEARCH_SAMPLE && i < smp.pick.length) {
+      const u = smp.pick[i++];
+      const title = await searchTitle(env, u);
+      if (!title || used >= SEARCH_SAMPLE) continue;
+      used++;
+      const rs = await Promise.all(engs.map(function (e) { return searchCheck(env, e, s.host, title, u); }));
+      rs.forEach(function (r, k) { tally[engs[k]][r]++; });
+    }
+  };
+  await Promise.all([lane(), lane(), lane(), lane()]);
+  if (!used) return { site: s.key, err: '제목을 읽은 페이지 0' };
+  await env.DB.batch(engs.map(function (e) {
+    const t = tally[e];
+    return env.DB.prepare("INSERT INTO search_idx (day,site,eng,n,hit,miss,err,sitemap) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(day,site,eng) DO UPDATE SET n=excluded.n, hit=excluded.hit, miss=excluded.miss, err=excluded.err, sitemap=excluded.sitemap")
+      .bind(day, s.key, e, used, t.hit, t.miss, t.err, smp.total);
+  }));
+  return { site: s.key, n: used, sitemap: smp.total, t: tally };
+}
+
+/* ---------- 하루 작업(조각 실행) ---------- */
+async function searchJob(env, opt) {
+  opt = opt || {};
+  await searchTables(env);
+  const day = kstDay(0), sites = searchSites(env);
+  let st = {};
+  try { st = JSON.parse((await searchGetState(env, 'search_job')) || '{}') || {}; } catch (e) { st = {}; }
+  if (st.day !== day || opt.reset) st = { day: day, gb: 0, i: 0, errs: [] };
+  const out = { day: day };
+  if (!st.gb || opt.gb) {
+    try { st.g = await searchGoogle(env, sites); } catch (e) { st.g = { err: searchErrMsg(e) }; }
+    try { st.b = await searchBing(env, sites); } catch (e) { st.b = { err: searchErrMsg(e) }; }
+    st.gb = 1; st.gbAt = new Date().toISOString();
+    out.g = st.g; out.b = st.b;
+    await searchSetState(env, 'search_job', JSON.stringify(st));
+  }
+  const max = Math.max(0, Math.min(8, opt.max == null ? SEARCH_SITES_PER_RUN : opt.max));
+  out.measured = [];
+  for (let n = 0; n < max && st.i < sites.length; n++) {
+    const s = sites[st.i];
+    let r;
+    try { r = await searchMeasure(env, s, day); } catch (e) { r = { site: s.key, err: searchErrMsg(e) }; }
+    out.measured.push(r);
+    if (r.err) st.errs = (st.errs || []).concat([s.key + ': ' + r.err]).slice(-30);
+    st.i++;
+    st.at = new Date().toISOString();
+    await searchSetState(env, 'search_job', JSON.stringify(st));
+  }
+  out.i = st.i; out.total = sites.length;
+  return out;
+}
+/* 화면용 데이터 — 계산은 화면이 한다(기간 버튼·정렬을 바로 바꿀 수 있게) */
+async function searchData(env) {
+  await searchTables(env);
+  const d = await env.DB.prepare("SELECT day, site, eng, impr, clicks FROM search_daily WHERE day >= ? ORDER BY day").bind(kstDay(-75)).all();
+  const x = await env.DB.prepare("SELECT day, site, eng, n, hit, miss, err, sitemap FROM search_idx WHERE day >= ? ORDER BY day").bind(kstDay(-45)).all();
+  const pj = async function (k) { try { return JSON.parse((await searchGetState(env, k)) || 'null'); } catch (e) { return null; } };
+  const job = await pj('search_job'), gp = await pj('search_gprops'), bs = await pj('search_bsites');
+  return {
+    ok: true, today: kstDay(0),
+    groups: searchGroups(env), sites: searchSites(env),
+    daily: (d.results || []).map(function (r) { return [r.day, r.site, r.eng, r.impr, r.clicks]; }),
+    idx: (x.results || []).map(function (r) { return [r.day, r.site, r.eng, r.n, r.hit, r.miss, r.err, r.sitemap]; }),
+    keys: { g: !!env.GSC_OAUTH, b: !!env.BING_WM_KEY, n: !!(env.NAVER_ID && env.NAVER_SECRET), d: !!env.KAKAO_REST_KEY },
+    job: job, gprops: gp, bsites: bs
+  };
+}
+
+/* 검색 노출·색인 화면 — 비밀번호는 대시보드에서 로그인할 때 sessionStorage(dpw)에 남긴 것을 쓰고, 없으면 로그인 칸을 띄운다 */
+const SEARCH_PAGE_HTML = String.raw`<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>검색 노출·색인</title>
+<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;background:#f1f5f9;color:#1e293b;padding:16px}
+.login{max-width:340px;margin:80px auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;box-shadow:0 4px 20px rgba(0,0,0,.06)}
+.login h1{font-size:18px;margin-bottom:18px;text-align:center;color:#0f172a}
+.login input{width:100%;padding:12px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;font-size:16px;margin-bottom:12px}
+.login button{width:100%;padding:12px;border-radius:10px;border:0;background:#2563eb;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+.wrap{max-width:1180px;margin:0 auto}
+.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+.top h1{font-size:20px;color:#0f172a}.top a.back{font-size:13px;color:#2563eb;text-decoration:none;margin-right:10px}
+.tabs button{background:#fff;border:1px solid #e2e8f0;color:#64748b;padding:8px 14px;border-radius:8px;margin-left:6px;cursor:pointer;font-size:13px}
+.tabs button.on{background:#2563eb;border-color:#2563eb;color:#fff}
+.info{font-size:12px;color:#64748b;line-height:1.7;margin-bottom:10px}.info b{color:#334155}.info .bad{color:#dc2626}
+.tw{background:#fff;border:1px solid #e2e8f0;border-radius:14px;overflow-x:auto;-webkit-overflow-scrolling:touch;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+table{border-collapse:collapse;font-size:13px;min-width:860px;width:100%}
+th,td{padding:9px 10px;border-bottom:1px solid #eef2f7;text-align:right;white-space:nowrap}
+th{background:#f8fafc;color:#475569;font-weight:700;cursor:pointer;user-select:none;font-size:12px;position:sticky;top:0}
+th:hover{color:#2563eb}th .ar{color:#2563eb;font-size:10px;margin-left:3px}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#fff;z-index:1;max-width:190px;overflow:hidden;text-overflow:ellipsis}
+th:first-child{background:#f8fafc;z-index:2}
+td .h{display:block;font-size:11px;color:#94a3b8;font-weight:400}
+tr.gh td{background:#eef2ff;font-weight:900;color:#1e1b4b;text-align:left;font-size:13px}
+tr.gt td{background:#f8fafc;font-weight:800;color:#0f172a;border-bottom:2px solid #cbd5e1}
+tr.all td{background:#0f172a;color:#fff;font-weight:900}tr.all td:first-child{background:#0f172a}tr.all td .h{color:#cbd5e1}
+.na{color:#94a3b8;font-size:12px}.unreg{color:#b45309;font-size:12px;font-weight:700}
+.up{color:#16a34a}.dn{color:#dc2626}.fl{color:#94a3b8}
+.dl{display:block;font-size:12px;line-height:1.5}
+.foot{font-size:12px;color:#64748b;margin:10px 2px 18px}
+details{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;margin-bottom:10px;font-size:13px}
+details summary{cursor:pointer;font-weight:800;color:#0f172a}
+details ul{margin:8px 0 0 18px;line-height:1.8}details .m{color:#16a34a}details .x{color:#b45309}
+@media(max-width:600px){body{padding:10px}.top h1{font-size:17px}.tabs button{padding:7px 10px;margin-left:3px}}
+</style></head><body>
+<div id="login" class="login" style="display:none">
+  <h1>검색 노출·색인</h1>
+  <input type="password" id="pw" placeholder="대시보드 비밀번호" onkeydown="if(event.key==='Enter')doLogin()">
+  <button onclick="doLogin()">로그인</button>
+  <p id="err" style="color:#f87171;font-size:12px;text-align:center;margin-top:10px;display:none">비밀번호가 틀렸습니다</p>
+</div>
+<div id="main" class="wrap" style="display:none">
+  <div class="top">
+    <h1><a class="back" href="/dashboard">← 대시보드</a>검색 노출·색인</h1>
+    <div class="tabs">
+      <button data-p="1" onclick="setP(1)">어제</button>
+      <button data-p="7" class="on" onclick="setP(7)">7일</button>
+      <button data-p="30" onclick="setP(30)">30일</button>
+    </div>
+  </div>
+  <div class="info" id="info"></div>
+  <div class="tw"><table id="tbl"><thead><tr id="hd"></tr></thead><tbody id="bd"></tbody></table></div>
+  <p class="foot">네이버·다음 색인율은 무작위 50쪽 표본으로 잰 추정치입니다. 실제 색인 수와 다를 수 있습니다.<br>구글 노출·클릭은 Search Console 특성상 2~3일 늦게 들어옵니다. 전주 대비 = 노출(구글+빙) 최근 7일과 그 전 7일 비교, 색인율은 7일 전 측정과의 차이(%p).</p>
+  <details id="gpBox"><summary>구글 Search Console 속성 목록과 짝</summary><div id="gp"></div></details>
+  <details id="bsBox"><summary>빙 웹마스터 사이트 목록과 짝</summary><div id="bs"></div></details>
+</div>
+<script>
+var PW='',D=null,P=7,SORT={k:'',dir:-1};
+var COLS=[['name','사이트'],['gi','구글 노출'],['gc','구글 클릭'],['bi','빙 노출'],['bc','빙 클릭'],['n','네이버 색인율(추정)'],['d','다음 색인율(추정)'],['wk','전주 대비 ▲▼']];
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function fmt(n){return Number(n||0).toLocaleString('ko-KR');}
+function dayAdd(s,k){var t=Date.parse(s+'T00:00:00Z')+k*864e5;return new Date(t).toISOString().slice(0,10);}
+function doLogin(){PW=document.getElementById('pw').value;load();}
+function load(){
+  fetch('/api/search',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW})})
+  .then(function(r){return r.json();}).then(function(d){
+    if(!d.ok){try{sessionStorage.removeItem('dpw');}catch(e){}document.getElementById('login').style.display='block';if(PW)document.getElementById('err').style.display='block';return;}
+    try{sessionStorage.setItem('dpw',PW);}catch(e){}
+    D=d;document.getElementById('login').style.display='none';document.getElementById('main').style.display='block';
+    prep();render();
+  }).catch(function(){document.getElementById('login').style.display='block';});
+}
+function setP(p){P=p;var bs=document.querySelectorAll('.tabs button');for(var i=0;i<bs.length;i++)bs[i].className=(+bs[i].getAttribute('data-p')===p)?'on':'';render();}
+/* 원자료 정리: G[eng][site][day]=[노출,클릭], X[eng][site]=[[day,n,hit,miss,err,sitemap]...] */
+var G,X,MAX;
+function prep(){
+  G={g:{},b:{}};X={n:{},d:{}};MAX={g:'',b:''};
+  (D.daily||[]).forEach(function(r){var e=r[2];if(!G[e])return;(G[e][r[1]]=G[e][r[1]]||{})[r[0]]=[r[3],r[4]];if(r[0]>MAX[e])MAX[e]=r[0];});
+  (D.idx||[]).forEach(function(r){var e=r[2];if(!X[e])return;(X[e][r[1]]=X[e][r[1]]||[]).push([r[0],r[3],r[4],r[5],r[6],r[7]]);});
+}
+function gmap(e){var s=e==='g'?D.gprops:D.bsites;return s&&s.map?s.map:null;}
+/* 기간: 어제 = T-1 하루, 7일 = T-7~T-1, 30일 = T-30~T-1 (T = 오늘 KST) */
+function range(){return [dayAdd(D.today,-P),dayAdd(D.today,-1)];}
+function sumEng(e,site,a,b){var o=G[e][site]||{},s=[0,0];for(var k in o){if(k>=a&&k<=b){s[0]+=o[k][0];s[1]+=o[k][1];}}return s;}
+/* 노출·클릭 칸 상태: 'off'(키 없음) 'wait'(아직 수집 전) 'unreg'(미등록) 'late'(기간 전체가 아직 안 들어옴) 'ok' */
+function engState(e,site){
+  if(!D.keys[e])return 'off';var m=gmap(e);if(!m)return 'wait';if(!(site in m))return 'wait';if(!m[site])return 'unreg';
+  var r=range();if(!MAX[e]||MAX[e]<r[0])return 'late';return 'ok';
+}
+function idxVal(e,site){
+  var a=X[e][site]||[];if(!a.length)return null;var r=range(),from=P===1?a[a.length-1][0]:dayAdd(D.today,-P),h=0,m=0,n=0,er=0,c=0,last=a[a.length-1];
+  a.forEach(function(x){if(x[0]>=from){h+=x[2];m+=x[3];n+=x[1];er+=x[4];c++;}});
+  if(!c)return null;return {h:h,m:m,n:n,er:er,c:c,day:last[0],sm:last[5]};
+}
+function idxDelta(e,site){
+  var a=X[e][site]||[];if(a.length<2)return null;var last=a[a.length-1],ref=null,lim=dayAdd(last[0],-7);
+  for(var i=a.length-1;i>=0;i--){if(a[i][0]<=lim){ref=a[i];break;}}
+  if(!ref)return null;var r1=last[2]+last[3]?last[2]/(last[2]+last[3])*100:null,r0=ref[2]+ref[3]?ref[2]/(ref[2]+ref[3])*100:null;
+  if(r1==null||r0==null)return null;return r1-r0;
+}
+function wkImpr(site){
+  var cur=0,prev=0,any=false;['g','b'].forEach(function(e){if(engState(e,site)==='off'||engState(e,site)==='unreg'||!MAX[e])return;var M=MAX[e];var c=sumEng(e,site,dayAdd(M,-6),M),p=sumEng(e,site,dayAdd(M,-13),dayAdd(M,-7));cur+=c[0];prev+=p[0];any=true;});
+  return any?[cur,prev]:null;
+}
+function row(s){
+  var o={s:s,name:s.name,cells:{}};
+  ['g','b'].forEach(function(e){var st=engState(e,s.key),v=st==='ok'?sumEng(e,s.key,range()[0],range()[1]):null;o[e]={st:st,v:v};o[e+'i']=v?v[0]:-1;o[e+'c']=v?v[1]:-1;});
+  ['n','d'].forEach(function(e){var v=idxVal(e,s.key);o[e+'v']=v;o[e]=v&&(v.h+v.m)?v.h/(v.h+v.m)*100:-1;o[e+'dl']=idxDelta(e,s.key);});
+  o.wkv=wkImpr(s.key);o.wk=o.wkv&&o.wkv[1]?(o.wkv[0]-o.wkv[1])/o.wkv[1]*100:(o.wkv&&o.wkv[0]?999:-999);
+  return o;
+}
+function cellEng(o,e,w){
+  var x=o[e];if(x.st==='off')return '<span class="na">키 없음</span>';if(x.st==='wait')return '<span class="na">수집 전</span>';
+  if(x.st==='unreg')return '<span class="unreg">미등록</span>';if(x.st==='late')return '<span class="na">집계 전</span>';return fmt(x.v[w]);
+}
+function pct(v){return v==null||v<0?'':(Math.round(v*10)/10)+'%';}
+function cellIdx(o,e){
+  if(!D.keys[e])return '<span class="na">키 없음</span>';var v=o[e+'v'];if(!v)return '<span class="na">측정 전</span>';
+  var t=v.h+v.m?pct(v.h/(v.h+v.m)*100):'–',sub=P===1||v.c===1?(v.h+'/'+(v.h+v.m)+(v.er?' · 실패 '+v.er:'')):('측정 '+v.c+'회');
+  return '<span title="마지막 측정 '+esc(v.day)+' · 사이트맵 '+fmt(v.sm)+'쪽">'+t+'<span class="h">'+sub+'</span></span>';
+}
+function arrow(v,unit){if(v==null)return '';if(v===999)return '<span class="up">새로 ▲</span>';var a=Math.round(v*10)/10;if(Math.abs(a)<0.5)return '<span class="fl">– 0'+unit+'</span>';return a>0?'<span class="up">▲'+a+unit+'</span>':'<span class="dn">▼'+Math.abs(a)+unit+'</span>';}
+function cellWk(o){
+  var l=[];if(o.wkv&&o.wk!==-999)l.push('<span class="dl">노출 '+arrow(o.wk,'%')+'</span>');
+  var nd=[];if(o.ndl!=null)nd.push('네 '+arrow(o.ndl,'%p'));if(o.ddl!=null)nd.push('다 '+arrow(o.ddl,'%p'));if(nd.length)l.push('<span class="dl">'+nd.join(' · ')+'</span>');
+  return l.length?l.join(''):'<span class="na">–</span>';
+}
+function totRow(list,label,cls){
+  var t={gi:0,gc:0,bi:0,bc:0,gok:0,bok:0,nh:0,nm:0,dh:0,dm:0,c:0,p:0,wok:0};
+  list.forEach(function(o){if(o.g.v){t.gi+=o.g.v[0];t.gc+=o.g.v[1];t.gok++;}if(o.b.v){t.bi+=o.b.v[0];t.bc+=o.b.v[1];t.bok++;}
+    if(o.nv){t.nh+=o.nv.h;t.nm+=o.nv.m;}if(o.dv){t.dh+=o.dv.h;t.dm+=o.dv.m;}if(o.wkv){t.c+=o.wkv[0];t.p+=o.wkv[1];t.wok++;}});
+  var f=function(ok,v){return ok?fmt(v):'<span class="na">–</span>';},ir=function(h,m){return h+m?pct(h/(h+m)*100)+'<span class="h">'+h+'/'+(h+m)+'</span>':'<span class="na">–</span>';};
+  var wk=t.wok?(t.p?arrow((t.c-t.p)/t.p*100,'%'):(t.c?arrow(999,''):'<span class="fl">–</span>')):'<span class="na">–</span>';
+  return '<tr class="'+cls+'"><td>'+esc(label)+'</td><td>'+f(t.gok,t.gi)+'</td><td>'+f(t.gok,t.gc)+'</td><td>'+f(t.bok,t.bi)+'</td><td>'+f(t.bok,t.bc)+'</td><td>'+ir(t.nh,t.nm)+'</td><td>'+ir(t.dh,t.dm)+'</td><td>'+(t.wok?'노출 '+wk:wk)+'</td></tr>';
+}
+function sortBy(k){if(SORT.k===k)SORT.dir=-SORT.dir;else{SORT.k=k;SORT.dir=k==='name'?1:-1;}render();}
+function render(){
+  var r=range(),hd='';
+  COLS.forEach(function(c){hd+='<th onclick="sortBy(&quot;'+c[0]+'&quot;)">'+c[1]+(SORT.k===c[0]?'<span class="ar">'+(SORT.dir>0?'▲':'▼')+'</span>':'')+'</th>';});
+  document.getElementById('hd').innerHTML=hd;
+  var rows=D.sites.map(row),all=[],html='';
+  D.groups.forEach(function(g){
+    var list=rows.filter(function(o){return o.s.group===g[0];});if(!list.length)return;
+    if(SORT.k){list.sort(function(a,b){var x=a[SORT.k],y=b[SORT.k];if(SORT.k==='name')return String(x).localeCompare(String(y),'ko')*SORT.dir;return ((x==null?-1e9:x)-(y==null?-1e9:y))*SORT.dir;});}
+    html+='<tr class="gh"><td colspan="8">'+esc(g[1])+' <span class="h" style="display:inline">'+list.length+'곳</span></td></tr>';
+    list.forEach(function(o){all.push(o);
+      html+='<tr><td title="'+esc(o.s.host)+'">'+esc(o.name)+'<span class="h">'+esc(o.s.host)+'</span></td><td>'+cellEng(o,'g',0)+'</td><td>'+cellEng(o,'g',1)+'</td><td>'+cellEng(o,'b',0)+'</td><td>'+cellEng(o,'b',1)+'</td><td>'+cellIdx(o,'n')+'</td><td>'+cellIdx(o,'d')+'</td><td>'+cellWk(o)+'</td></tr>';});
+    html+=totRow(list,g[1]+' 합계','gt');
+  });
+  html+=totRow(all,'전체 합계','all');
+  document.getElementById('bd').innerHTML=html;
+  info();lists();
+}
+function kst(iso){if(!iso)return '';return new Date(Date.parse(iso)+9*36e5).toISOString().replace('T',' ').slice(5,16);}
+function info(){
+  var r=range(),j=D.job||{},l=[];
+  l.push('기간 <b>'+(P===1?r[1]:r[0]+' ~ '+r[1])+'</b> (KST)');
+  l.push('구글 데이터 마지막 날 <b>'+(MAX.g||'–')+'</b> · 빙 <b>'+(MAX.b||'–')+'</b>');
+  if(j.day)l.push('마지막 수집 <b>'+esc(j.day)+'</b> 색인 측정 '+(j.i||0)+'/'+D.sites.length+'곳'+(j.at?' ('+kst(j.at)+')':''));
+  else l.push('아직 수집 기록이 없습니다 (매일 새벽 3시부터 자동 수집)');
+  var bad=[];if(j.g&&j.g.err)bad.push('구글: '+j.g.err);if(j.b&&j.b.err)bad.push('빙: '+j.b.err);(j.errs||[]).slice(-5).forEach(function(e){bad.push(e);});
+  var miss=[];if(!D.keys.g)miss.push('구글 로그인');if(!D.keys.b)miss.push('빙 키');if(!D.keys.n)miss.push('네이버 키');if(!D.keys.d)miss.push('카카오 키');
+  var h=l.join(' · ');if(miss.length)h+='<br><span class="bad">연결 안 됨: '+miss.join(', ')+'</span>';if(bad.length)h+='<br><span class="bad">'+bad.map(esc).join('<br>')+'</span>';
+  document.getElementById('info').innerHTML=h;
+}
+function lists(){
+  var nm={};D.sites.forEach(function(s){nm[s.key]=s.name;});
+  var gp=D.gprops,h='';
+  if(!gp)h='<p class="na" style="margin-top:8px">아직 구글 속성 목록을 가져오지 않았습니다.</p>';
+  else{var used={};h='<ul>';D.sites.forEach(function(s){var p=gp.map[s.key];if(p)used[p]=1;h+='<li>'+esc(s.name)+' → '+(p?'<span class="m">'+esc(p)+'</span>':'<span class="x">미등록</span>')+'</li>';});h+='</ul>';
+    var rest=(gp.props||[]).filter(function(p){return !used[p.url];});if(rest.length)h+='<p style="margin-top:8px">짝 없는 속성: '+rest.map(function(p){return esc(p.url)+(p.perm==='siteUnverifiedUser'?'(소유 미확인)':'');}).join(', ')+'</p>';
+    h+='<p class="na" style="margin-top:6px">계정 속성 '+(gp.props||[]).length+'개 · 가져온 시각 '+kst(gp.at)+'</p>';}
+  document.getElementById('gp').innerHTML=h;
+  var bs=D.bsites;h='';
+  if(!bs)h='<p class="na" style="margin-top:8px">아직 빙 사이트 목록을 가져오지 않았습니다.</p>';
+  else{var u2={};h='<ul>';D.sites.forEach(function(s){var p=bs.map[s.key];if(p)u2[p]=1;h+='<li>'+esc(s.name)+' → '+(p?'<span class="m">'+esc(p)+'</span>':'<span class="x">미등록</span>')+'</li>';});h+='</ul>';
+    var r2=(bs.list||[]).filter(function(p){return !u2[p.url];});if(r2.length)h+='<p style="margin-top:8px">짝 없는 사이트: '+r2.map(function(p){return esc(p.url)+(p.verified?'':'(소유 미확인)');}).join(', ')+'</p>';
+    h+='<p class="na" style="margin-top:6px">등록 사이트 '+(bs.list||[]).length+'개 · 가져온 시각 '+kst(bs.at)+'</p>';}
+  document.getElementById('bs').innerHTML=h;
+}
+(function(){var s='';try{s=sessionStorage.getItem('dpw')||'';}catch(e){}if(s){PW=s;load();}else document.getElementById('login').style.display='block';})();
+</script></body></html>`;
+
 const ALLCARE_WORKER = {
   async fetch(request, env, ctx) {
     INDEXNOW_ENV = env;
@@ -12383,6 +12905,26 @@ const ALLCARE_WORKER = {
         return new Response(JSON.stringify({ok:false, error:String(e)}), { headers: { 'Content-Type':'application/json' } });
       }
     }
+    /* === 검색 노출·색인 (/dashboard/search) — 데이터·수동 수집. 비밀번호는 대시보드와 같다 === */
+    if (path === '/api/search' && request.method === 'POST') {
+      const __J = function (o) { return new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); };
+      try {
+        const b = await request.json();
+        const __pw = (env && env.DASH_PW) || '';
+        if (!__pw || b.pw !== __pw) return __J({ ok: false });
+        if (!env.DB) return __J({ ok: false, error: 'no DB' });
+        /* 수동 수집: max = 이번에 잴 사이트 수(0 이면 구글·빙만), gb = 구글·빙 다시, reset = 오늘 진행 처음부터 */
+        if (b.op === 'run') return __J(Object.assign({ ok: true }, await searchJob(env, { max: b.max == null ? null : (b.max | 0), gb: !!b.gb, reset: !!b.reset })));
+        /* 진단: 한 페이지를 검색어 형태별로 물어 결과 링크를 본다 */
+        if (b.op === 'probe') {
+          const __u = String(b.url || ''), __h = searchHostOf(__u), __t = await searchTitle(env, __u), __o = { ok: true, url: __u, title: __t };
+          for (const e of searchEngines(env)) __o[e] = { site: await searchApi(env, e, 'site:' + __h + ' ' + __t), plain: await searchApi(env, e, String(__t)), url: await searchApi(env, e, __u) };
+          return __J(__o);
+        }
+        return __J(await searchData(env));
+      } catch (e) { return __J({ ok: false, error: searchErrMsg(e) }); }
+    }
+    if (path === '/dashboard/search' || path === '/dashboard/search/') return new Response(SEARCH_PAGE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' } });
     if (path === '/dashboard') return new Response(makeDashboardPage(), { headers: { 'Content-Type':'text/html; charset=utf-8', 'X-Robots-Tag':'noindex, nofollow', 'Cache-Control':'no-store' } });
     /* 정보성 글 — 지역 슬러그 판정보다 앞에 둔다.
        목록은 POSTS_CACHE 와 같은 5분으로 맞춘다(더 길면 새 글이 늦게 보인다). */
@@ -12525,6 +13067,14 @@ ${HEADER}<div class="wrap" style="text-align:center;padding-top:80px">
   },
   async scheduled(event, env, ctx) {
     INDEXNOW_ENV = env;
+    /* 검색 노출·색인 수집(KST 03:00~05:40, 20분마다 조각) — 아래 발행·IndexNow 로 흘러가지 않게 바로 끝낸다 */
+    if (event.cron === SEARCH_CRON) {
+      try {
+        const r = await searchJob(env);
+        console.log('검색 현황 ' + JSON.stringify({ day: r.day, i: r.i, total: r.total, g: r.g, b: r.b, m: (r.measured || []).map(function (x) { return x.site + ':' + (x.err || x.skip || x.n); }) }));
+      } catch (e) { console.log('검색 현황 실패: ' + searchErrMsg(e)); }
+      return;
+    }
     /* 3시간마다 유튜브 조회수만 가져온다 — 아래 발행·IndexNow 로 흘러가지 않게 바로 끝낸다 */
     if (event.cron === YT_CRON) {
       try { const r = await ytFetch(env); console.log('유튜브 조회수 ' + JSON.stringify(r)); } catch (e) { console.log('유튜브 조회수 실패: ' + (e && e.message)); }
