@@ -12051,7 +12051,8 @@ async function searchCheck(env, eng, host, title, url) {
 }
 function searchEngines(env) {
   const e = [];
-  if (env.NAVER_ID && env.NAVER_SECRET) e.push('n');
+  /* 네이버는 2026-12-03 측정 중지: API HUB 웹문서 목록이 실제 네이버 색인보다 훨씬 작아(site: 34건 등) 색인율을 잴 수 없다.
+     키(NAVER_ID·NAVER_SECRET)는 시크릿에 그대로 둔다. */
   if (env.KAKAO_REST_KEY) e.push('d');
   return e;
 }
@@ -12145,7 +12146,7 @@ const SEARCH_PAGE_HTML = String.raw`<!DOCTYPE html><html lang="ko"><head><meta c
 .tabs button.on{background:#2563eb;border-color:#2563eb;color:#fff}
 .info{font-size:12px;color:#64748b;line-height:1.7;margin-bottom:10px}.info b{color:#334155}.info .bad{color:#dc2626}
 .tw{background:#fff;border:1px solid #e2e8f0;border-radius:14px;overflow-x:auto;-webkit-overflow-scrolling:touch;box-shadow:0 1px 3px rgba(0,0,0,.05)}
-table{border-collapse:collapse;font-size:13px;min-width:860px;width:100%}
+table{border-collapse:collapse;font-size:13px;min-width:760px;width:100%}
 th,td{padding:9px 10px;border-bottom:1px solid #eef2f7;text-align:right;white-space:nowrap}
 th{background:#f8fafc;color:#475569;font-weight:700;cursor:pointer;user-select:none;font-size:12px;position:sticky;top:0}
 th:hover{color:#2563eb}th .ar{color:#2563eb;font-size:10px;margin-left:3px}
@@ -12181,13 +12182,13 @@ details ul{margin:8px 0 0 18px;line-height:1.8}details .m{color:#16a34a}details 
   </div>
   <div class="info" id="info"></div>
   <div class="tw"><table id="tbl"><thead><tr id="hd"></tr></thead><tbody id="bd"></tbody></table></div>
-  <p class="foot">네이버·다음 색인율은 무작위 50쪽 표본으로 잰 추정치입니다. 실제 색인 수와 다를 수 있습니다.<br>구글 노출·클릭은 Search Console 특성상 2~3일 늦게 들어옵니다. 전주 대비 = 노출(구글+빙) 최근 7일과 그 전 7일 비교, 색인율은 7일 전 측정과의 차이(%p).</p>
+  <p class="foot">다음 색인율은 무작위 50쪽 표본으로 잰 추정치입니다. 실제 색인 수와 다를 수 있습니다.<br>네이버는 노출·색인 API가 없어 메인 대시보드의 네이버 유입 수로 확인합니다.<br>구글 노출·클릭은 Search Console 특성상 2~3일 늦게 들어옵니다. 전주 대비 = 노출(구글+빙) 최근 7일과 그 전 7일 비교, 색인율은 7일 전 측정과의 차이(%p).</p>
   <details id="gpBox"><summary>구글 Search Console 속성 목록과 짝</summary><div id="gp"></div></details>
   <details id="bsBox"><summary>빙 웹마스터 사이트 목록과 짝</summary><div id="bs"></div></details>
 </div>
 <script>
 var PW='',D=null,P=7,SORT={k:'',dir:-1};
-var COLS=[['name','사이트'],['gi','구글 노출'],['gc','구글 클릭'],['bi','빙 노출'],['bc','빙 클릭'],['n','네이버 색인율(추정)'],['d','다음 색인율(추정)'],['wk','전주 대비 ▲▼']];
+var COLS=[['name','사이트'],['gi','구글 노출'],['gc','구글 클릭'],['bi','빙 노출'],['bc','빙 클릭'],['d','다음 색인율(추정)'],['wk','전주 대비 ▲▼']];
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function fmt(n){return Number(n||0).toLocaleString('ko-KR');}
 function dayAdd(s,k){var t=Date.parse(s+'T00:00:00Z')+k*864e5;return new Date(t).toISOString().slice(0,10);}
@@ -12236,7 +12237,7 @@ function wkImpr(site){
 function row(s){
   var o={s:s,name:s.name,cells:{}};
   ['g','b'].forEach(function(e){var st=engState(e,s.key),v=st==='ok'?sumEng(e,s.key,range()[0],range()[1]):null;o[e]={st:st,v:v};o[e+'i']=v?v[0]:-1;o[e+'c']=v?v[1]:-1;});
-  ['n','d'].forEach(function(e){var v=idxVal(e,s.key);o[e+'v']=v;o[e]=v&&(v.h+v.m)?v.h/(v.h+v.m)*100:-1;o[e+'dl']=idxDelta(e,s.key);});
+  ['d'].forEach(function(e){var v=idxVal(e,s.key);o[e+'v']=v;o[e]=v&&(v.h+v.m)?v.h/(v.h+v.m)*100:-1;o[e+'dl']=idxDelta(e,s.key);});
   o.wkv=wkImpr(s.key);o.wk=o.wkv&&o.wkv[1]?(o.wkv[0]-o.wkv[1])/o.wkv[1]*100:(o.wkv&&o.wkv[0]?999:-999);
   return o;
 }
@@ -12253,7 +12254,7 @@ function cellIdx(o,e){
 function arrow(v,unit){if(v==null)return '';if(v===999)return '<span class="up">새로 ▲</span>';var a=Math.round(v*10)/10;if(Math.abs(a)<0.5)return '<span class="fl">– 0'+unit+'</span>';return a>0?'<span class="up">▲'+a+unit+'</span>':'<span class="dn">▼'+Math.abs(a)+unit+'</span>';}
 function cellWk(o){
   var l=[];if(o.wkv&&o.wk!==-999)l.push('<span class="dl">노출 '+arrow(o.wk,'%')+'</span>');
-  var nd=[];if(o.ndl!=null)nd.push('네 '+arrow(o.ndl,'%p'));if(o.ddl!=null)nd.push('다 '+arrow(o.ddl,'%p'));if(nd.length)l.push('<span class="dl">'+nd.join(' · ')+'</span>');
+  var nd=[];if(o.ddl!=null)nd.push('다음 '+arrow(o.ddl,'%p'));if(nd.length)l.push('<span class="dl">'+nd.join(' · ')+'</span>');
   return l.length?l.join(''):'<span class="na">–</span>';
 }
 function totRow(list,label,cls){
@@ -12262,7 +12263,7 @@ function totRow(list,label,cls){
     if(o.nv){t.nh+=o.nv.h;t.nm+=o.nv.m;}if(o.dv){t.dh+=o.dv.h;t.dm+=o.dv.m;}if(o.wkv){t.c+=o.wkv[0];t.p+=o.wkv[1];t.wok++;}});
   var f=function(ok,v){return ok?fmt(v):'<span class="na">–</span>';},ir=function(h,m){return h+m?pct(h/(h+m)*100)+'<span class="h">'+h+'/'+(h+m)+'</span>':'<span class="na">–</span>';};
   var wk=t.wok?(t.p?arrow((t.c-t.p)/t.p*100,'%'):(t.c?arrow(999,''):'<span class="fl">–</span>')):'<span class="na">–</span>';
-  return '<tr class="'+cls+'"><td>'+esc(label)+'</td><td>'+f(t.gok,t.gi)+'</td><td>'+f(t.gok,t.gc)+'</td><td>'+f(t.bok,t.bi)+'</td><td>'+f(t.bok,t.bc)+'</td><td>'+ir(t.nh,t.nm)+'</td><td>'+ir(t.dh,t.dm)+'</td><td>'+(t.wok?'노출 '+wk:wk)+'</td></tr>';
+  return '<tr class="'+cls+'"><td>'+esc(label)+'</td><td>'+f(t.gok,t.gi)+'</td><td>'+f(t.gok,t.gc)+'</td><td>'+f(t.bok,t.bi)+'</td><td>'+f(t.bok,t.bc)+'</td><td>'+ir(t.dh,t.dm)+'</td><td>'+(t.wok?'노출 '+wk:wk)+'</td></tr>';
 }
 function sortBy(k){if(SORT.k===k)SORT.dir=-SORT.dir;else{SORT.k=k;SORT.dir=k==='name'?1:-1;}render();}
 function render(){
@@ -12273,9 +12274,9 @@ function render(){
   D.groups.forEach(function(g){
     var list=rows.filter(function(o){return o.s.group===g[0];});if(!list.length)return;
     if(SORT.k){list.sort(function(a,b){var x=a[SORT.k],y=b[SORT.k];if(SORT.k==='name')return String(x).localeCompare(String(y),'ko')*SORT.dir;return ((x==null?-1e9:x)-(y==null?-1e9:y))*SORT.dir;});}
-    html+='<tr class="gh"><td colspan="8">'+esc(g[1])+' <span class="h" style="display:inline">'+list.length+'곳</span></td></tr>';
+    html+='<tr class="gh"><td colspan="7">'+esc(g[1])+' <span class="h" style="display:inline">'+list.length+'곳</span></td></tr>';
     list.forEach(function(o){all.push(o);
-      html+='<tr><td title="'+esc(o.s.host)+'">'+esc(o.name)+'<span class="h">'+esc(o.s.host)+'</span></td><td>'+cellEng(o,'g',0)+'</td><td>'+cellEng(o,'g',1)+'</td><td>'+cellEng(o,'b',0)+'</td><td>'+cellEng(o,'b',1)+'</td><td>'+cellIdx(o,'n')+'</td><td>'+cellIdx(o,'d')+'</td><td>'+cellWk(o)+'</td></tr>';});
+      html+='<tr><td title="'+esc(o.s.host)+'">'+esc(o.name)+'<span class="h">'+esc(o.s.host)+'</span></td><td>'+cellEng(o,'g',0)+'</td><td>'+cellEng(o,'g',1)+'</td><td>'+cellEng(o,'b',0)+'</td><td>'+cellEng(o,'b',1)+'</td><td>'+cellIdx(o,'d')+'</td><td>'+cellWk(o)+'</td></tr>';});
     html+=totRow(list,g[1]+' 합계','gt');
   });
   html+=totRow(all,'전체 합계','all');
@@ -12290,7 +12291,7 @@ function info(){
   if(j.day)l.push('마지막 수집 <b>'+esc(j.day)+'</b> 색인 측정 '+(j.i||0)+'/'+D.sites.length+'곳'+(j.at?' ('+kst(j.at)+')':''));
   else l.push('아직 수집 기록이 없습니다 (매일 새벽 3시부터 자동 수집)');
   var bad=[];if(j.g&&j.g.err)bad.push('구글: '+j.g.err);if(j.b&&j.b.err)bad.push('빙: '+j.b.err);(j.errs||[]).slice(-5).forEach(function(e){bad.push(e);});
-  var miss=[];if(!D.keys.g)miss.push('구글 로그인');if(!D.keys.b)miss.push('빙 키');if(!D.keys.n)miss.push('네이버 키');if(!D.keys.d)miss.push('카카오 키');
+  var miss=[];if(!D.keys.g)miss.push('구글 로그인');if(!D.keys.b)miss.push('빙 키');if(!D.keys.d)miss.push('카카오 키');
   var h=l.join(' · ');if(miss.length)h+='<br><span class="bad">연결 안 됨: '+miss.join(', ')+'</span>';if(bad.length)h+='<br><span class="bad">'+bad.map(esc).join('<br>')+'</span>';
   document.getElementById('info').innerHTML=h;
 }
