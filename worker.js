@@ -11797,7 +11797,7 @@ function blockScraper(request){
      속성 목록과 사이트 짝은 site_state(allcarestudy, search_gprops). 짝이 없으면 화면에 '미등록'.
    - 빙: Bing Webmaster API(GetUserSites·GetRankAndTrafficStats), 시크릿 BING_WM_KEY. 목록·짝은 search_bsites.
    - 네이버·다음: 노출 API 가 없어 색인율만 추정한다. 사이트맵에서 무작위 50쪽 → 페이지 제목을 읽어
-     네이버 검색 API(웹문서, 시크릿 NAVER_ID·NAVER_SECRET)·카카오 다음 웹문서 검색 API(시크릿 KAKAO_REST_KEY)에
+     네이버 API HUB 웹문서 검색(시크릿 NAVER_ID·NAVER_SECRET = Client ID·Secret)·카카오 다음 웹문서 검색 API(시크릿 KAKAO_REST_KEY)에
      "site:<호스트> <제목>" 으로 묻고, 결과 링크에 그 주소가 있으면 색인으로 센다.
      주소 자체를 검색어로 넣으면 다음은 색인된 페이지도 0건이다(2026-12-02 확인) — 그래서 제목으로 묻는다.
      검색 결과 본문(제목·요약)에는 검색어가 되비치므로 링크만 대조한다. 응답 실패는 미색인이 아니라 err 로 따로 센다.
@@ -12025,8 +12025,10 @@ async function searchApi(env, eng, q) {
     try {
       let r;
       if (eng === 'n') {
-        r = await fetch('https://openapi.naver.com/v1/search/webkr.json?display=30&query=' + encodeURIComponent(q),
-          { headers: { 'X-Naver-Client-Id': env.NAVER_ID, 'X-Naver-Client-Secret': env.NAVER_SECRET } });
+        // NAVER API HUB(네이버 클라우드) 웹문서 검색. 개발자센터(openapi.naver.com) 키와는 주소·헤더가 다르다
+        // API 의 site: 는 뒤 검색어를 무시하고 사이트의 API 색인 묶음(수십~수백 건)만 돌려준다 → 100건씩 받아 대조
+        r = await fetch('https://naverapihub.apigw.ntruss.com/search/v1/webkr?display=100&format=json&query=' + encodeURIComponent(q),
+          { headers: { 'X-NCP-APIGW-API-KEY-ID': env.NAVER_ID, 'X-NCP-APIGW-API-KEY': env.NAVER_SECRET } });
       } else {
         r = await fetch('https://dapi.kakao.com/v2/search/web?size=30&query=' + encodeURIComponent(q),
           { headers: { authorization: 'KakaoAK ' + env.KAKAO_REST_KEY } });
@@ -12035,7 +12037,7 @@ async function searchApi(env, eng, q) {
         const j = await r.json();
         return eng === 'n' ? (j.items || []).map(function (x) { return x.link; }) : (j.documents || []).map(function (x) { return x.url; });
       }
-      if (r.status === 401 || r.status === 403) return null;
+      if (r.status === 401 || r.status === 403 || r.status === 429) return null;
     } catch (e) {}
     await searchSleep(700 * (t + 1));
   }
