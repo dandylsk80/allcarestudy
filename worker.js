@@ -11807,7 +11807,7 @@ function blockScraper(request){
 const SEARCH_CRON = '*/20 18-20 * * *';
 const SEARCH_SAMPLE = 50, SEARCH_SITES_PER_RUN = 4;
 const SEARCH_UA = 'Mozilla/5.0 (compatible; allcare-search-check/1.0; +https://allcarestudy.com/)';
-const SEARCH_GROUPS = [['edu', '과외'], ['aca', '학원'], ['ben', '더세이브'], ['pow', '파워']];
+const SEARCH_GROUPS = [['edu', '과외'], ['aca', '학원'], ['ben', '더세이브(결제/POS)'], ['pow', '파워(어학)']];
 const SEARCH_SITES = [
   ['edu', 'allcarestudy', '올케어스터디', 'allcarestudy.com'], ['edu', 'studyonlive', '스터디온라이브', 'studyonlive.com'],
   ['edu', 'semogwa', '세상의모든과외', 'semogwa.com'], ['edu', 'myclassup', '우리동네과외', 'myclassup.com'],
@@ -11824,18 +11824,22 @@ const SEARCH_SITES = [
   ['pow', 'powerlandprep', '파워랜드 특목고 회화수업', 'powerlandprep.com'], ['pow', 'powerlandtest', '파워랜드 자격증대비', 'powerlandtest.com'],
   ['pow', 'powerlandbiz', '파워랜드 비즈니스회화', 'powerlandbiz.com']
 ];
-/* 따로 기록되는 사이트는 각자 한 묶음(묶음 이름 = 사이트 이름, 시크릿에서 읽는다) */
+/* 따로 기록되는 사이트는 메인 대시보드와 같은 묶음 안의 한 줄로(결제·POS → 더세이브, 과외 → 과외). 이름은 시크릿에서 읽는다 */
+const SEARCH_XGROUP = { pay: 'ben', tutor: 'edu' };
 function searchSites(env) {
   const out = SEARCH_SITES.map(function (s) { return { group: s[0], key: s[1], name: s[2], host: s[3] }; });
   for (const x of xSites(env)) {
     const h = String(x.domain || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '').replace(/^www\./i, '').toLowerCase();
-    if (h) out.push({ group: 'x:' + x.key, key: x.key, name: x.name, host: h });
+    const g = SEARCH_XGROUP[x.group] || 'ben';
+    if (!h) continue;
+    /* 묶음의 마지막 줄 뒤에 끼운다 */
+    let at = out.length;
+    for (let i = out.length - 1; i >= 0; i--) if (out[i].group === g) { at = i + 1; break; }
+    out.splice(at, 0, { group: g, key: x.key, name: x.name, host: h });
   }
   return out;
 }
-function searchGroups(env) {
-  return SEARCH_GROUPS.concat(xSites(env).map(function (x) { return ['x:' + x.key, x.name]; }));
-}
+function searchGroups(env) { return SEARCH_GROUPS; }
 async function searchGetState(env, k) {
   const r = await env.DB.prepare("SELECT value FROM site_state WHERE site='allcarestudy' AND key=?").bind(k).first();
   return r ? r.value : null;
@@ -12093,7 +12097,9 @@ async function searchJob(env, opt) {
   try { st = JSON.parse((await searchGetState(env, 'search_job')) || '{}') || {}; } catch (e) { st = {}; }
   if (st.day !== day || opt.reset) st = { day: day, gb: 0, i: 0, errs: [] };
   const out = { day: day };
-  if (!st.gb || opt.gb) {
+  /* 구글·빙은 2시간 넘게 안 받았으면 다시 받는다 — 빙·구글은 2~3일 늦게, 하루 중 아무 때나 새 날짜를 올린다.
+     (2026-12-03: 0시 수동 수집 뒤 새벽 크론이 '오늘 받음'으로 건너뛰어 빙이 11-30 에서 멈춰 보였다) */
+  if (!st.gb || opt.gb || Date.now() - (Date.parse(st.gbAt || '') || 0) > 2 * 36e5) {
     try { st.g = await searchGoogle(env, sites); } catch (e) { st.g = { err: searchErrMsg(e) }; }
     try { st.b = await searchBing(env, sites); } catch (e) { st.b = { err: searchErrMsg(e) }; }
     st.gb = 1; st.gbAt = new Date().toISOString();
@@ -12115,9 +12121,22 @@ async function searchJob(env, opt) {
   out.i = st.i; out.total = sites.length;
   return out;
 }
+/* 사이트별 하루 AI 유입(KST 날짜) — 메인 대시보드 '유입 한눈에 보기'의 AI 칸과 같은 조건(view·source=ai·유튜브 아님·운영자/시험/봇/해외 제외) */
+async function searchAi(env) {
+  const XS = xSites(env);
+  try { await xSync(env, false); } catch (e) {}
+  xGeoPrep(XS);
+  await botSqlPrep(env);
+  const since = new Date(Date.parse(kstDay(-32) + 'T00:00:00+09:00')).toISOString();
+  const r = await env.DB.prepare("SELECT site, date(ts, '+9 hours') d, COUNT(*) n FROM events WHERE ts >= ? AND type = 'view' AND source = 'ai' AND NOT " + YT_COND
+    + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " GROUP BY site, d").bind(since).all();
+  return (r.results || []).map(function (x) { return [x.d, x.site, x.n]; });
+}
 /* 화면용 데이터 — 계산은 화면이 한다(기간 버튼·정렬을 바로 바꿀 수 있게) */
 async function searchData(env) {
   await searchTables(env);
+  let ai = null, aiErr = '';
+  try { ai = await searchAi(env); } catch (e) { aiErr = searchErrMsg(e); }
   const d = await env.DB.prepare("SELECT day, site, eng, impr, clicks FROM search_daily WHERE day >= ? ORDER BY day").bind(kstDay(-75)).all();
   const x = await env.DB.prepare("SELECT day, site, eng, n, hit, miss, err, sitemap FROM search_idx WHERE day >= ? ORDER BY day").bind(kstDay(-45)).all();
   const pj = async function (k) { try { return JSON.parse((await searchGetState(env, k)) || 'null'); } catch (e) { return null; } };
@@ -12127,6 +12146,7 @@ async function searchData(env) {
     groups: searchGroups(env), sites: searchSites(env),
     daily: (d.results || []).map(function (r) { return [r.day, r.site, r.eng, r.impr, r.clicks]; }),
     idx: (x.results || []).map(function (r) { return [r.day, r.site, r.eng, r.n, r.hit, r.miss, r.err, r.sitemap]; }),
+    ai: ai, aiErr: aiErr,
     keys: { g: !!env.GSC_OAUTH, b: !!env.BING_WM_KEY, n: !!(env.NAVER_ID && env.NAVER_SECRET), d: !!env.KAKAO_REST_KEY },
     job: job, gprops: gp, bsites: bs
   };
@@ -12150,6 +12170,7 @@ table{border-collapse:collapse;font-size:13px;min-width:760px;width:100%}
 th,td{padding:9px 10px;border-bottom:1px solid #eef2f7;text-align:right;white-space:nowrap}
 th{background:#f8fafc;color:#475569;font-weight:700;cursor:pointer;user-select:none;font-size:12px;position:sticky;top:0}
 th:hover{color:#2563eb}th .ar{color:#2563eb;font-size:10px;margin-left:3px}
+th .ds{display:block;font-size:10.5px;font-weight:400;color:#94a3b8;white-space:normal;line-height:1.35;min-width:92px;max-width:130px;margin-left:auto;margin-top:2px}th:first-child .ds{margin-left:0}
 th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#fff;z-index:1;max-width:190px;overflow:hidden;text-overflow:ellipsis}
 th:first-child{background:#f8fafc;z-index:2}
 td .h{display:block;font-size:11px;color:#94a3b8;font-weight:400}
@@ -12175,20 +12196,23 @@ details ul{margin:8px 0 0 18px;line-height:1.8}details .m{color:#16a34a}details 
   <div class="top">
     <h1><a class="back" href="/dashboard">← 대시보드</a>검색 노출·색인</h1>
     <div class="tabs">
-      <button data-p="1" onclick="setP(1)">어제</button>
+      <button data-p="1" onclick="setP(1)">1일</button>
       <button data-p="7" class="on" onclick="setP(7)">7일</button>
       <button data-p="30" onclick="setP(30)">30일</button>
     </div>
   </div>
   <div class="info" id="info"></div>
   <div class="tw"><table id="tbl"><thead><tr id="hd"></tr></thead><tbody id="bd"></tbody></table></div>
-  <p class="foot">다음 색인율은 무작위 50쪽 표본으로 잰 추정치입니다. 실제 색인 수와 다를 수 있습니다.<br>네이버는 노출·색인 API가 없어 메인 대시보드의 네이버 유입 수로 확인합니다.<br>구글 노출·클릭은 Search Console 특성상 2~3일 늦게 들어옵니다. 전주 대비 = 노출(구글+빙) 최근 7일과 그 전 7일 비교, 색인율은 7일 전 측정과의 차이(%p).</p>
+  <p class="foot">구글·빙 노출·클릭은 2~3일 늦게 들어옵니다. 그래서 기간(1일·7일·30일)은 엔진마다 <b>데이터가 들어온 마지막 날</b>부터 거꾸로 셉니다(위 '기간' 줄의 날짜). AI 유입은 어제까지 KST 날짜 기준입니다.<br>
+  빙 AI 인용(ChatGPT·Copilot 답변에 출처로 쓰인 횟수)은 빙 웹마스터 API가 제공하지 않아(2026-12-03 확인, 화면·CSV 내려받기만 가능) 표에 넣지 않았습니다. 빙 웹마스터 → AI 성능(베타)에서 확인하세요.<br>
+  다음 색인율은 무작위 50쪽 표본으로 잰 추정치입니다. 실제 색인 수와 다를 수 있습니다. 네이버는 노출·색인 API가 없어 메인 대시보드의 네이버 유입 수로 확인합니다.<br>
+  전주 대비 = 노출(구글+빙) 최근 7일과 그 전 7일 비교, 색인율은 7일 전 측정과의 차이(%p).</p>
   <details id="gpBox"><summary>구글 Search Console 속성 목록과 짝</summary><div id="gp"></div></details>
   <details id="bsBox"><summary>빙 웹마스터 사이트 목록과 짝</summary><div id="bs"></div></details>
 </div>
 <script>
 var PW='',D=null,P=7,SORT={k:'',dir:-1};
-var COLS=[['name','사이트'],['gi','구글 노출'],['gc','구글 클릭'],['bi','빙 노출'],['bc','빙 클릭'],['d','다음 색인율(추정)'],['wk','전주 대비 ▲▼']];
+var COLS=[['name','사이트'],['gi','구글 노출','google.com 검색 결과에 보인 횟수 · 2~3일 늦게 들어옴'],['gc','구글 클릭'],['bi','빙 노출','bing.com 검색 결과에 보인 횟수 · 2~3일 늦게 들어옴'],['bc','빙 클릭'],['ai','AI 유입','ChatGPT·Perplexity 등 AI 답변 링크로 들어온 방문(메인 대시보드와 같은 수)'],['d','다음 색인율(추정)'],['wk','전주 대비 ▲▼']];
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function fmt(n){return Number(n||0).toLocaleString('ko-KR');}
 function dayAdd(s,k){var t=Date.parse(s+'T00:00:00Z')+k*864e5;return new Date(t).toISOString().slice(0,10);}
@@ -12204,20 +12228,23 @@ function load(){
 }
 function setP(p){P=p;var bs=document.querySelectorAll('.tabs button');for(var i=0;i<bs.length;i++)bs[i].className=(+bs[i].getAttribute('data-p')===p)?'on':'';render();}
 /* 원자료 정리: G[eng][site][day]=[노출,클릭], X[eng][site]=[[day,n,hit,miss,err,sitemap]...] */
-var G,X,MAX;
+var G,X,MAX,AI;
 function prep(){
-  G={g:{},b:{}};X={n:{},d:{}};MAX={g:'',b:''};
+  G={g:{},b:{}};X={n:{},d:{}};MAX={g:'',b:''};AI={};
+  (D.ai||[]).forEach(function(r){(AI[r[1]]=AI[r[1]]||{})[r[0]]=r[2];});
   (D.daily||[]).forEach(function(r){var e=r[2];if(!G[e])return;(G[e][r[1]]=G[e][r[1]]||{})[r[0]]=[r[3],r[4]];if(r[0]>MAX[e])MAX[e]=r[0];});
   (D.idx||[]).forEach(function(r){var e=r[2];if(!X[e])return;(X[e][r[1]]=X[e][r[1]]||[]).push([r[0],r[3],r[4],r[5],r[6],r[7]]);});
 }
 function gmap(e){var s=e==='g'?D.gprops:D.bsites;return s&&s.map?s.map:null;}
-/* 기간: 어제 = T-1 하루, 7일 = T-7~T-1, 30일 = T-30~T-1 (T = 오늘 KST) */
-function range(){return [dayAdd(D.today,-P),dayAdd(D.today,-1)];}
+/* 기간: AI 유입은 T-P~T-1 (T = 오늘 KST). 구글·빙은 2~3일 늦게 들어오므로 그 엔진의 마지막 날(MAX)에서 거꾸로 P일
+   — 들어오지 않은 날까지 기간에 넣으면 30일이 실제로는 27~28일치만 더해진다 */
+function range(e){var end=dayAdd(D.today,-1);if(e&&MAX[e]&&MAX[e]<end)end=MAX[e];return [dayAdd(end,-(P-1)),end];}
+function aiSum(site){var o=AI[site]||{},r=range(),n=0;for(var k in o){if(k>=r[0]&&k<=r[1])n+=o[k];}return n;}
 function sumEng(e,site,a,b){var o=G[e][site]||{},s=[0,0];for(var k in o){if(k>=a&&k<=b){s[0]+=o[k][0];s[1]+=o[k][1];}}return s;}
 /* 노출·클릭 칸 상태: 'off'(키 없음) 'wait'(아직 수집 전) 'unreg'(미등록) 'late'(기간 전체가 아직 안 들어옴) 'ok' */
 function engState(e,site){
   if(!D.keys[e])return 'off';var m=gmap(e);if(!m)return 'wait';if(!(site in m))return 'wait';if(!m[site])return 'unreg';
-  var r=range();if(!MAX[e]||MAX[e]<r[0])return 'late';return 'ok';
+  if(!MAX[e])return 'late';return 'ok';
 }
 function idxVal(e,site){
   var a=X[e][site]||[];if(!a.length)return null;var r=range(),from=P===1?a[a.length-1][0]:dayAdd(D.today,-P),h=0,m=0,n=0,er=0,c=0,last=a[a.length-1];
@@ -12236,8 +12263,9 @@ function wkImpr(site){
 }
 function row(s){
   var o={s:s,name:s.name,cells:{}};
-  ['g','b'].forEach(function(e){var st=engState(e,s.key),v=st==='ok'?sumEng(e,s.key,range()[0],range()[1]):null;o[e]={st:st,v:v};o[e+'i']=v?v[0]:-1;o[e+'c']=v?v[1]:-1;});
+  ['g','b'].forEach(function(e){var st=engState(e,s.key),v=st==='ok'?sumEng(e,s.key,range(e)[0],range(e)[1]):null;o[e]={st:st,v:v};o[e+'i']=v?v[0]:-1;o[e+'c']=v?v[1]:-1;});
   ['d'].forEach(function(e){var v=idxVal(e,s.key);o[e+'v']=v;o[e]=v&&(v.h+v.m)?v.h/(v.h+v.m)*100:-1;o[e+'dl']=idxDelta(e,s.key);});
+  o.ai=D.ai?aiSum(s.key):-1;
   o.wkv=wkImpr(s.key);o.wk=o.wkv&&o.wkv[1]?(o.wkv[0]-o.wkv[1])/o.wkv[1]*100:(o.wkv&&o.wkv[0]?999:-999);
   return o;
 }
@@ -12245,6 +12273,7 @@ function cellEng(o,e,w){
   var x=o[e];if(x.st==='off')return '<span class="na">키 없음</span>';if(x.st==='wait')return '<span class="na">수집 전</span>';
   if(x.st==='unreg')return '<span class="unreg">미등록</span>';if(x.st==='late')return '<span class="na">집계 전</span>';return fmt(x.v[w]);
 }
+function cellAi(o){if(!D.ai)return '<span class="na">조회 실패</span>';return o.ai?fmt(o.ai):'<span class="fl">0</span>';}
 function pct(v){return v==null||v<0?'':(Math.round(v*10)/10)+'%';}
 function cellIdx(o,e){
   if(!D.keys[e])return '<span class="na">키 없음</span>';var v=o[e+'v'];if(!v)return '<span class="na">측정 전</span>';
@@ -12258,25 +12287,25 @@ function cellWk(o){
   return l.length?l.join(''):'<span class="na">–</span>';
 }
 function totRow(list,label,cls){
-  var t={gi:0,gc:0,bi:0,bc:0,gok:0,bok:0,nh:0,nm:0,dh:0,dm:0,c:0,p:0,wok:0};
-  list.forEach(function(o){if(o.g.v){t.gi+=o.g.v[0];t.gc+=o.g.v[1];t.gok++;}if(o.b.v){t.bi+=o.b.v[0];t.bc+=o.b.v[1];t.bok++;}
+  var t={gi:0,gc:0,bi:0,bc:0,gok:0,bok:0,nh:0,nm:0,dh:0,dm:0,c:0,p:0,wok:0,ai:0};
+  list.forEach(function(o){if(o.ai>0)t.ai+=o.ai;if(o.g.v){t.gi+=o.g.v[0];t.gc+=o.g.v[1];t.gok++;}if(o.b.v){t.bi+=o.b.v[0];t.bc+=o.b.v[1];t.bok++;}
     if(o.nv){t.nh+=o.nv.h;t.nm+=o.nv.m;}if(o.dv){t.dh+=o.dv.h;t.dm+=o.dv.m;}if(o.wkv){t.c+=o.wkv[0];t.p+=o.wkv[1];t.wok++;}});
   var f=function(ok,v){return ok?fmt(v):'<span class="na">–</span>';},ir=function(h,m){return h+m?pct(h/(h+m)*100)+'<span class="h">'+h+'/'+(h+m)+'</span>':'<span class="na">–</span>';};
   var wk=t.wok?(t.p?arrow((t.c-t.p)/t.p*100,'%'):(t.c?arrow(999,''):'<span class="fl">–</span>')):'<span class="na">–</span>';
-  return '<tr class="'+cls+'"><td>'+esc(label)+'</td><td>'+f(t.gok,t.gi)+'</td><td>'+f(t.gok,t.gc)+'</td><td>'+f(t.bok,t.bi)+'</td><td>'+f(t.bok,t.bc)+'</td><td>'+ir(t.dh,t.dm)+'</td><td>'+(t.wok?'노출 '+wk:wk)+'</td></tr>';
+  return '<tr class="'+cls+'"><td>'+esc(label)+'</td><td>'+f(t.gok,t.gi)+'</td><td>'+f(t.gok,t.gc)+'</td><td>'+f(t.bok,t.bi)+'</td><td>'+f(t.bok,t.bc)+'</td><td>'+(D.ai?fmt(t.ai):'<span class="na">–</span>')+'</td><td>'+ir(t.dh,t.dm)+'</td><td>'+(t.wok?'노출 '+wk:wk)+'</td></tr>';
 }
 function sortBy(k){if(SORT.k===k)SORT.dir=-SORT.dir;else{SORT.k=k;SORT.dir=k==='name'?1:-1;}render();}
 function render(){
-  var r=range(),hd='';
-  COLS.forEach(function(c){hd+='<th onclick="sortBy(&quot;'+c[0]+'&quot;)">'+c[1]+(SORT.k===c[0]?'<span class="ar">'+(SORT.dir>0?'▲':'▼')+'</span>':'')+'</th>';});
+  var hd='';
+  COLS.forEach(function(c){hd+='<th onclick="sortBy(&quot;'+c[0]+'&quot;)">'+c[1]+(SORT.k===c[0]?'<span class="ar">'+(SORT.dir>0?'▲':'▼')+'</span>':'')+(c[2]?'<span class="ds">'+c[2]+'</span>':'')+'</th>';});
   document.getElementById('hd').innerHTML=hd;
   var rows=D.sites.map(row),all=[],html='';
   D.groups.forEach(function(g){
     var list=rows.filter(function(o){return o.s.group===g[0];});if(!list.length)return;
     if(SORT.k){list.sort(function(a,b){var x=a[SORT.k],y=b[SORT.k];if(SORT.k==='name')return String(x).localeCompare(String(y),'ko')*SORT.dir;return ((x==null?-1e9:x)-(y==null?-1e9:y))*SORT.dir;});}
-    html+='<tr class="gh"><td colspan="7">'+esc(g[1])+' <span class="h" style="display:inline">'+list.length+'곳</span></td></tr>';
+    html+='<tr class="gh"><td colspan="'+COLS.length+'">'+esc(g[1])+' <span class="h" style="display:inline">'+list.length+'곳</span></td></tr>';
     list.forEach(function(o){all.push(o);
-      html+='<tr><td title="'+esc(o.s.host)+'">'+esc(o.name)+'<span class="h">'+esc(o.s.host)+'</span></td><td>'+cellEng(o,'g',0)+'</td><td>'+cellEng(o,'g',1)+'</td><td>'+cellEng(o,'b',0)+'</td><td>'+cellEng(o,'b',1)+'</td><td>'+cellIdx(o,'d')+'</td><td>'+cellWk(o)+'</td></tr>';});
+      html+='<tr><td title="'+esc(o.s.host)+'">'+esc(o.name)+'<span class="h">'+esc(o.s.host)+'</span></td><td>'+cellEng(o,'g',0)+'</td><td>'+cellEng(o,'g',1)+'</td><td>'+cellEng(o,'b',0)+'</td><td>'+cellEng(o,'b',1)+'</td><td>'+cellAi(o)+'</td><td>'+cellIdx(o,'d')+'</td><td>'+cellWk(o)+'</td></tr>';});
     html+=totRow(list,g[1]+' 합계','gt');
   });
   html+=totRow(all,'전체 합계','all');
@@ -12285,12 +12314,11 @@ function render(){
 }
 function kst(iso){if(!iso)return '';return new Date(Date.parse(iso)+9*36e5).toISOString().replace('T',' ').slice(5,16);}
 function info(){
-  var r=range(),j=D.job||{},l=[];
-  l.push('기간 <b>'+(P===1?r[1]:r[0]+' ~ '+r[1])+'</b> (KST)');
-  l.push('구글 데이터 마지막 날 <b>'+(MAX.g||'–')+'</b> · 빙 <b>'+(MAX.b||'–')+'</b>');
+  var j=D.job||{},l=[],pr=function(r){return P===1?r[1]:r[0]+' ~ '+r[1];};
+  l.push('기간 — 구글 <b>'+(MAX.g?pr(range('g')):'–')+'</b> · 빙 <b>'+(MAX.b?pr(range('b')):'–')+'</b> · AI 유입 <b>'+pr(range())+'</b> (KST)');
   if(j.day)l.push('마지막 수집 <b>'+esc(j.day)+'</b> 색인 측정 '+(j.i||0)+'/'+D.sites.length+'곳'+(j.at?' ('+kst(j.at)+')':''));
   else l.push('아직 수집 기록이 없습니다 (매일 새벽 3시부터 자동 수집)');
-  var bad=[];if(j.g&&j.g.err)bad.push('구글: '+j.g.err);if(j.b&&j.b.err)bad.push('빙: '+j.b.err);(j.errs||[]).slice(-5).forEach(function(e){bad.push(e);});
+  var bad=[];if(D.aiErr)bad.push('AI 유입 조회: '+D.aiErr);if(j.g&&j.g.err)bad.push('구글: '+j.g.err);if(j.b&&j.b.err)bad.push('빙: '+j.b.err);(j.errs||[]).slice(-5).forEach(function(e){bad.push(e);});
   var miss=[];if(!D.keys.g)miss.push('구글 로그인');if(!D.keys.b)miss.push('빙 키');if(!D.keys.d)miss.push('카카오 키');
   var h=l.join(' · ');if(miss.length)h+='<br><span class="bad">연결 안 됨: '+miss.join(', ')+'</span>';if(bad.length)h+='<br><span class="bad">'+bad.map(esc).join('<br>')+'</span>';
   document.getElementById('info').innerHTML=h;
@@ -12924,6 +12952,19 @@ const ALLCARE_WORKER = {
           for (const e of searchEngines(env)) __o[e] = { site: await searchApi(env, e, 'site:' + __h + ' ' + __t), plain: await searchApi(env, e, String(__t)), url: await searchApi(env, e, __u) };
           return __J(__o);
         }
+        /* 진단: 빙 API 원본 응답(행 그대로). m = 허용된 메서드 이름만. 키는 응답에 싣지 않는다 */
+        if (b.op === 'bingraw') {
+          if (!env.BING_WM_KEY) return __J({ ok: false, error: 'BING_WM_KEY 없음' });
+          const __m = ['GetRankAndTrafficStats', 'GetQueryStats', 'GetPageStats', 'GetCrawlStats'].indexOf(b.m) >= 0 ? b.m : 'GetRankAndTrafficStats';
+          const __s = searchSites(env).find(function (s) { return s.key === b.site; });
+          if (!__s) return __J({ ok: false, error: '사이트 없음' });
+          const __bs = JSON.parse((await searchGetState(env, 'search_bsites')) || '{}') || {};
+          const __url = (__bs.map || {})[__s.key];
+          if (!__url) return __J({ ok: false, error: '빙 짝 없음' });
+          const __r = await fetch('https://ssl.bing.com/webmaster/api.svc/json/' + __m + '?siteUrl=' + encodeURIComponent(__url) + '&apikey=' + encodeURIComponent(env.BING_WM_KEY));
+          const __j = await __r.json().catch(function () { return null; });
+          return __J({ ok: __r.ok, status: __r.status, siteUrl: __url, m: __m, rows: __j && __j.d ? __j.d : __j });
+        }
         return __J(await searchData(env));
       } catch (e) { return __J({ ok: false, error: searchErrMsg(e) }); }
     }
@@ -13081,6 +13122,8 @@ ${HEADER}<div class="wrap" style="text-align:center;padding-top:80px">
     /* 3시간마다 유튜브 조회수만 가져온다 — 아래 발행·IndexNow 로 흘러가지 않게 바로 끝낸다 */
     if (event.cron === YT_CRON) {
       try { const r = await ytFetch(env); console.log('유튜브 조회수 ' + JSON.stringify(r)); } catch (e) { console.log('유튜브 조회수 실패: ' + (e && e.message)); }
+      /* 같은 3시간 주기로 구글·빙 노출도 새로 받는다(2시간 안에 받았으면 건너뜀, 색인 측정은 안 함) — 늦게 올라오는 날짜를 하루 안에 잡는다 */
+      try { const r = await searchJob(env, { max: 0 }); console.log('검색 노출 갱신 ' + JSON.stringify({ g: r.g, b: r.b })); } catch (e) { console.log('검색 노출 갱신 실패: ' + searchErrMsg(e)); }
       return;
     }
     /* 09:00 KST 크론은 일일 네이버 요약만 보낸다 — 발행·IndexNow 는 10:00 KST 크론의 몫 */
