@@ -12165,16 +12165,26 @@ const SEARCH_PAGE_HTML = String.raw`<!DOCTYPE html><html lang="ko"><head><meta c
 .tabs button{background:#fff;border:1px solid #e2e8f0;color:#64748b;padding:8px 14px;border-radius:8px;margin-left:6px;cursor:pointer;font-size:13px}
 .tabs button.on{background:#2563eb;border-color:#2563eb;color:#fff}
 .info{font-size:12px;color:#64748b;line-height:1.7;margin-bottom:10px}.info b{color:#334155}.info .bad{color:#dc2626}
-.tw{background:#fff;border:1px solid #e2e8f0;border-radius:14px;overflow-x:auto;-webkit-overflow-scrolling:touch;box-shadow:0 1px 3px rgba(0,0,0,.05)}
-table{border-collapse:collapse;font-size:13px;min-width:760px;width:100%}
+/* 머리 고정: 가로 스크롤 상자 안의 sticky 는 그 상자 기준이라 페이지 스크롤에 안 붙는다(2026-12-03 라이브).
+   그래서 제목줄·기간 안내·표 머리를 상자 밖 고정 블록(.hdr)에 두고, 머리 표(.hw)와 본문 표(.tw)의 가로 스크롤을 서로 맞춘다.
+   두 표는 같은 colgroup 너비(table-layout:fixed)라 열이 어긋나지 않는다 */
+.hdr{position:sticky;top:0;z-index:20;background:#f1f5f9;padding-top:16px;margin-top:-16px}
+.hw{background:#f8fafc;border:1px solid #e2e8f0;border-bottom:2px solid #cbd5e1;border-radius:14px 14px 0 0;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none}
+.hw::-webkit-scrollbar{display:none}
+.tw{background:#fff;border:1px solid #e2e8f0;border-top:0;border-radius:0 0 14px 14px;overflow-x:auto;-webkit-overflow-scrolling:touch;box-shadow:0 1px 3px rgba(0,0,0,.05)}
+table{border-collapse:collapse;font-size:13px;width:100%;table-layout:fixed}
 th,td{padding:9px 10px;border-bottom:1px solid #eef2f7;text-align:right;white-space:nowrap}
-th{background:#f8fafc;color:#475569;font-weight:700;cursor:pointer;user-select:none;font-size:12px;position:sticky;top:0}
+th{background:#f8fafc;color:#475569;font-weight:700;cursor:pointer;user-select:none;font-size:12px;border-bottom:0;overflow:hidden}
+th .q{display:inline-block;width:15px;height:15px;line-height:15px;border-radius:50%;background:#cbd5e1;color:#fff;font-size:10px;font-weight:800;text-align:center;margin-left:4px;cursor:help;vertical-align:1px}
+th .q:hover,th .q.on{background:#2563eb}
+#tip{position:fixed;z-index:50;max-width:240px;background:#0f172a;color:#fff;font-size:12px;line-height:1.5;padding:8px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.2);display:none;pointer-events:none;white-space:normal}
+.foot .cd{display:block;margin-bottom:6px;color:#475569}
 th:hover{color:#2563eb}th .ar{color:#2563eb;font-size:10px;margin-left:3px}
-th .ds{display:block;font-size:10.5px;font-weight:400;color:#94a3b8;white-space:normal;line-height:1.35;min-width:92px;max-width:130px;margin-left:auto;margin-top:2px}th:first-child .ds{margin-left:0}
-th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#fff;z-index:1;max-width:190px;overflow:hidden;text-overflow:ellipsis}
+th:first-child,td:first-child{text-align:left;position:sticky;left:0;background:#fff;z-index:1;overflow:hidden;text-overflow:ellipsis;box-shadow:1px 0 0 #e2e8f0}
 th:first-child{background:#f8fafc;z-index:2}
 td .h{display:block;font-size:11px;color:#94a3b8;font-weight:400}
-tr.gh td{background:#eef2ff;font-weight:900;color:#1e1b4b;text-align:left;font-size:13px}
+tr.gh td{background:#eef2ff;font-weight:900;color:#1e1b4b;text-align:left;font-size:13px;position:static;box-shadow:none;overflow:visible}
+tr.gh td .gl{position:sticky;left:10px;display:inline-block}
 tr.gt td{background:#f8fafc;font-weight:800;color:#0f172a;border-bottom:2px solid #cbd5e1}
 tr.all td{background:#0f172a;color:#fff;font-weight:900}tr.all td:first-child{background:#0f172a}tr.all td .h{color:#cbd5e1}
 .na{color:#94a3b8;font-size:12px}.unreg{color:#b45309;font-size:12px;font-weight:700}
@@ -12184,7 +12194,7 @@ tr.all td{background:#0f172a;color:#fff;font-weight:900}tr.all td:first-child{ba
 details{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;margin-bottom:10px;font-size:13px}
 details summary{cursor:pointer;font-weight:800;color:#0f172a}
 details ul{margin:8px 0 0 18px;line-height:1.8}details .m{color:#16a34a}details .x{color:#b45309}
-@media(max-width:600px){body{padding:10px}.top h1{font-size:17px}.tabs button{padding:7px 10px;margin-left:3px}}
+@media(max-width:600px){body{padding:10px}.hdr{padding-top:10px;margin-top:-10px}.top{margin-bottom:6px}.top h1{font-size:17px}.tabs button{padding:7px 10px;margin-left:3px}.info{font-size:11px;line-height:1.55;margin-bottom:6px}th,td{padding:8px 7px}}
 </style></head><body>
 <div id="login" class="login" style="display:none">
   <h1>검색 노출·색인</h1>
@@ -12193,6 +12203,7 @@ details ul{margin:8px 0 0 18px;line-height:1.8}details .m{color:#16a34a}details 
   <p id="err" style="color:#f87171;font-size:12px;text-align:center;margin-top:10px;display:none">비밀번호가 틀렸습니다</p>
 </div>
 <div id="main" class="wrap" style="display:none">
+  <div class="hdr">
   <div class="top">
     <h1><a class="back" href="/dashboard">← 대시보드</a>검색 노출·색인</h1>
     <div class="tabs">
@@ -12202,8 +12213,11 @@ details ul{margin:8px 0 0 18px;line-height:1.8}details .m{color:#16a34a}details 
     </div>
   </div>
   <div class="info" id="info"></div>
-  <div class="tw"><table id="tbl"><thead><tr id="hd"></tr></thead><tbody id="bd"></tbody></table></div>
-  <p class="foot">구글·빙 노출·클릭은 2~3일 늦게 들어옵니다. 그래서 기간(1일·7일·30일)은 엔진마다 <b>데이터가 들어온 마지막 날</b>부터 거꾸로 셉니다(위 '기간' 줄의 날짜). AI 유입은 어제까지 KST 날짜 기준입니다.<br>
+  <div class="hw" id="hw"><table id="htbl"><colgroup id="cg1"></colgroup><thead><tr id="hd"></tr></thead></table></div>
+  </div>
+  <div class="tw" id="tw"><table id="tbl"><colgroup id="cg2"></colgroup><tbody id="bd"></tbody></table></div>
+  <div id="tip"></div>
+  <p class="foot"><span class="cd" id="colhelp"></span>구글·빙 노출·클릭은 2~3일 늦게 들어옵니다. 그래서 기간(1일·7일·30일)은 엔진마다 <b>데이터가 들어온 마지막 날</b>부터 거꾸로 셉니다(위 '기간' 줄의 날짜). AI 유입은 어제까지 KST 날짜 기준입니다.<br>
   빙 AI 인용(ChatGPT·Copilot 답변에 출처로 쓰인 횟수)은 빙 웹마스터 API가 제공하지 않아(2026-12-03 확인, 화면·CSV 내려받기만 가능) 표에 넣지 않았습니다. 빙 웹마스터 → AI 성능(베타)에서 확인하세요.<br>
   다음 색인율은 무작위 50쪽 표본으로 잰 추정치입니다. 실제 색인 수와 다를 수 있습니다. 네이버는 노출·색인 API가 없어 메인 대시보드의 네이버 유입 수로 확인합니다.<br>
   전주 대비 = 노출(구글+빙) 최근 7일과 그 전 7일 비교, 색인율은 7일 전 측정과의 차이(%p).</p>
@@ -12294,16 +12308,38 @@ function totRow(list,label,cls){
   var wk=t.wok?(t.p?arrow((t.c-t.p)/t.p*100,'%'):(t.c?arrow(999,''):'<span class="fl">–</span>')):'<span class="na">–</span>';
   return '<tr class="'+cls+'"><td>'+esc(label)+'</td><td>'+f(t.gok,t.gi)+'</td><td>'+f(t.gok,t.gc)+'</td><td>'+f(t.bok,t.bi)+'</td><td>'+f(t.bok,t.bc)+'</td><td>'+(D.ai?fmt(t.ai):'<span class="na">–</span>')+'</td><td>'+ir(t.dh,t.dm)+'</td><td>'+(t.wok?'노출 '+wk:wk)+'</td></tr>';
 }
+/* 열 너비(px) — 머리 표·본문 표가 같은 값을 쓴다. 화면이 넓으면 비율대로 늘어난다 */
+var CW={name:200,gi:96,gc:82,bi:96,bc:82,ai:88,d:136,wk:140},CWM={name:128};
+function colW(k){return (window.innerWidth<=600&&CWM[k])||CW[k];}
+function cols(){var h='',t=0;COLS.forEach(function(c){var w=colW(c[0]);t+=w;h+='<col style="width:'+w+'px">';});
+  document.getElementById('cg1').innerHTML=h;document.getElementById('cg2').innerHTML=h;
+  document.getElementById('htbl').style.minWidth=t+'px';document.getElementById('tbl').style.minWidth=t+'px';}
+/* (?) 설명 — PC 는 마우스를 올리면, 휴대폰은 누르면 보인다. 누른 것이 정렬로 넘어가지 않게 막는다 */
+var TIPON=null,HOV=!!(window.matchMedia&&matchMedia('(hover: hover)').matches);
+function tipShow(el){var t=document.getElementById('tip'),c=COLS[+el.getAttribute('data-i')];if(!c||!c[2])return;
+  t.textContent=c[1]+': '+c[2];t.style.display='block';var r=el.getBoundingClientRect(),w=t.offsetWidth;
+  var x=Math.max(8,Math.min(window.innerWidth-w-8,r.left+r.width/2-w/2));t.style.left=x+'px';t.style.top=(r.bottom+8)+'px';
+  if(TIPON&&TIPON!==el)TIPON.classList.remove('on');TIPON=el;el.classList.add('on');}
+function tipHide(){document.getElementById('tip').style.display='none';if(TIPON)TIPON.classList.remove('on');TIPON=null;}
+function tipTap(ev,el){ev.stopPropagation();ev.preventDefault();if(HOV){tipShow(el);return;}if(TIPON===el)tipHide();else tipShow(el);}
+document.addEventListener('click',function(){tipHide();});
+window.addEventListener('scroll',function(){tipHide();},{passive:true});
+window.addEventListener('resize',function(){if(D){tipHide();cols();}});
+/* 머리 표와 본문 표의 가로 스크롤 맞추기(어느 쪽을 밀어도) */
+(function(){var a=document.getElementById('hw'),b=document.getElementById('tw'),lock=0;
+  a.addEventListener('scroll',function(){if(lock===2)return;lock=1;b.scrollLeft=a.scrollLeft;requestAnimationFrame(function(){lock=0;});tipHide();},{passive:true});
+  b.addEventListener('scroll',function(){if(lock===1)return;lock=2;a.scrollLeft=b.scrollLeft;requestAnimationFrame(function(){lock=0;});tipHide();},{passive:true});})();
 function sortBy(k){if(SORT.k===k)SORT.dir=-SORT.dir;else{SORT.k=k;SORT.dir=k==='name'?1:-1;}render();}
 function render(){
-  var hd='';
-  COLS.forEach(function(c){hd+='<th onclick="sortBy(&quot;'+c[0]+'&quot;)">'+c[1]+(SORT.k===c[0]?'<span class="ar">'+(SORT.dir>0?'▲':'▼')+'</span>':'')+(c[2]?'<span class="ds">'+c[2]+'</span>':'')+'</th>';});
+  var hd='';cols();
+  COLS.forEach(function(c,i){hd+='<th onclick="sortBy(&quot;'+c[0]+'&quot;)">'+c[1]+(c[2]?'<span class="q" data-i="'+i+'" onmouseenter="if(HOV)tipShow(this)" onmouseleave="if(HOV)tipHide()" onclick="tipTap(event,this)">?</span>':'')+(SORT.k===c[0]?'<span class="ar">'+(SORT.dir>0?'▲':'▼')+'</span>':'')+'</th>';});
+  document.getElementById('colhelp').innerHTML='열 설명 — '+COLS.filter(function(c){return c[2];}).map(function(c){return '<b>'+esc(c[1])+'</b>: '+esc(c[2]);}).join(' · ');
   document.getElementById('hd').innerHTML=hd;
   var rows=D.sites.map(row),all=[],html='';
   D.groups.forEach(function(g){
     var list=rows.filter(function(o){return o.s.group===g[0];});if(!list.length)return;
     if(SORT.k){list.sort(function(a,b){var x=a[SORT.k],y=b[SORT.k];if(SORT.k==='name')return String(x).localeCompare(String(y),'ko')*SORT.dir;return ((x==null?-1e9:x)-(y==null?-1e9:y))*SORT.dir;});}
-    html+='<tr class="gh"><td colspan="'+COLS.length+'">'+esc(g[1])+' <span class="h" style="display:inline">'+list.length+'곳</span></td></tr>';
+    html+='<tr class="gh"><td colspan="'+COLS.length+'"><span class="gl">'+esc(g[1])+' <span class="h" style="display:inline">'+list.length+'곳</span></span></td></tr>';
     list.forEach(function(o){all.push(o);
       html+='<tr><td title="'+esc(o.s.host)+'">'+esc(o.name)+'<span class="h">'+esc(o.s.host)+'</span></td><td>'+cellEng(o,'g',0)+'</td><td>'+cellEng(o,'g',1)+'</td><td>'+cellEng(o,'b',0)+'</td><td>'+cellEng(o,'b',1)+'</td><td>'+cellAi(o)+'</td><td>'+cellIdx(o,'d')+'</td><td>'+cellWk(o)+'</td></tr>';});
     html+=totRow(list,g[1]+' 합계','gt');
