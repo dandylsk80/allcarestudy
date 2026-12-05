@@ -8980,6 +8980,15 @@ th{color:#64748b;font-weight:600}
 .chnote{font-size:11px;color:#94a3b8;margin-top:8px}
 #trendTabs button{background:#fff;border:1px solid #e2e8f0;color:#64748b;padding:5px 10px;border-radius:7px;margin-left:5px;cursor:pointer;font-size:12px}
 #trendTabs button.on{background:#2563eb;border-color:#2563eb;color:#fff}
+.vchart{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px;margin-bottom:14px}
+#vdTabs button{background:#fff;border:1px solid #e2e8f0;color:#64748b;padding:5px 10px;border-radius:7px;margin-left:5px;cursor:pointer;font-size:12px}
+#vdTabs button.on{background:#2563eb;border-color:#2563eb;color:#fff}
+.vdleg{gap:6px}
+.vdleg .lg{cursor:pointer;user-select:none;-webkit-user-select:none;padding:3px 7px;border:1px solid #e2e8f0;border-radius:7px;background:#fff}
+.vdleg .lg.off{opacity:.38;text-decoration:line-through}
+.vdleg i.dt{border-radius:50%}
+#vdChart svg{display:block;touch-action:manipulation}
+.vdinfo{font-size:12px;color:#475569;margin-top:6px;min-height:18px;line-height:1.5}
 #srcTabs button{background:#fff;border:1px solid #e2e8f0;color:#64748b;padding:5px 10px;border-radius:7px;margin-left:5px;cursor:pointer;font-size:12px}
 #srcTabs button.on{background:#2563eb;border-color:#2563eb;color:#fff}
 .srcwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -9087,6 +9096,15 @@ th{color:#64748b;font-weight:600}
 <div id="vmodal" class="modal" onclick="if(event.target===this)closeVisits()">
   <div class="mbox">
     <div class="mhead"><h3 id="vtitle">방문 상세</h3><button onclick="closeVisits()">닫기 ✕</button></div>
+    <div class="vchart">
+      <div class="chhead"><h3 style="font-size:14px">날짜별 방문·전환</h3>
+        <div id="vdTabs"><button data-d="7" onclick="loadVD(7)">7일</button><button data-d="30" class="on" onclick="loadVD(30)">30일</button><button data-d="90" onclick="loadVD(90)">90일</button></div>
+      </div>
+      <div class="chlegend vdleg" id="vdLegend"></div>
+      <div id="vdChart"></div>
+      <div class="vdinfo" id="vdInfo"></div>
+      <div class="chnote">사람 방문만(봇·해외·운영자 제외) · 막대 = 하루 방문(유입별), 아래 점 = 전화·문자·상담 건수 · 범례를 누르면 켜고 끕니다 · 막대나 점을 누르면 그날 숫자가 보입니다 · 직접·내부 이동은 처음엔 꺼져 있습니다 · 위쪽 기간 탭과 따로 움직입니다.</div>
+    </div>
     <div id="vsum" class="vsum"></div>
     <div class="tblwrap">
       <table><thead><tr><th>시간</th><th>유입경로</th><th>검색키워드</th><th>기기</th><th>본 페이지</th><th>IP</th></tr></thead><tbody id="vbody"></tbody></table>
@@ -9319,6 +9337,7 @@ function openVisits(site){
   document.getElementById('vtitle').textContent=siteLabel(site)+' · 방문 상세';
   document.getElementById('vsum').innerHTML='<div class="muted">불러오는 중…</div>';
   document.getElementById('vbody').innerHTML=''; document.getElementById('vpager').innerHTML='';
+  VDSITE=site; VDD=null; loadVD(VDDAYS);
   fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,range:CURRANGE,op:'visits',site:site})})
   .then(function(r){return r.json();}).then(function(d){
     if(!d.ok){document.getElementById('vsum').innerHTML='<div class="muted">불러오지 못했습니다.</div>';return;}
@@ -9363,6 +9382,85 @@ function renderVisits(){
   p+='<div style="width:100%;text-align:center;color:#94a3b8;font-size:12px;margin-top:6px">전체 '+rows.length+'건 중 '+(rows.length?st+1:0)+'~'+Math.min(st+VPER,rows.length)+'건 (최근 200건까지)</div>';
   document.getElementById('vpager').innerHTML=p;
 }
+/* ===== 방문 상세 — 날짜별 그래프 (2026-12-05) ===== */
+var VDSITE='', VDDAYS=30, VDD=null, VDSEQ=0;
+var VD_SRC=['naver','daum','google','ai','youtube','etc','in'];
+var VD_CV=['tel','sms','contact'];
+var VD_COL={naver:'#22c55e',daum:'#fb923c',google:'#3b82f6',ai:'#14b8a6',youtube:'#ef4444',etc:'#94a3b8',in:'#cbd5e1',tel:'#0f172a',sms:'#7c3aed',contact:'#db2777'};
+var VD_NAME={naver:'네이버',daum:'다음',google:'구글',ai:'AI',youtube:'유튜브',etc:'기타',in:'직접·내부',tel:'전화',sms:'문자',contact:'상담'};
+var VDOFF={in:1};
+function loadVD(n){
+  VDDAYS=n; var bs=document.querySelectorAll('#vdTabs button');
+  for(var i=0;i<bs.length;i++)bs[i].className=(+bs[i].getAttribute('data-d')===n)?'on':'';
+  var el=document.getElementById('vdChart'); el.innerHTML='<div class="chmuted">불러오는 중…</div>';
+  document.getElementById('vdInfo').textContent='';
+  var seq=++VDSEQ, site=VDSITE;
+  fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'vdaily',site:site,days:n})})
+  .then(function(r){return r.json();}).then(function(d){
+    if(seq!==VDSEQ)return;
+    if(!d.ok){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+    var m={},i;for(i=0;i<d.days.length;i++)m[d.days[i]]={};
+    for(i=0;i<d.rows.length;i++){var r=d.rows[i];if(m[r.d])m[r.d][r.k]=(m[r.d][r.k]||0)+r.cnt;}
+    VDD={days:d.days,m:m}; drawVDLegend(); drawVD(); vdSum();
+  }).catch(function(){if(seq===VDSEQ)el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';});
+}
+function drawVDLegend(){
+  var h='',ks=VD_SRC.concat(VD_CV),i;
+  for(i=0;i<ks.length;i++){var k=ks[i],dot=VD_CV.indexOf(k)>=0;
+    h+='<span class="lg'+(VDOFF[k]?' off':'')+'" data-k="'+k+'"><i class="'+(dot?'dt':'')+'" style="background:'+VD_COL[k]+'"></i>'+VD_NAME[k]+'</span>';}
+  var el=document.getElementById('vdLegend'); el.innerHTML=h;
+  var ls=el.querySelectorAll('.lg');
+  for(i=0;i<ls.length;i++)ls[i].onclick=function(){var k=this.getAttribute('data-k');if(VDOFF[k])delete VDOFF[k];else VDOFF[k]=1;drawVDLegend();drawVD();vdSum();};
+}
+function vdDayText(i){
+  var day=VDD.days[i],x=VDD.m[day]||{},tot=0,parts=[],j,k;
+  for(j=0;j<VD_SRC.length;j++){k=VD_SRC[j];if(VDOFF[k]||!x[k])continue;tot+=x[k];parts.push(VD_NAME[k]+' '+x[k]);}
+  var t=day.slice(5).replace('-','/')+' · 방문 '+tot+(parts.length?' ('+parts.join(' · ')+')':'');
+  for(j=0;j<VD_CV.length;j++){k=VD_CV[j];if(!VDOFF[k])t+=' · '+VD_NAME[k]+' '+(x[k]||0);}
+  return t;
+}
+function vdSum(){
+  if(!VDD)return; var tot=0,cv={},i,j,k;
+  for(i=0;i<VDD.days.length;i++){var x=VDD.m[VDD.days[i]]||{};
+    for(j=0;j<VD_SRC.length;j++){k=VD_SRC[j];if(!VDOFF[k])tot+=x[k]||0;}
+    for(j=0;j<VD_CV.length;j++){k=VD_CV[j];cv[k]=(cv[k]||0)+(x[k]||0);}}
+  var t='최근 '+VDD.days.length+'일 합계 · 방문 '+tot;
+  for(j=0;j<VD_CV.length;j++){k=VD_CV[j];if(!VDOFF[k])t+=' · '+VD_NAME[k]+' '+cv[k];}
+  document.getElementById('vdInfo').textContent=t;
+}
+function drawVD(){
+  var el=document.getElementById('vdChart');if(!el||!VDD)return;
+  var days=VDD.days,n=days.length,i,j,k;
+  var cvs=[];for(j=0;j<VD_CV.length;j++)if(!VDOFF[VD_CV[j]])cvs.push(VD_CV[j]);
+  var W=chWidth(el),narrow=W<520,padL=narrow?30:40,padR=8,padT=10,ch=narrow?150:190,lane=16;
+  var axisY=padT+ch,labY=axisY+14,laneT=labY+8,H=laneT+cvs.length*lane+4;
+  var iw=W-padL-padR,cw=iw/n,bw=Math.max(1,Math.min(26,cw*0.72)),mx=0;
+  for(i=0;i<n;i++){var x=VDD.m[days[i]]||{},t=0;for(j=0;j<VD_SRC.length;j++){k=VD_SRC[j];if(!VDOFF[k])t+=x[k]||0;}if(t>mx)mx=t;}
+  mx=niceMax(mx);
+  function Y(v){return padT+ch-(v/mx)*ch;}
+  var s='<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="'+H+'">';
+  for(i=0;i<=4;i++){var gv=Math.round(mx*i/4),gy=Y(gv);
+    s+='<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(W-padR)+'" y2="'+gy.toFixed(1)+'" stroke="#eef2f7"/>';
+    s+='<text x="'+(padL-5)+'" y="'+(gy+3.5).toFixed(1)+'" text-anchor="end" font-size="10" fill="#94a3b8">'+gv+'</text>';}
+  var lstep=Math.max(1,Math.ceil(n/(narrow?5:10)));
+  for(i=0;i<n;i++){
+    var cx=padL+cw*i+cw/2,xx=VDD.m[days[i]]||{},acc=0;
+    for(j=0;j<VD_SRC.length;j++){k=VD_SRC[j];var v=xx[k]||0;if(VDOFF[k]||!v)continue;
+      var y1=Y(acc+v),y0=Y(acc);
+      s+='<rect data-i="'+i+'" x="'+(cx-bw/2).toFixed(1)+'" y="'+y1.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+Math.max(0.5,y0-y1).toFixed(1)+'" fill="'+VD_COL[k]+'"><title>'+days[i]+' · '+VD_NAME[k]+' '+v+'</title></rect>';
+      acc+=v;}
+    s+='<rect data-i="'+i+'" x="'+(padL+cw*i).toFixed(1)+'" y="'+padT+'" width="'+cw.toFixed(1)+'" height="'+(H-padT)+'" fill="transparent"/>';
+    if(i%lstep===0||i===n-1&&n<=10) s+='<text x="'+cx.toFixed(1)+'" y="'+labY+'" text-anchor="middle" font-size="10" fill="#94a3b8">'+days[i].slice(5).replace('-','/')+'</text>';
+    for(j=0;j<cvs.length;j++){k=cvs[j];var c=xx[k]||0;if(!c)continue;var ly=laneT+lane*j+lane/2,r=Math.min(6.5,3+c*0.8,Math.max(1.6,cw*0.48));
+      s+='<circle data-i="'+i+'" cx="'+cx.toFixed(1)+'" cy="'+ly.toFixed(1)+'" r="'+r.toFixed(1)+'" fill="'+VD_COL[k]+'"><title>'+days[i]+' · '+VD_NAME[k]+' '+c+'</title></circle>';
+      if(c>1&&cw>=14)s+='<text x="'+(cx+r+2).toFixed(1)+'" y="'+(ly+3.5).toFixed(1)+'" font-size="9" fill="#475569">'+c+'</text>';}
+  }
+  s+='<line x1="'+padL+'" y1="'+axisY+'" x2="'+(W-padR)+'" y2="'+axisY+'" stroke="#cbd5e1"/>';
+  for(j=0;j<cvs.length;j++){var ty=laneT+lane*j+lane/2+3.5;s+='<text x="'+(padL-5)+'" y="'+ty.toFixed(1)+'" text-anchor="end" font-size="10" fill="'+VD_COL[cvs[j]]+'">'+VD_NAME[cvs[j]]+'</text>';}
+  el.innerHTML=s+'</svg>';
+  el.onclick=function(e){var t=e.target,a=t&&t.getAttribute?t.getAttribute('data-i'):null;if(a!==null&&a!==undefined)document.getElementById('vdInfo').textContent=vdDayText(+a);};
+}
+window.addEventListener('resize',function(){var m=document.getElementById('vmodal');if(m&&m.style.display==='flex'&&VDD)drawVD();});
 function goVisits(n){var pages=Math.ceil(VDATA.rows.length/VPER);if(n<0||n>=pages)return;VPAGE=n;renderVisits();}
 /* ===== 그래프 (외부 라이브러리 없이 순수 SVG) ===== */
 var CH_KEYS=['view','tel','sms','contact'];
@@ -12892,6 +12990,22 @@ const ALLCARE_WORKER = {
               + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc','youtube') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
             /* 따로 기록되는 사이트도 events 로 복사돼 있어 같은 조회에 들어온다(xSync) */
             return new Response(JSON.stringify({ok:true, op:'srcmatrix', range, label, prevLabel, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], rows:(mx.results||[]).filter(x => x.k)}), { headers: { 'Content-Type':'application/json' } });
+          }
+          if (b.op === 'vdaily') {
+            /* 방문 상세 맨 위 날짜별 그래프(2026-12-05) — 한 사이트, KST 하루 단위, 오늘 포함 7·30·90일.
+               방문은 유입 한눈에 보기(srcmatrix)와 같은 분류(카카오 리퍼러는 기타) + 그 밖(직접·내부 이동·기록 이전)은 'in'.
+               전화·문자·상담은 대시보드 카드와 같은 원본 건수. 제외 조건(운영자·시험·봇·해외)도 다른 조회와 같다. */
+            const ND = [7, 30, 90].indexOf(b.days | 0) >= 0 ? (b.days | 0) : 30;
+            const DAY = 864e5, nowMs = now.getTime(), kst0 = Math.floor((nowMs + 9*36e5) / DAY) * DAY - 9*36e5;
+            const s0 = new Date(kst0 - (ND - 1) * DAY).toISOString();
+            const DK = "substr(datetime(replace(replace(ts,'T',' '),'Z',''),'+9 hours'),1,10)";
+            const SKV = "CASE WHEN " + YT_COND + " THEN 'youtube' WHEN source='ai' THEN 'ai' WHEN source='naver' THEN 'naver' WHEN source='google' THEN 'google'"
+              + " WHEN source='daum' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN source='daum' THEN 'daum' WHEN source='etc' THEN 'etc' ELSE 'in' END";
+            const vq = await env.DB.prepare("SELECT " + DK + " d, CASE WHEN type = 'view' THEN " + SKV + " ELSE type END k, COUNT(*) cnt FROM events WHERE ts >= ?"
+              + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND site = ? AND type IN ('view','tel','sms','contact') GROUP BY d, k").bind(s0, site).all();
+            const days = [];
+            for (let i = 0; i < ND; i++) days.push(new Date(kst0 - (ND - 1 - i) * DAY + 9*36e5).toISOString().slice(0, 10));
+            return new Response(JSON.stringify({ok:true, op:'vdaily', site, days, rows: vq.results || []}), { headers: { 'Content-Type':'application/json' } });
           }
           /* 유튜브 묶음(조회수·유튜브 유입) · 수동 수집 */
           if (b.op === 'yt') return new Response(JSON.stringify(await ytReport(env, DASH_SKIP_SQL + BOT_SQL + GEO_SQL)), { headers: { 'Content-Type':'application/json' } });
