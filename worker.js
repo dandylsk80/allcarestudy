@@ -11432,6 +11432,29 @@ const POST_SITES = {
   studycoachfit:   ['aca', '스터디코치핏', 'studycoachfit.com'],
 };
 
+/* 사이트별 주기 조정(2026-12-14 부터) — 12-05 효과 측정(글 190편에 사람 방문 73·문의 3) 뒤 사용자 결정.
+   여기 없는 사이트는 사업군 주기(POST_EVERY) 그대로. 0 = 발행 멈춤(이미 발행된 글은 그대로 서비스된다).
+   28 = 4주마다 — 기준일에서 28의 배수인 월요일(12/14·1/11·2/8 …)이라 사업군 차례와도 항상 겹친다.
+   12/13 까지는 예전 규칙(이미 쌓인 12/7 교육 글은 예정대로 나간다). 다시 켜려면 값만 지운다. */
+const POST_RULE_FROM = 20801;              /* 2026-12-14(월) 의 KST 기준 일수 = POST_ANCHOR + 84 */
+const POST_SITE_EVERY = {
+  /* 4주마다 */
+  classwawa: 28, myclassup: 28, '365posmall': 28, primeposkorea: 28,
+  powerlandprep: 28, powerlandschool: 28, powerlandtest: 28,
+  /* 멈춤 — 학원 3곳은 다음 검색에 사이트가 색인되면 다시 켠다 */
+  allcarestudy: 0, studyonlive: 0, semogwa: 0, 'king-study': 0, semoacademy: 0, globaltalkup: 0,
+  allpaystore: 0, danmalgi: 0, '24payshop': 0, primebizkorea: 0, primeshopkorea: 0,
+  powerlandbiz: 0,
+  studyschoolfit: 0, studyclassfit: 0, studycoachfit: 0,
+};
+/* 이 날 이 사이트가 발행 차례인지 (사업군 차례는 이미 통과한 뒤에 부른다). force 면 4주 주기는 무시하되 멈춤은 지킨다 */
+function postSiteDue(site, d, force) {
+  if (d < POST_RULE_FROM || !(site in POST_SITE_EVERY)) return true;
+  const n = POST_SITE_EVERY[site];
+  if (!n) return false;
+  return force || ((((d - POST_ANCHOR) % n) + n) % n) === 0;
+}
+
 const postKstDay = (ms) => Math.floor((ms + 9 * 3600000) / 86400000);
 const postKstDate = (ms) => new Date(ms + 9 * 3600000).toISOString().slice(0, 10);
 
@@ -11488,7 +11511,9 @@ async function publishDuePosts(env, opt) {
   if (!groups.length) { out.note = '오늘은 발행 요일이 아님'; return out; }
   if (!env || !env.DB) { out.note = 'DB 바인딩 없음'; return out; }
 
-  const sites = Object.keys(POST_SITES).filter((s) => groups.includes(POST_SITES[s][0]));
+  const sites = Object.keys(POST_SITES).filter((s) => groups.includes(POST_SITES[s][0]) && postSiteDue(s, postKstDay(ms), o.force));
+  out.sites = sites.length;
+  if (!sites.length) { out.note = '오늘 차례인 사이트 없음(사이트별 주기)'; return out; }
   const marks = sites.map(() => '?').join(',');
   let rows = [];
   try {
