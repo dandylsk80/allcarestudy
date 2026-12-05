@@ -2726,7 +2726,7 @@ function makeSubjectPage(subjectEn) {
     ${grCards}
     <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">🗓️ 수업 진행 방식</h2>
     <div style="background:white;border:1px solid #E5E7EB;border-radius:14px;padding:22px;margin-bottom:20px">
-      ${['무료 상담 & 수준 진단|현재 ${ko} 실력과 목표를 파악하고 맞춤 선생님을 연결합니다.','무료 체험 수업|첫 수업은 무료입니다. 선생님과 학생의 케미를 직접 확인하세요.','맞춤 커리큘럼 설계|${ko} 내신·수능 목표에 최적화된 커리큘럼을 설계합니다.','정규 수업 & 주간 보고서|주 2~3회 방문 수업 후 매주 학습 보고서를 학부모님께 제공합니다.'].map((s,i)=>{const[t,d]=s.split('|');return`<div style="display:flex;gap:12px;align-items:flex-start;${i<3?'padding-bottom:12px':''}"><div style="min-width:28px;height:28px;background:${color};border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:12px;flex-shrink:0">${i+1}</div><div><div class="u30">${t}</div><div style="font-size:12px;color:#6B7280;line-height:1.6">${d}</div></div></div>`;}).join('')}
+      ${['무료 상담 & 수준 진단|현재 '+ko+' 실력과 목표를 파악하고 맞춤 선생님을 연결합니다.','무료 체험 수업|첫 수업은 무료입니다. 선생님과 학생의 케미를 직접 확인하세요.','맞춤 커리큘럼 설계|'+ko+' 내신·수능 목표에 최적화된 커리큘럼을 설계합니다.','정규 수업 & 주간 보고서|주 2~3회 방문 수업 후 매주 학습 보고서를 학부모님께 제공합니다.'].map((s,i)=>{const[t,d]=s.split('|');return`<div style="display:flex;gap:12px;align-items:flex-start;${i<3?'padding-bottom:12px':''}"><div style="min-width:28px;height:28px;background:${color};border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:12px;flex-shrink:0">${i+1}</div><div><div class="u30">${t}</div><div style="font-size:12px;color:#6B7280;line-height:1.6">${d}</div></div></div>`;}).join('')}
     </div>
     <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid #F59E0B;padding-bottom:8px;margin-top:32px">💡 ${ko} 공부 핵심 꿀팁</h2>
     <div style="background:#FFFBEB;border-radius:14px;padding:18px;border-left:5px solid #F59E0B;margin-bottom:20px"><p class="u20">${tip}</p></div>
@@ -5948,9 +5948,9 @@ function makeCnTopicPage(fullSlug) {
   <section style="background:white;border:1.5px solid #E5E7EB;border-radius:16px;padding:24px;margin-bottom:20px">
     <h2 style="font-size:18px;font-weight:900;color:#0F2044;margin:0 0 16px">📈 ${T} 3개월 로드맵</h2>
     <div style="display:flex;flex-direction:column;gap:12px">
-      ${[['1개월','기초 진단 & 약점 보강',T+' 레벨테스트로 현재 수준 진단, 기초 발음·문법 교정, 핵심 어휘 300개 암기 시작, 학습 습관 형성','${cat.color}','20'],
-      ['2개월','실력 향상 & 내신 대비',T+' 교과서 본문 완벽 분석, 기출 유형 반복 훈련, 서술형 답안 연습, 듣기 말하기 실전 훈련, 수행평가 준비','${cat.color}','60'],
-      ['3개월','목표 달성 & 실전 완성',T+' 모의고사 실전 훈련, 시험 시간 관리 연습, 예상문제 풀이, 약점 최종 보강, 목표 성적 달성','${cat.color}','100']
+      ${[['1개월','기초 진단 & 약점 보강',T+' 레벨테스트로 현재 수준 진단, 기초 발음·문법 교정, 핵심 어휘 300개 암기 시작, 학습 습관 형성',cat.color,'20'],
+      ['2개월','실력 향상 & 내신 대비',T+' 교과서 본문 완벽 분석, 기출 유형 반복 훈련, 서술형 답안 연습, 듣기 말하기 실전 훈련, 수행평가 준비',cat.color,'60'],
+      ['3개월','목표 달성 & 실전 완성',T+' 모의고사 실전 훈련, 시험 시간 관리 연습, 예상문제 풀이, 약점 최종 보강, 목표 성적 달성',cat.color,'100']
       ].map(([m,t,d,color,pct])=>'<div style="background:#F8FAFF;border-radius:12px;padding:16px;border-left:4px solid '+color+'"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><div style="display:flex;align-items:center;gap:8px"><span style="background:'+color+';color:white;font-size:12px;font-weight:800;padding:3px 10px;border-radius:12px">'+m+'</span><span style="font-size:14px;font-weight:800;color:#0F2044">'+t+'</span></div><span style="font-size:12px;color:'+color+';font-weight:700">'+pct+'%</span></div><div style="font-size:12px;color:#6B7280;line-height:1.7">'+d+'</div><div style="background:#E5E7EB;border-radius:4px;height:6px;margin-top:8px"><div style="background:'+color+';border-radius:4px;height:100%;width:'+pct+'%"></div></div></div>').join('')}
     </div>
   </section>
@@ -6474,9 +6474,9 @@ function makeJpTopicPage(fullSlug) {
   <section style="background:white;border:1.5px solid #E5E7EB;border-radius:16px;padding:24px;margin-bottom:20px">
     <h2 style="font-size:18px;font-weight:900;color:#0F2044;margin:0 0 16px">📈 ${T} 3개월 로드맵</h2>
     <div style="display:flex;flex-direction:column;gap:12px">
-      ${[['1개월','가나 & 발음 완전 정복',T+' 히라가나 가타카나 50음도 완벽 암기 경어 기초 히라가나 쉐도잉 훈련 시작','${cat.color}','20'],
-      ['2개월','기본 문법 & 한자 확장',T+' 조사 활용 동사 3형태 숙달 핵심 한자 500자 애니 대사 독해 훈련','${cat.color}','60'],
-      ['3개월','JLPT 실전 & 회화 완성',T+' N3 기출 완전 분석 일본인 튜터와 1:1 회화 EJU 유학 대비 모의고사 실전','${cat.color}','100']
+      ${[['1개월','가나 & 발음 완전 정복',T+' 히라가나 가타카나 50음도 완벽 암기 경어 기초 히라가나 쉐도잉 훈련 시작',cat.color,'20'],
+      ['2개월','기본 문법 & 한자 확장',T+' 조사 활용 동사 3형태 숙달 핵심 한자 500자 애니 대사 독해 훈련',cat.color,'60'],
+      ['3개월','JLPT 실전 & 회화 완성',T+' N3 기출 완전 분석 일본인 튜터와 1:1 회화 EJU 유학 대비 모의고사 실전',cat.color,'100']
       ].map(([m,t,d,color,pct])=>'<div style="background:#F8FAFF;border-radius:12px;padding:16px;border-left:4px solid '+color+'"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><div style="display:flex;align-items:center;gap:8px"><span style="background:'+color+';color:white;font-size:12px;font-weight:800;padding:3px 10px;border-radius:12px">'+m+'</span><span style="font-size:14px;font-weight:800;color:#0F2044">'+t+'</span></div><span style="font-size:12px;color:'+color+';font-weight:700">'+pct+'%</span></div><div style="font-size:12px;color:#6B7280;line-height:1.7">'+d+'</div><div style="background:#E5E7EB;border-radius:4px;height:6px;margin-top:8px"><div style="background:'+color+';border-radius:4px;height:100%;width:'+pct+'%"></div></div></div>').join('')}
     </div>
   </section>
@@ -7005,9 +7005,9 @@ function makeEnTopicPage(fullSlug) {
   <section style="background:white;border:1.5px solid #E5E7EB;border-radius:16px;padding:24px;margin-bottom:20px">
     <h2 style="font-size:18px;font-weight:900;color:#0F2044;margin:0 0 16px">📈 ${T} 3개월 로드맵</h2>
     <div style="display:flex;flex-direction:column;gap:12px">
-      ${[['1개월','Phonics & 발음 기초',T+' 파닉스 마스터 Lexile 지수 측정 필수 어휘 1000개 시작 Reading Fluency 훈련','${cat.color}','20'],
-      ['2개월','문법 구조 & 독해 확장',T+' 5형식 문장 구조 완전 숙달 CNN Student News 청해 Essay Outline 연습','${cat.color}','60'],
-      ['3개월','공인시험 & 회화 완성',T+' TOEFL IELTS SAT 실전 모의고사 원어민 1:1 Speaking 해외 유학 에세이 첨삭','${cat.color}','100']
+      ${[['1개월','Phonics & 발음 기초',T+' 파닉스 마스터 Lexile 지수 측정 필수 어휘 1000개 시작 Reading Fluency 훈련',cat.color,'20'],
+      ['2개월','문법 구조 & 독해 확장',T+' 5형식 문장 구조 완전 숙달 CNN Student News 청해 Essay Outline 연습',cat.color,'60'],
+      ['3개월','공인시험 & 회화 완성',T+' TOEFL IELTS SAT 실전 모의고사 원어민 1:1 Speaking 해외 유학 에세이 첨삭',cat.color,'100']
       ].map(([m,t,d,color,pct])=>'<div style="background:#F8FAFF;border-radius:12px;padding:16px;border-left:4px solid '+color+'"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><div style="display:flex;align-items:center;gap:8px"><span style="background:'+color+';color:white;font-size:12px;font-weight:800;padding:3px 10px;border-radius:12px">'+m+'</span><span style="font-size:14px;font-weight:800;color:#0F2044">'+t+'</span></div><span style="font-size:12px;color:'+color+';font-weight:700">'+pct+'%</span></div><div style="font-size:12px;color:#6B7280;line-height:1.7">'+d+'</div><div style="background:#E5E7EB;border-radius:4px;height:6px;margin-top:8px"><div style="background:'+color+';border-radius:4px;height:100%;width:'+pct+'%"></div></div></div>').join('')}
     </div>
   </section>
@@ -10998,10 +10998,17 @@ function servePrioritySitemap() {
    전 URL 을 매일 오늘로 찍으면 검색엔진이 신뢰하지 않는다(danmalgi 방식). */
 const SM_DAY = 86400000, SM_PERIOD = 18;
 function smHash(str){ let h=5381; const s=String(str); for(let i=0;i<s.length;i++) h=((h<<5)+h+s.charCodeAt(i))>>>0; return h; }
+/* 본문을 실제로 고친 페이지: 그날 이후로는 주기 날짜와 고친 날 중 늦은 쪽 */
+const SM_FIXED = { '/subject/korean':'2026-12-05', '/subject/math':'2026-12-05', '/subject/english':'2026-12-05', '/subject/science':'2026-12-05', '/subject/social':'2026-12-05', '/subject/coding':'2026-12-05', '/subject/essay':'2026-12-05', '/subject/gsd':'2026-12-05' };
+/* 회화 상세(언어/분류/주제) 918쪽: 학습 계획 색이 '${cat.color}' 글자로 나가던 것 고친 날 */
+const SM_FIXED_RE = /^\/conversation\/(chinese|english|japanese)\/[^/]+\/[^/]+$/;
 function smLastmod(key){
   const off = smHash(key) % SM_PERIOD;
   const periods = Math.floor((Date.now()/SM_DAY - off)/SM_PERIOD);
-  return new Date((periods*SM_PERIOD + off)*SM_DAY).toISOString().slice(0,10);
+  const d = new Date((periods*SM_PERIOD + off)*SM_DAY).toISOString().slice(0,10);
+  const path = String(key).replace(/^https:\/\/allcarestudy\.com/, '');
+  const f = SM_FIXED[path] || (SM_FIXED_RE.test(path) ? '2026-12-05' : '');
+  return f && f > d ? f : d;
 }
 /* RSS 정렬용 날짜: URL 마다 60일 주기로 밀린다. 매일 다른 1/60 묶음이 최신이 되어
    "최근 항목 위주"를 유지하면서 피드가 날마다 바뀐다. */
