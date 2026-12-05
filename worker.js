@@ -12510,6 +12510,8 @@ function lists(){
 const ALLCARE_WORKER = {
   async fetch(request, env, ctx) {
     INDEXNOW_ENV = env;
+    /* www 는 https 루트 같은 경로로 301 (2026-12-05, www 가 200 으로 그대로 열려 중복 주소였음) */
+    { const __u = new URL(request.url); if (__u.hostname === 'www.allcarestudy.com') return Response.redirect('https://allcarestudy.com' + __u.pathname + __u.search, 301); }
     /* 다른 워커의 IndexNow 요청 관문 — 아래 indexnowGate 주석 참고 */
     if (new URL(request.url).pathname === '/api/indexnow-gate' && request.method === 'POST') {
       const [__s, __t] = await indexnowGate(env, await request.text());
