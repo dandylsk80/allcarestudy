@@ -1447,6 +1447,8 @@ function siteTitle(t){
   s=s.replace(/\s*\|\s*/g," — ").trim();
   return (s?s+" | ":"")+N;
 }
+/* 과목 대표 중 본문을 실제로 바꾼 쪽: 화면 수정일·article:modified_time 을 그 날짜로 고정(매주 월요일로 밀지 않는다). 사이트맵은 SM_FIXED 와 같은 날짜 */
+const SUBJ_AI_MOD = { '/subject/math': '2026-12-06', '/subject/english': '2026-12-06', '/subject/korean': '2026-12-06' };
 function wrap(title, desc, canonical, body, breadcrumbs){
   title = siteTitle(title);
   const canonicalUrl = `https://allcarestudy.com${canonical}`;
@@ -1467,8 +1469,9 @@ function wrap(title, desc, canonical, body, breadcrumbs){
   const dow = now.getDay(); // 0=일, 1=월
   const offset = dow === 0 ? -6 : 1 - dow;
   const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
-  const modIso = monday.toISOString().slice(0,10);
-  const modFmt = `${monday.getFullYear()}.${String(monday.getMonth()+1).padStart(2,'0')}.${String(monday.getDate()).padStart(2,'0')}`;
+  let modIso = monday.toISOString().slice(0,10);
+  let modFmt = `${monday.getFullYear()}.${String(monday.getMonth()+1).padStart(2,'0')}.${String(monday.getDate()).padStart(2,'0')}`;
+  if (SUBJ_AI_MOD[canonical]) { modIso = SUBJ_AI_MOD[canonical]; modFmt = modIso.replace(/-/g, '.'); }
 
   // 본문에 날짜 메타 주입 (breadcrumb 다음 or 맨 앞에 삽입)
   const dateMeta = `<div style="max-width:1200px;margin:0 auto;padding:8px 24px;font-size:12px;color:#9CA3AF;display:flex;gap:16px;flex-wrap:wrap"><span>📅 발행일: ${pubFmt}</span><span>🔄 수정일: ${modFmt}</span></div>`;
@@ -2643,21 +2646,41 @@ function makeSubjectPage(subjectEn) {
 
   
   const D = {
-    math:{tag:'수학 1등급의 비밀, 개념에 있습니다',
+    math:{ai:{
+      a:'수학 과외는 <strong>공식 암기보다 원리 이해</strong>를 먼저 잡는 1:1 수업입니다. <strong>개념 이해 → 기출 풀이 → 오답 분석</strong> 순서로 진행하며, 공식이 왜 성립하는지 이해하는 것이 출발점입니다.',
+      li:['내신은 시험 <strong>4주 전</strong>부터 학교 기출에 집중합니다','수능 수학은 <strong>100분 안에 30문항</strong>을 풀어 시간 관리가 중요합니다','틀린 문제는 왜 틀렸는지 <strong>오답 노트</strong>에 직접 기록합니다','매일 30분 연산 훈련으로 계산 속도를 높입니다'],
+      facts:[['진행 순서','개념 이해 → 기출 풀이 → 오답 분석'],['초등','사칙연산·분수·도형 기초'],['중등','방정식·함수 개념 완성'],['고등','수학Ⅰ·Ⅱ·미적분, 내신·수능 동시 관리'],['내신 대비','시험 4주 전 학교 기출 집중'],['수능','100분 · 30문항, 쉬운 문제를 빠르게 처리'],['수업','주 2~3회 방문 수업 · 매주 학습 보고서 · 첫 수업 무료']],
+      faq:[['수학 과외는 어떤 순서로 진행하나요?','개념 이해 → 기출 풀이 → 오답 분석 순서입니다. 먼저 개념 구멍을 진단해 가장 약한 부분부터 채운 뒤 현재 학년 문제로 넘어갑니다.'],
+           ['수학 내신은 언제부터 준비하나요?','시험 4주 전부터 학교 기출에 집중합니다. 같은 교과서를 써도 학교마다 출제 경향과 서술형 요구 수준이 달라, 해당 학교 기출 분석이 핵심입니다.'],
+           ['문제를 많이 푸는데 수학 점수가 오르지 않는 이유는?','개념이 완성되지 않은 채 풀이부터 하거나 오답을 그냥 넘기는 경우가 많습니다. 틀린 이유를 직접 기록하는 오답 노트가 같은 실수를 끊습니다.'],
+           ['수학 과외는 주 몇 회 하나요?','주 2~3회 방문 수업이 기본이며, 매주 학습 보고서를 학부모님께 드립니다. 첫 수업은 무료 체험입니다.']]},
+      tag:'수학 1등급의 비밀, 개념에 있습니다',
       ov:`수학은 공식 암기보다 원리 이해가 핵심입니다. 수학 과외는 개념 이해→기출 풀이→오답 분석 순서로 진행합니다. 내신 4주 전 학교 기출 집중, 평소 수능 기초를 꾸준히 쌓는 이원화 전략이 효과적입니다. 많은 학생이 수학을 어려워하는 가장 큰 이유는 개념이 완성되지 않은 상태에서 문제 풀이를 먼저 시작하기 때문입니다. 수학은 위층이 아래층 위에 쌓이는 구조입니다. 분수 개념이 부족하면 방정식이 어렵고, 방정식이 흔들리면 함수를 이해하기 어렵습니다. 1:1 수학 과외에서 가장 먼저 해야 할 일은 학생의 개념 구멍을 정확히 진단하고 가장 약한 부분부터 채우는 것입니다. 이 과정을 건너뛰고 현재 학년 문제만 반복하면 성적이 좀처럼 오르지 않습니다. 수학 공부에서 두 번째로 중요한 것은 오답 분석입니다. 틀린 문제를 그냥 넘어가는 학생은 같은 문제를 반복해서 틀립니다. 왜 틀렸는지, 어떤 개념이 부족했는지, 어떤 실수를 했는지를 스스로 분석하고 기록하는 오답 노트 습관이 수학 성적을 결정적으로 가릅니다. 실제로 내신에서 1등급을 받는 학생들의 공통점은 오답 노트를 빠짐없이 관리한다는 점입니다. 내신 수학에서 중요한 것은 학교 기출 분석입니다. 같은 교과서를 쓰더라도 학교마다 출제 경향, 배점, 서술형 요구 수준이 다릅니다. 1:1 과외에서 해당 학교의 최근 3~5년 기출을 철저히 분석하고, 자주 나오는 유형과 변형 문제를 집중적으로 대비하는 것이 내신 고득점의 핵심 전략입니다. 수능 수학은 내신과 달리 시간 관리가 매우 중요합니다. 100분 안에 30문제를 풀어야 하기 때문에, 쉬운 문제를 빠르고 정확하게 처리하는 것이 어려운 문제 풀 시간을 만들어줍니다. 매일 30분 연산 훈련으로 기본 계산 속도를 높이고, 풀이 과정을 정리하는 습관으로 실수를 줄이는 훈련이 수능 수학 성적 향상의 기반이 됩니다.`,
       st:[['개념 먼저, 암기는 나중에','#3B82F6','공식을 외우기 전에 왜 성립하는지 이해합니다. 원리를 아는 학생은 변형 문제에 흔들리지 않습니다.'],['오답 노트 필수','#1D4ED8','틀린 문제를 왜 틀렸는지 직접 분석·기록합니다. 시험 전날 오답 노트 복습만으로 점수가 오릅니다.'],['매일 30분 연산','#2563EB','꾸준한 반복 훈련으로 시험장 시간 여유를 만듭니다.'],['내신·수능 이원화','#1E40AF','내신 4주 전 기출 집중, 평소 수능 기초를 병행합니다.']],
       gr:[['초등','#93C5FD','사칙연산·분수·도형 기초 완성. 중학 수학의 토대가 됩니다.'],['중등','#60A5FA','방정식·함수 개념 완성. 내신 1~2등급을 목표합니다.'],['고등','#3B82F6','수Ⅰ·Ⅱ·미적분 완성. 수능·내신 동시 관리합니다.']],
       tip:'수학 공부 핵심: 반드시 직접 손으로 풀어야 합니다. 눈으로만 보고 넘기는 것은 공부가 아닙니다.'},
-    english:{tag:'영어, 단어와 독해 두 가지만 잡으면 됩니다',
-      ov:`영어 1등급(90점 이상) 확보가 기본 목표입니다. 어휘력이 영어 성적의 70%를 좌우합니다. 매일 10~15개 단어 암기, 교과서 지문 5회 반복, 문법 체계화 순서로 진행합니다. 영어는 국어와 달리 누적 학습의 성격이 강합니다. 중학교 때 기본 어휘와 문법을 완성해두지 않으면 고등학교 영어에서 뚫기 어려운 벽을 만납니다. 특히 고등학교 수능 영어는 문장 구조가 복잡하고 어휘 수준이 높기 때문에, 중학교 때부터 체계적으로 어휘와 독해 기반을 쌓아두는 것이 매우 중요합니다. 영어 내신은 교과서 지문 기반 시험이기 때문에, 교과서 지문을 완벽하게 이해하고 외울 수 있을 만큼 반복하는 것이 핵심입니다. 같은 교과서를 쓰더라도 학교마다 변형 문제 출제 방식이 다르기 때문에, 해당 학교의 기출 유형 분석이 내신 고득점의 지름길입니다. 서술형 문제의 비중이 높은 학교라면 영작 연습도 빠뜨릴 수 없습니다. 수능 영어는 45문항을 70분 안에 풀어야 합니다. 시간 관리가 매우 중요하며, 1등급(90점 이상)을 목표로 할 때는 독해 속도와 정확성을 동시에 키워야 합니다. 빈칸 추론, 순서 배열, 문장 삽입 같은 고난도 유형은 유형별 풀이 전략을 익혀야 안정적으로 맞힐 수 있습니다. 어휘는 예문과 함께 외우는 것이 단순 암기보다 기억에 훨씬 오래 남습니다. 매일 10~15개씩 예문과 함께 외우고, 그 단어가 쓰인 문장을 직접 만들어보는 훈련이 어휘력을 빠르게 높여줍니다.`,
-      st:[['어휘력이 70%','#10B981','매일 10~15개 예문과 함께 암기합니다. 어휘 없이는 독해도 문법도 해결되지 않습니다.'],['교과서 5번 읽기','#059669','시험엔 교과서 지문이 변형 출제됩니다. 완벽 이해까지 반복합니다.'],['문법 체계적 순서','#047857','품사→문장구조→시제→준동사 순서로 정리합니다.'],['수능 유형별 전략','#065F46','빈칸 추론·순서 배열 등 유형마다 풀이 전략이 다릅니다.']],
+    english:{ai:{
+      a:'영어 과외는 <strong>어휘와 독해</strong>를 기본기로 내신과 수능 1등급(90점 이상)을 준비하는 1:1 수업입니다. <strong>어휘 → 교과서 지문 반복 → 문법 체계화</strong> 순서로 진행하며, 단어를 몰라 해석이 끊기면 문법도 독해도 점수로 이어지지 않아 어휘가 출발점입니다.',
+      li:['수능 영어는 <strong>45문항을 70분</strong> 안에 풉니다','수능 영어는 <strong>90점 이상이면 1등급</strong>입니다','내신은 교과서 지문이 변형 출제되어 지문을 <strong>5회</strong> 반복합니다','단어는 하루 10~15개를 예문과 함께 외웁니다'],
+      facts:[['진행 순서','어휘 → 교과서 지문 반복 → 문법 체계화'],['초등','파닉스 → 단어 500개 → 교과서 읽기'],['중등','교과서 지문 분석 · 서술형 연습'],['고등','독해 속도 · 어휘 3000 · 유형 전략'],['내신 대비','교과서 지문 5회 반복 · 학교별 변형 기출 분석'],['수능','45문항 · 70분 · 90점 이상 1등급'],['고난도 유형','빈칸 추론 · 순서 배열 · 문장 삽입'],['수업','주 2~3회 방문 수업 · 매주 학습 보고서 · 첫 수업 무료']],
+      faq:[['영어 과외는 무엇부터 시작하나요?','어휘부터입니다. 하루 10~15개 단어를 예문과 함께 외우고, 그 단어로 문장을 직접 만들어 보면 단순 암기보다 오래 남습니다.'],
+           ['영어 내신은 어떻게 준비하나요?','교과서 지문을 완벽히 이해할 때까지 5회 이상 반복합니다. 학교마다 변형 문제 출제 방식이 달라 해당 학교 기출 유형을 분석하고, 서술형 비중이 높으면 영작도 함께 연습합니다.'],
+           ['수능 영어 1등급 기준은 몇 점인가요?','90점 이상입니다. 45문항을 70분 안에 풀어야 해서 독해 속도와 정확성을 함께 키우고, 빈칸 추론·순서 배열·문장 삽입은 유형별 풀이 전략을 익힙니다.'],
+           ['영어 과외는 주 몇 회 하나요?','주 2~3회 방문 수업이 기본이며, 매주 학습 보고서를 학부모님께 드립니다. 첫 수업은 무료 체험입니다.']]},
+      tag:'영어, 단어와 독해 두 가지만 잡으면 됩니다',
+      ov:`영어 1등급(90점 이상) 확보가 기본 목표입니다. 어휘력이 영어 성적을 가장 크게 좌우합니다. 매일 10~15개 단어 암기, 교과서 지문 5회 반복, 문법 체계화 순서로 진행합니다. 영어는 국어와 달리 누적 학습의 성격이 강합니다. 중학교 때 기본 어휘와 문법을 완성해두지 않으면 고등학교 영어에서 뚫기 어려운 벽을 만납니다. 특히 고등학교 수능 영어는 문장 구조가 복잡하고 어휘 수준이 높기 때문에, 중학교 때부터 체계적으로 어휘와 독해 기반을 쌓아두는 것이 매우 중요합니다. 영어 내신은 교과서 지문 기반 시험이기 때문에, 교과서 지문을 완벽하게 이해하고 외울 수 있을 만큼 반복하는 것이 핵심입니다. 같은 교과서를 쓰더라도 학교마다 변형 문제 출제 방식이 다르기 때문에, 해당 학교의 기출 유형 분석이 내신 고득점의 지름길입니다. 서술형 문제의 비중이 높은 학교라면 영작 연습도 빠뜨릴 수 없습니다. 수능 영어는 45문항을 70분 안에 풀어야 합니다. 시간 관리가 매우 중요하며, 1등급(90점 이상)을 목표로 할 때는 독해 속도와 정확성을 동시에 키워야 합니다. 빈칸 추론, 순서 배열, 문장 삽입 같은 고난도 유형은 유형별 풀이 전략을 익혀야 안정적으로 맞힐 수 있습니다. 어휘는 예문과 함께 외우는 것이 단순 암기보다 기억에 훨씬 오래 남습니다. 매일 10~15개씩 예문과 함께 외우고, 그 단어가 쓰인 문장을 직접 만들어보는 훈련이 어휘력을 빠르게 높여줍니다.`,
+      st:[['어휘가 먼저','#10B981','매일 10~15개 예문과 함께 암기합니다. 어휘 없이는 독해도 문법도 해결되지 않습니다.'],['교과서 5번 읽기','#059669','시험엔 교과서 지문이 변형 출제됩니다. 완벽 이해까지 반복합니다.'],['문법 체계적 순서','#047857','품사→문장구조→시제→준동사 순서로 정리합니다.'],['수능 유형별 전략','#065F46','빈칸 추론·순서 배열 등 유형마다 풀이 전략이 다릅니다.']],
       gr:[['초등','#A7F3D0','파닉스→단어 500개→교과서 읽기 순서로 진행합니다.'],['중등','#6EE7B7','교과서 지문 분석·서술형 연습이 핵심입니다.'],['고등','#34D399','수능 1등급 목표. 독해 속도·어휘 3000·유형 전략 완성.']],
       tip:'매일 좋아하는 영상 영어 자막 10분 보기로 어휘와 듣기를 자연스럽게 향상할 수 있습니다.'},
     korean:{tag:'국어는 독해력입니다. 읽는 힘을 키워드립니다',
       ov:`국어는 모든 과목의 기초입니다. 독해력이 낮으면 수학 문제도 이해하기 어렵습니다. 비문학 독해, 문학 감상, 서술형 작성 능력을 단계별로 키웁니다. 많은 학생이 국어를 "그냥 읽으면 되는 과목"으로 가볍게 생각하지만, 실제로 수능 국어 1등급은 전체 응시생의 4~5% 수준으로 매우 어려운 과목입니다. 특히 고등학교 수능 국어는 독서(비문학), 문학, 화법과 작문, 언어와 매체로 구성되며, 각 영역의 특성에 맞는 학습 전략이 다릅니다. 비문학 독해는 글의 구조를 파악하는 능력이 핵심입니다. 주제문 찾기, 단락 요약, 논리 전개 방식 분석, 세부 정보 추출 등 독해 기술을 훈련하면 낯선 지문도 두렵지 않습니다. 비문학 지문을 매일 1~2개 읽고 요약하는 훈련이 가장 효과적입니다. 문학은 단순히 감상하는 것을 넘어 분석하는 능력이 필요합니다. 시는 화자·정서·표현법(비유·상징·반어)을, 소설은 인물·사건·배경·시점을 체계적으로 분석하는 훈련을 합니다. 내신 문학 시험에서는 교과서 작품을 완벽히 이해하고 변형 문제에 대비하는 것이 중요합니다. 서술형 답안 작성은 핵심 단어를 포함한 완성된 문장으로 쓰는 훈련이 필요합니다. 많은 학생이 알고 있는 내용을 점수로 연결하지 못하는 이유는 서술형 답안 작성 훈련이 부족하기 때문입니다. 1:1 국어 과외에서 서술형 답안을 직접 쓰고 피드백받는 훈련이 내신 성적을 결정적으로 끌어올립니다. 국어 내신은 교과서 작품과 독서 활동지, 수행평가를 통합적으로 관리하는 것이 중요합니다. 수업 시간에 선생님이 강조한 내용, 판서 내용을 빠짐없이 기록하고, 시험 전 4주부터 집중적으로 정리하는 전략이 효과적입니다.`,
       st:[['독해력은 모든 과목 기초','#F59E0B','수학 문제를 못 푸는 학생 대부분은 문제를 제대로 읽지 못합니다.'],['비문학 4단계 전략','#D97706','주제문→단락 구조→핵심어 연결→선지 판단 순서로 풉니다.'],['문학 감상법 완성','#B45309','시는 화자·정서·표현법, 소설은 인물·사건·배경을 분석합니다.'],['서술형 완성','#92400E','핵심 단어를 포함한 완성된 문장으로 답안을 작성합니다.']],
       gr:[['초등','#FDE68A','받아쓰기·독서 습관·일기 쓰기 기초 완성.'],['중등','#FCD34D','문학 분석·비문학 독해·문법 정리가 핵심.'],['고등','#F59E0B','수능 독서 매일 1~2개, 문학 심층 감상 병행.']],
-      tip:'국어 핵심: 읽고 또 읽기. 독해력은 많이 읽을수록, 글쓰기는 직접 써볼수록 향상됩니다.'},
+      tip:'국어 핵심: 읽고 또 읽기. 독해력은 많이 읽을수록, 글쓰기는 직접 써볼수록 향상됩니다.',
+      faq:[['국어 과외는 무엇을 배우나요?','비문학 독해, 문학 감상, 서술형 작성 능력을 단계별로 키웁니다. 초등은 받아쓰기·독서 습관·일기 쓰기, 중등은 문학 분석·비문학 독해·문법 정리, 고등은 수능 독서 매일 1~2개와 문학 심층 감상을 함께 합니다.'],
+           ['비문학 지문은 어떤 순서로 읽나요?','주제문 → 단락 구조 → 핵심어 연결 → 선지 판단 순서로 풉니다. 비문학 지문을 매일 1~2개 읽고 요약하는 훈련이 가장 효과적입니다.'],
+           ['국어 내신은 언제부터 준비하나요?','시험 4주 전부터 집중적으로 정리합니다. 교과서 작품·독서 활동지·수행평가를 함께 관리하고, 수업 시간에 선생님이 강조한 내용과 판서를 빠짐없이 기록해 둡니다.'],
+           ['국어 서술형 점수가 잘 나오지 않는 이유는?','아는 내용을 핵심 단어가 들어간 완성된 문장으로 쓰는 훈련이 부족하기 때문입니다. 서술형 답안을 직접 쓰고 피드백받는 연습이 내신 점수를 끌어올립니다.']]},
     science:{tag:'과학은 원리 이해가 전부입니다',
       ov:`과학은 암기가 아니라 원리 이해가 핵심입니다. 원리→실험 해석→문제 적용 3단계로 진행합니다. 중학 과학이 고등 탐구과목 전체의 토대가 됩니다. 많은 학생이 과학을 암기 과목으로 접근하는데, 이는 근본적으로 잘못된 방법입니다. 과학은 '왜'를 이해하는 과목입니다. 왜 물체가 떨어지는지, 왜 화학 반응이 일어나는지, 왜 식물이 광합성을 하는지의 원리를 이해하면 암기 없이도 문제를 풀 수 있습니다. 반대로 원리 이해 없이 암기만 한 학생은 변형 문제나 실험 해석 문제에서 무너집니다. 중학교 과학은 물리·화학·생물·지구과학 4개 영역을 균형 있게 학습하는 것이 중요합니다. 특히 중학교 과학 개념이 고등학교 물리·화학·생명과학·지구과학으로 이어지기 때문에, 중학교 때 원리를 완성해두면 고등학교 탐구과목 학습이 훨씬 수월합니다. 고등학교 과학은 선택 과목 전략이 중요합니다. 수능에서 물리학Ⅰ, 화학Ⅰ, 생명과학Ⅰ, 지구과학Ⅰ 중 2개를 선택해야 하는데, 학생의 이과 전공 방향, 현재 실력, 준비 기간을 고려해 유리한 과목을 선택하는 전략이 필요합니다. 실험 해석 능력은 과학 시험에서 매우 중요합니다. 실험 목적, 변인 통제, 결과 해석, 오차 분석 등 실험 관련 문제는 실제로 실험 과정을 이해해야 풀 수 있습니다. 1:1 과외에서 실험 개념을 그림과 설명으로 체계적으로 이해하고, 실험 관련 기출 문제를 충분히 풀어보는 훈련이 필요합니다. 과학은 단원 간 연결이 강하기 때문에, 앞 단원의 개념이 부족하면 뒤 단원이 무너집니다. 취약 단원을 발견하면 현재 단원보다 앞 단원으로 돌아가 기초를 먼저 채우는 용기가 필요합니다. 이 과정이 힘들게 느껴지지만, 결국 가장 빠른 성적 향상의 길입니다.`,
       st:[['원리 이해 우선','#8B5CF6','왜 그렇게 되는지 원리를 이해하면 변형 문제에 강해집니다.'],['실험 해석 능력','#7C3AED','실험 목적·변인 통제·결과 해석 흐름을 체계적으로 익힙니다.'],['선택 과목 전략','#6D28D9','물리·화학·생명·지구과학 각각의 핵심을 파악합니다.'],['취약 단원 집중','#5B21B6','과학은 단원 간 연결이 강합니다. 앞 단원 구멍을 먼저 메웁니다.']],
@@ -2687,6 +2710,21 @@ function makeSubjectPage(subjectEn) {
 
   const dat=D[subjectEn]||{tag:'',ov:'',st:[],gr:[],tip:''};
   const {tag,ov,st,gr,tip}=dat;
+  const ai=dat.ai||null;
+  /* ai 가 있는 과목(수학·영어)만: 한눈에 보기·사실 표, H2 질문형, 개요는 문단 3개로 나눔. 국어는 첫 문단·구조 그대로 두고 FAQ(dat.faq)만 */
+  const H=ai?{ov:`📋 ${ko} 과외는 무엇을 가르치나요?`,st:`🎯 ${ko} 성적은 어떻게 올리나요?`,gr:`📚 학년마다 ${ko} 공부는 무엇이 다른가요?`,way:`🗓️ ${ko} 과외는 어떻게 진행되나요?`,tip:`💡 ${ko} 공부에서 가장 중요한 습관은?`,reg:`📍 어느 지역에서 ${ko} 과외를 받을 수 있나요?`}
+    :{ov:`📋 ${ko} 과외 안내`,st:`🎯 ${ko} 성적 올리는 핵심 전략`,gr:`📚 학년별 ${ko} 학습 가이드`,way:'🗓️ 수업 진행 방식',tip:`💡 ${ko} 공부 핵심 꿀팁`,reg:`📍 전국 ${ko} 과외 지역 안내`};
+  const ovHtml=ai?(function(){const ss=ov.split(/(?<=[다요]\.) /).slice(3); /* 앞 3문장은 한눈에 보기와 겹쳐 뺀다 */const n=Math.ceil(ss.length/3);return [0,1,2].map(i=>ss.slice(i*n,(i+1)*n).join(' ')).filter(Boolean).map(t=>`<p class="u20">${t}</p>`).join('');})():`<p class="u20">${ov}</p>`;
+  const aiBox=ai?`<div style="background:#fff;border:2px solid ${color};border-radius:16px;padding:22px;margin-bottom:26px">
+      <div style="font-size:13px;font-weight:900;color:${color};margin-bottom:8px">💡 한눈에 보기 · ${ko} 과외, 무엇부터 하나요?</div>
+      <p style="font-size:15px;line-height:1.85;color:#0F2044;margin:0 0 10px">${ai.a}</p>
+      <ul style="margin:0 0 14px;padding-left:20px;font-size:14px;line-height:1.9;color:#374151">${ai.li.map(x=>`<li>${x}</li>`).join('')}</ul>
+      <table style="width:100%;border-collapse:collapse;font-size:13.5px"><caption style="text-align:left;font-weight:800;font-size:13px;color:#374151;padding-bottom:6px">📌 ${ko} 과외 한눈에</caption><tbody>${ai.facts.map(([k,v])=>`<tr><th scope="row" style="width:30%;text-align:left;background:${lightColor};border:1px solid #E5E7EB;padding:8px 10px;font-weight:700;color:#374151;vertical-align:top">${k}</th><td style="border:1px solid #E5E7EB;padding:8px 10px;line-height:1.6">${v}</td></tr>`).join('')}</tbody></table>
+    </div>`:'';
+  const faqList=(ai&&ai.faq)||dat.faq||null;
+  const aiFaq=faqList?`<h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">❓ ${ko} 과외 자주 묻는 질문</h2>
+    ${faqList.map(([q,a])=>`<div style="background:white;border:1px solid #E5E7EB;border-radius:12px;padding:16px 18px;margin-bottom:10px"><h3 style="font-size:15px;font-weight:800;color:#0F2044;margin:0 0 6px">Q. ${q}</h3><p style="font-size:14px;color:#374151;line-height:1.8;margin:0">${a}</p></div>`).join('')}
+    <script type="application/ld+json">${JSON.stringify({'@context':'https://schema.org','@type':'FAQPage',inLanguage:'ko-KR',mainEntity:faqList.map(([q,a])=>({'@type':'Question',name:q,acceptedAnswer:{'@type':'Answer',text:a}}))}).replace(/</g,'\\u003c')}</script>`:'';
 
   const stCards=st.map(([t,c,d])=>`<div style="background:white;border:1.5px solid ${c}25;border-radius:16px;padding:20px;margin-bottom:12px;border-left:5px solid ${c}"><div style="font-size:14px;font-weight:900;color:${c};margin-bottom:7px">✦ ${t}</div><p class="u31">${d}</p></div>`).join('');
   const grCards=gr.map(([g,c,d])=>`<div style="background:${c}30;border-radius:12px;padding:14px 16px;margin-bottom:10px;border-left:4px solid ${color}"><div style="font-size:13px;font-weight:900;color:#0F2044;margin-bottom:5px">🎯 ${g}</div><p style="font-size:12px;color:#374151;line-height:1.8;margin:0">${d}</p></div>`).join('');
@@ -2716,22 +2754,24 @@ function makeSubjectPage(subjectEn) {
     <div><div style="font-size:20px;font-weight:900;color:white">전국</div><div style="font-size:11px;color:rgba(255,255,255,.7)">방문·화상 과외</div></div>
   </div>
   <div class="art-body">
+    ${aiBox}
     <div style="background:${lightColor};border-radius:14px;padding:22px;margin-bottom:26px;border-left:5px solid ${color}">
-      <h2 style="color:${color};margin-top:0;font-size:17px">📋 ${ko} 과외 안내</h2>
-      <p class="u20">${ov}</p>
+      <h2 style="color:${color};margin-top:0;font-size:17px">${H.ov}</h2>
+      ${ovHtml}
     </div>
-    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px">🎯 ${ko} 성적 올리는 핵심 전략</h2>
+    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px">${H.st}</h2>
     ${stCards}
-    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">📚 학년별 ${ko} 학습 가이드</h2>
+    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">${H.gr}</h2>
     ${grCards}
-    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">🗓️ 수업 진행 방식</h2>
+    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">${H.way}</h2>
     <div style="background:white;border:1px solid #E5E7EB;border-radius:14px;padding:22px;margin-bottom:20px">
       ${['무료 상담 & 수준 진단|현재 '+ko+' 실력과 목표를 파악하고 맞춤 선생님을 연결합니다.','무료 체험 수업|첫 수업은 무료입니다. 선생님과 학생의 케미를 직접 확인하세요.','맞춤 커리큘럼 설계|'+ko+' 내신·수능 목표에 최적화된 커리큘럼을 설계합니다.','정규 수업 & 주간 보고서|주 2~3회 방문 수업 후 매주 학습 보고서를 학부모님께 제공합니다.'].map((s,i)=>{const[t,d]=s.split('|');return`<div style="display:flex;gap:12px;align-items:flex-start;${i<3?'padding-bottom:12px':''}"><div style="min-width:28px;height:28px;background:${color};border-radius:50%;display:flex;align-items:center;justify-content:center;color:white;font-weight:900;font-size:12px;flex-shrink:0">${i+1}</div><div><div class="u30">${t}</div><div style="font-size:12px;color:#6B7280;line-height:1.6">${d}</div></div></div>`;}).join('')}
     </div>
-    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid #F59E0B;padding-bottom:8px;margin-top:32px">💡 ${ko} 공부 핵심 꿀팁</h2>
+    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid #F59E0B;padding-bottom:8px;margin-top:32px">${H.tip}</h2>
     <div style="background:#FFFBEB;border-radius:14px;padding:18px;border-left:5px solid #F59E0B;margin-bottom:20px"><p class="u20">${tip}</p></div>
-    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">📍 전국 ${ko} 과외 지역 안내</h2>
+    <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">${H.reg}</h2>
     <p style="font-size:14px;color:#374151;line-height:1.9;margin-bottom:20px">서울·경기·인천·부산·대구·광주·대전·울산·세종·강원·충북·충남·전북·전남·경북·경남·제주 전국 모든 지역에서 ${ko} 과외가 가능합니다. 지역 내 선생님을 우선 배정하며, 학교 내신 기출을 잘 아는 선생님 위주로 추천해드립니다. 온라인 과외도 전국 어디서나 지원합니다.</p>
+    ${aiFaq}
     <h2 style="color:#0F2044;font-size:19px;border-bottom:3px solid ${color};padding-bottom:8px;margin-top:32px">📚 다른 과목 과외도 함께</h2>
     <div class="subj-grid">${otherLinks}</div>
     <div class="keyword-box"><div class="keyword-title">🔍 관련 검색어</div><div class="keyword-tags"><span class="keyword-tag">${ko} 과외</span><span class="keyword-tag">${ko} 공부법</span><span class="keyword-tag">${ko} 내신</span><span class="keyword-tag">${ko} 수능</span><span class="keyword-tag">${ko} 1:1과외</span><span class="keyword-tag">${ko} 방문과외</span></div></div>
@@ -10999,7 +11039,7 @@ function servePrioritySitemap() {
 const SM_DAY = 86400000, SM_PERIOD = 18;
 function smHash(str){ let h=5381; const s=String(str); for(let i=0;i<s.length;i++) h=((h<<5)+h+s.charCodeAt(i))>>>0; return h; }
 /* 본문을 실제로 고친 페이지: 그날 이후로는 주기 날짜와 고친 날 중 늦은 쪽 */
-const SM_FIXED = { '/subject/korean':'2026-12-05', '/subject/math':'2026-12-05', '/subject/english':'2026-12-05', '/subject/science':'2026-12-05', '/subject/social':'2026-12-05', '/subject/coding':'2026-12-05', '/subject/essay':'2026-12-05', '/subject/gsd':'2026-12-05' };
+const SM_FIXED = { '/subject/korean':'2026-12-06', '/subject/math':'2026-12-06', '/subject/english':'2026-12-06', '/subject/science':'2026-12-05', '/subject/social':'2026-12-05', '/subject/coding':'2026-12-05', '/subject/essay':'2026-12-05', '/subject/gsd':'2026-12-05' };
 /* 회화 상세(언어/분류/주제) 918쪽: 학습 계획 색이 '${cat.color}' 글자로 나가던 것 고친 날 */
 const SM_FIXED_RE = /^\/conversation\/(chinese|english|japanese)\/[^/]+\/[^/]+$/;
 function smLastmod(key){
