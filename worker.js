@@ -92,7 +92,8 @@ const RECENT_FS = "(SELECT CASE WHEN COALESCE(v.source,'') = 'youtube' OR lower(
 const SRC_SQL = "CASE WHEN " + YT_COND + " THEN 'youtube' WHEN COALESCE(source,'') IN ('direct','internal') AND COALESCE(ref,'') <> '' THEN 'internal' ELSE COALESCE(NULLIF(source,''),'unknown') END";
 /* 시험 방문 표식(2026-12-01) — 라이브 확인 때 UA 끝에 붙이는 표식(optest·yttest·cctest)이 든 기록은 방문·전환 모두 집계에서 뺀다.
    앞으로 라이브 시험은 UA 에 cctest 를 붙인다. 원본은 지우지 않는다 */
-const TEST_UA_SQL = " AND COALESCE(ua,'') NOT LIKE '%optest%' AND COALESCE(ua,'') NOT LIKE '%yttest%' AND COALESCE(ua,'') NOT LIKE '%cctest%' ";
+/* 자동 클릭 표시(2026-12-08) — 워커가 해외·데이터센터 IP·봇 UA 전화·문자를 events.bot 에 이유(ua·cloud·dc·cc:XX)로, 시험 기록은 test 로 적는다. 표시된 행은 모든 집계에서 뺀다 */
+const TEST_UA_SQL = " AND COALESCE(ua,'') NOT LIKE '%optest%' AND COALESCE(ua,'') NOT LIKE '%yttest%' AND COALESCE(ua,'') NOT LIKE '%cctest%' AND COALESCE(bot,'') = '' ";
 const DASH_SKIP_SQL = (DASH_SKIP_IPS.length
   ? " AND COALESCE(ip,'') NOT IN (" + DASH_SKIP_IPS.map(function(x){ return "'" + String(x).replace(/[^0-9a-fA-F.:]/g, "") + "'"; }).join(",") + ") "
   : "") + TEST_UA_SQL;
