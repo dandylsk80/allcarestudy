@@ -9052,6 +9052,35 @@ th{color:#64748b;font-weight:600}
 .srct tr.grow:hover{background:#e2e8f0}
 .srct .gtog{display:inline-block;width:14px;color:#64748b}
 .srct .gn{font-size:11px;color:#94a3b8;font-weight:400}
+/* v3 차트(2026-12-08) — 칸 높이를 미리 잡아 두어 데이터가 늦게 와도 화면이 밀리지 않는다 */
+.gtabs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:-6px 0 12px}
+.gtabs .gl{font-size:12px;color:#64748b;font-weight:700;margin-right:2px}
+.gtabs button,.v3tabs button{background:#fff;border:1px solid #e2e8f0;color:#64748b;padding:5px 11px;border-radius:999px;cursor:pointer;font-size:12px}
+.v3tabs button{border-radius:7px;padding:5px 10px;margin-left:5px}
+.gtabs button.on,.v3tabs button.on{background:#0f172a;border-color:#0f172a;color:#fff}
+.gtabs .gnote{font-size:11px;color:#94a3b8;margin-left:4px}
+.chart h3 .q{font-size:12px;font-weight:600;color:#94a3b8;margin-left:6px}
+.v3row{display:grid;gap:14px;margin-bottom:14px}.v3row>.chart{margin-bottom:0;min-width:0}
+.v3row.r1{grid-template-columns:minmax(0,1fr) 280px}.v3row.r2{grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)}.v3row.r3{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.v3row.r1>.v3c{display:flex;flex-direction:column}.v3row.r1 .kpis{flex:1;grid-auto-rows:1fr}
+.kpi{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;min-height:118px;overflow:hidden;display:flex;flex-direction:column}.kpi .ksp{flex:1;min-height:34px;margin-top:6px}.kpi .ksp svg{display:block;height:100%}
+.kpi .kl{font-size:12px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi .kn{font-size:24px;font-weight:900;color:#0f172a;line-height:1.25;font-variant-numeric:tabular-nums}
+.kpi .kd{font-size:11px;height:15px;white-space:nowrap;overflow:hidden}
+.kd .up{color:#16a34a}.kd .dn{color:#dc2626}.kd .eq{color:#94a3b8}
+.v3gauge{min-height:196px}.v3gauge svg{display:block;margin:0 auto}
+.v3gauge .gin{display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:#64748b;margin-top:4px}
+.v3gauge input{width:76px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;text-align:right}
+.v3gauge .gsub{font-size:11px;color:#94a3b8;text-align:center;margin-top:4px;line-height:1.5}
+.v3box svg{display:block;touch-action:manipulation}
+.v3donuts{display:flex;gap:10px;justify-content:space-around;height:262px}
+.v3donuts .dn1{flex:1;min-width:0;text-align:center}.v3donuts h4{font-size:12px;color:#64748b;margin-bottom:4px}
+.v3donuts .dl{font-size:11px;color:#475569;text-align:left;display:inline-block;margin-top:6px;line-height:1.6}
+.v3donuts .dl i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.srct td.spk,.srct th.spk{text-align:center;padding:3px 6px}.srct td.spk svg{display:inline-block;vertical-align:middle}
+@media(max-width:900px){.v3row.r1,.v3row.r2,.v3row.r3{grid-template-columns:minmax(0,1fr)}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:520px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi .kn{font-size:20px}.kpi{min-height:108px}.chart h3 .q{display:block;margin:2px 0 0}}
 @media(max-width:520px){.chart{padding:12px}.chart h3{font-size:13px}#trendTabs button{padding:5px 8px;font-size:11px;margin-left:4px}}
 </style></head><body>
 <div id="login" class="login">
@@ -9070,6 +9099,11 @@ th{color:#64748b;font-weight:600}
       <button data-r="30d" onclick="load('30d',this)">30일</button>
     </div>
   </div>
+  <div class="gtabs" id="grpTabs"><span class="gl">묶음</span><button data-g="" class="on">전체</button><button data-g="tutor">과외</button><button data-g="academy">학원</button><button data-g="pay">더세이브</button><button data-g="lang">파워</button><span class="gnote" id="v3Label"></span></div>
+  <div class="v3row r1">
+    <div class="chart v3c"><div class="chhead"><h3>오늘 어때? <span class="q">핵심 숫자 · 지난 같은 기간 대비</span></h3></div><div class="kpis" id="v3Kpi"></div></div>
+    <div class="chart v3c"><div class="chhead"><h3>이번 달 목표 <span class="q">이번 달 목표 얼마나?</span></h3></div><div id="v3Gauge" class="v3gauge"></div></div>
+  </div>
   <div class="chart" id="srcBox">
     <div class="chhead"><h3>유입 한눈에 보기</h3>
       <div id="srcTabs">
@@ -9082,6 +9116,20 @@ th{color:#64748b;font-weight:600}
     <div class="srcwrap" id="srcTable"><div class="chmuted">불러오는 중…</div></div>
     <div class="chnote" id="srcNote">사람 방문만(봇 제외) · 같은 사이트 안 이동과 직접 방문은 빼고 외부에서 들어온 첫 방문만 셉니다 · ▲▼는 직전 같은 기간 대비 · 사이트 이름을 누르면 방문 상세가 열립니다.</div>
   </div>
+  <div class="v3row r2">
+    <div class="chart v3c"><div class="chhead"><h3>날짜별 유입 <span class="q">날마다 어디서 들어왔나?</span></h3>
+      <div class="v3tabs" id="v3StkTabs"><button data-d="7" class="on">7일</button><button data-d="30">30일</button><button data-d="90">90일</button></div></div>
+      <div class="chlegend" id="v3StkLeg"></div><div id="v3Stk" class="v3box" style="height:230px"></div><div class="vdinfo" id="v3StkInfo"></div></div>
+    <div class="chart v3c"><div class="chhead"><h3>비율 <span class="q">비율이 어떻게 되나?</span></h3></div><div id="v3Donut" class="v3box v3donuts"></div></div>
+  </div>
+  <div class="v3row r3">
+    <div class="chart v3c"><div class="chhead"><h3>증감 이유 <span class="q">왜 늘었나/줄었나?</span></h3></div><div id="v3Wf" class="v3box" style="height:240px"></div><div class="chnote" id="v3WfNote"></div></div>
+    <div class="chart v3c"><div class="chhead"><h3>단계별 흐름 <span class="q">어디서 빠져나가나?</span></h3></div><div id="v3Fun" class="v3box" style="height:240px"></div><div class="chnote" id="v3FunNote"></div></div>
+  </div>
+  <div class="chart"><div class="chhead"><h3>요일·시간대 <span class="q">언제 전화가 오나?</span></h3>
+    <div class="v3tabs" id="v3HeatTabs"><button data-t="c" class="on">전환</button><button data-t="v">방문</button></div></div>
+    <div id="v3Heat" class="v3box" style="min-height:200px"></div><div class="vdinfo" id="v3HeatInfo"></div>
+    <div class="chnote">최근 30일(오늘 포함) · 한국 시각 · 진할수록 많음 · 칸을 누르면 숫자가 보입니다 · 위쪽 기간 버튼과 상관없이 30일 고정, 묶음 필터는 따릅니다.</div></div>
   <div class="chart" id="ytBox">
     <div class="chhead"><h3>유튜브</h3><div id="ytAct"></div></div>
     <div class="srcwrap" id="ytTable"><div class="chmuted">불러오는 중…</div></div>
@@ -9251,6 +9299,9 @@ function load(range,btn){
     if(!CONVLOADED){CONVLOADED=1;loadConv(CONVRANGE,null);}
     if(!SRCLOADED){SRCLOADED=1;loadSrc(SRCRANGE,null);}
     if(!YTLOADED){YTLOADED=1;loadYt();}
+    /* v3 차트도 위쪽 기간 버튼을 따른다. 유입 한눈에 보기 표도 같은 기간으로 맞춘다(표의 자체 버튼은 그대로 쓸 수 있다) */
+    if(btn){var _sb=document.querySelector('#srcTabs button[data-r="'+range+'"]');if(_sb)loadSrc(range,_sb);V3.stk=range==='30d'?30:7;}
+    v3Load(range);
     LASTREC=(d.recent||[]).slice(0,50);
     if(document.getElementById('histSite').value)loadHist();else renderHist(LASTREC);
   }).catch(function(){document.getElementById('err').style.display='block';});
@@ -9319,20 +9370,21 @@ function loadSrc(range,btn){
     var cell=function(c,p,cls){return '<td'+(cls?' class="'+cls+'"':(c?'':' class="z"'))+'>'+c+srcDelta(c,p)+'</td>';};
     var h='<table class="srct"><thead><tr><th>사이트</th>';
     for(j=0;j<SRCCOLS.length;j++)h+='<th>'+SRCCOLS[j][1]+'</th>';
-    h+='<th class="tot">합계</th></tr></thead><tbody>';
+    h+='<th class="tot">합계</th><th class="spk">최근 14일</th></tr></thead><tbody>';
     var sc={},sp={},stc=0,stp=0;
     for(var g=0;g<SRCGROUPS.length;g++){var G=SRCGROUPS[g],gc={},gp={},gtc=0,gtp=0,body='';
+      if(V3.grp&&G[0]!==V3.grp)continue;
       for(i=0;i<G[2].length;i++){var sk=G[2][i],tc=0,tp=0;
         body+='<tr class="srow" data-g="'+g+'" style="display:'+(SRCOPEN[g]?'table-row':'none')+'"><td style="padding-left:22px"><a data-vsite="'+esc(sk)+'">'+esc(SITE_NAME[sk]||sk)+'</a></td>';
         for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];var c=row(cur,sk,k),p=row(prev,sk,k);tc+=c;tp+=p;gc[k]=(gc[k]||0)+c;gp[k]=(gp[k]||0)+p;body+=cell(c,p);}
-        body+=cell(tc,tp,'tot')+'</tr>';gtc+=tc;gtp+=tp;}
+        body+=cell(tc,tp,'tot')+'<td class="spk" data-sk="'+esc(sk)+'"></td></tr>';gtc+=tc;gtp+=tp;}
       h+='<tr class="grow" data-g="'+g+'"><td><span class="gtog">'+(SRCOPEN[g]?'▾':'▸')+'</span>'+esc(G[1])+' <span class="gn">'+G[2].length+'곳</span></td>';
       for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];h+=cell(gc[k]||0,gp[k]||0);sc[k]=(sc[k]||0)+(gc[k]||0);sp[k]=(sp[k]||0)+(gp[k]||0);}
-      h+=cell(gtc,gtp,'tot')+'</tr>'+body;stc+=gtc;stp+=gtp;}
-    h+='</tbody><tbody class="ft"><tr><td>전체 합계</td>';
+      h+=cell(gtc,gtp,'tot')+'<td class="spk" data-sg="'+G[0]+'"></td></tr>'+body;stc+=gtc;stp+=gtp;}
+    h+='</tbody><tbody class="ft"><tr><td>'+(V3.grp?'묶음 합계':'전체 합계')+'</td>';
     for(j=0;j<SRCCOLS.length;j++){k=SRCCOLS[j][0];h+='<td>'+(sc[k]||0)+srcDelta(sc[k]||0,sp[k]||0)+'</td>';}
-    h+='<td class="tot">'+stc+srcDelta(stc,stp)+'</td></tr></tbody></table>';
-    document.getElementById('srcTable').innerHTML=h;
+    h+='<td class="tot">'+stc+srcDelta(stc,stp)+'</td><td class="spk" data-sg="*"></td></tr></tbody></table>';
+    document.getElementById('srcTable').innerHTML=h;v3Spk();
     var as=document.querySelectorAll('#srcTable a[data-vsite]');
     for(i=0;i<as.length;i++) as[i].onclick=function(){openVisits(this.getAttribute('data-vsite'));};
     var gs=document.querySelectorAll('#srcTable tr.grow');
@@ -9638,7 +9690,177 @@ function drawSites(){
   var gs=el.querySelectorAll('[data-csite]');
   for(i=0;i<gs.length;i++) gs[i].onclick=function(){openVisits(this.getAttribute('data-csite'));};
 }
-function drawAllCharts(){drawTrend();drawCats();drawSites();}
+/* ===== v3 차트 (2026-12-08) — 외부 라이브러리·외부 요청 없이 직접 그린 SVG =====
+   방문 = 외부 유입 6가지(유입 한눈에 보기 표와 같은 기준), 전환 = 전화·문자·상담 원본 건수.
+   데이터는 사이트별로 받고 묶음 필터는 화면에서 거른다. 색은 방문 상세 그래프(VD_COL)와 같다. */
+var V3={range:'today',grp:'',agg:null,base:null,bload:0,seq:0,stk:7,heat:'c',dm:null,dmK:null,sdm:null};
+var V3SRC=['naver','daum','google','ai','youtube','etc'];
+var V3CV={tel:1,sms:1,contact:1};
+var V3DEV=[['mobile','휴대폰','#6366f1'],['pc','PC','#0ea5e9'],['tablet','태블릿','#a855f7'],['unknown','기록 이전','#cbd5e1']];
+var V3RL={today:['오늘(0시~지금)','어제 같은 시각까지'],yesterday:['어제','그제'],'7d':['최근 7일','그 전 7일'],'30d':['최근 30일','그 전 30일']};
+function v3In(s){var g=SITE_GROUP[s];return !!g&&(!V3.grp||g===V3.grp);}
+function v3Post(o){o.pw=PW;return fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)}).then(function(r){return r.json();});}
+function v3Msg(ids,t){for(var i=0;i<ids.length;i++){var e=document.getElementById(ids[i]);if(e)e.innerHTML='<div class="chmuted">'+t+'</div>';}}
+function v3Load(range){
+  V3.range=range;var seq=++V3.seq;
+  if(!V3.agg)v3Msg(['v3Kpi','v3Donut','v3Wf','v3Fun'],'불러오는 중…');
+  v3Post({op:'v3',range:range}).then(function(d){if(seq!==V3.seq)return;V3.agg=d.ok?d:{err:1};v3Draw();})
+    .catch(function(){if(seq===V3.seq){V3.agg={err:1};v3Draw();}});
+  if(!V3.bload){V3.bload=1;v3Msg(['v3Stk','v3Heat','v3Gauge'],'불러오는 중…');
+    v3Post({op:'v3base'}).then(function(d){V3.base=d.ok?d:{err:1};V3.dm=null;V3.sdm=null;v3Draw();v3Spk();})
+      .catch(function(){V3.base={err:1};v3Draw();});}
+}
+(function(){var i,bs=document.querySelectorAll('#grpTabs button');
+  for(i=0;i<bs.length;i++)bs[i].onclick=function(){V3.grp=this.getAttribute('data-g');for(var j=0;j<bs.length;j++)bs[j].className=bs[j]===this?'on':'';v3Draw();if(SRCLOADED)loadSrc(SRCRANGE,null);};
+  var st=document.querySelectorAll('#v3StkTabs button');for(i=0;i<st.length;i++)st[i].onclick=function(){V3.stk=+this.getAttribute('data-d');v3Stk();};
+  var ht=document.querySelectorAll('#v3HeatTabs button');for(i=0;i<ht.length;i++)ht[i].onclick=function(){V3.heat=this.getAttribute('data-t');v3Heat();};})();
+function v3Bad(x){return !x||x.err;}
+function v3Sum(per){var o={v:0,c:0,tel:0,sms:0,contact:0},rs=(V3.agg&&V3.agg.rows)||[],i,r;for(i=0;i<V3SRC.length;i++)o[V3SRC[i]]=0;
+  for(i=0;i<rs.length;i++){r=rs[i];if(r[2]!==per||!v3In(r[0]))continue;o[r[1]]=(o[r[1]]||0)+r[3];if(V3CV[r[1]])o.c+=r[3];else o.v+=r[3];}return o;}
+function v3Days(n){var ds=(V3.base&&V3.base.days)||[];return ds.slice(Math.max(0,ds.length-n));}
+function v3DayMap(){if(V3.dm&&V3.dmK===V3.grp)return V3.dm;var m={},rs=V3.base.rows||[],i,r,x;
+  for(i=0;i<rs.length;i++){r=rs[i];if(!v3In(r[1]))continue;x=m[r[0]]||(m[r[0]]={v:0,c:0});x[r[2]]=(x[r[2]]||0)+r[3];if(V3CV[r[2]])x.c+=r[3];else x.v+=r[3];}
+  V3.dm=m;V3.dmK=V3.grp;return m;}
+/* 작은 선(스파크라인). fluid=칸 너비에 맞춰 늘린다(선 굵기는 그대로) */
+function v3Spark(vals,col,w,h,fill,fluid,tt){var n=vals.length,mx=0,i,d='';if(!n)return '';for(i=0;i<n;i++)if(vals[i]>mx)mx=vals[i];
+  var sx=n>1?(w-4)/(n-1):0,Y=function(v){return (h-3-(mx?v/mx*(h-6):0)).toFixed(1);};
+  for(i=0;i<n;i++)d+=(i?'L':'M')+(2+sx*i).toFixed(1)+' '+Y(vals[i]);
+  var s='<svg '+(fluid?'width="100%" preserveAspectRatio="none"':'width="'+w+'"')+' height="'+h+'" viewBox="0 0 '+w+' '+h+'">'+(tt?'<title>'+svgEsc(tt)+'</title>':'');
+  if(fill)s+='<path d="'+d+'L'+(2+sx*(n-1)).toFixed(1)+' '+h+'L2 '+h+'Z" fill="'+col+'" fill-opacity=".12"/>';
+  s+='<path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>';
+  if(!fluid)s+='<circle cx="'+(2+sx*(n-1)).toFixed(1)+'" cy="'+Y(vals[n-1])+'" r="2.2" fill="'+col+'"/>';
+  return s+'</svg>';}
+function v3Delta(c,p,pct){if(c===p)return '<span class="eq">– 같음</span>';var d=c-p,up=d>0;
+  var t=pct?(Math.abs(d).toFixed(1)+'%p'):(Math.abs(d)+(p?' ('+Math.round(Math.abs(d)/p*100)+'%)':''));
+  return '<span class="'+(up?'up':'dn')+'">'+(up?'▲':'▼')+' '+t+'</span>';}
+function v3Draw(){var lb=document.getElementById('v3Label');if(lb)lb.textContent='기준 '+V3RL[V3.range][0]+' · ▲▼는 '+V3RL[V3.range][1]+' 대비';
+  v3Kpi();v3Gauge();v3Stk();v3Donut();v3Wf();v3Fun();v3Heat();}
+/* 1. KPI 카드 */
+function v3Kpi(){var el=document.getElementById('v3Kpi'),A=V3.agg;if(!A)return;if(A.err){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var c=v3Sum('c'),p=v3Sum('p'),rc=c.v?c.c/c.v*100:0,rp=p.v?p.c/p.v*100:0,i;
+  var sp={v:[],c:[],r:[],ai:[],yt:[]},ok=!v3Bad(V3.base),ds=[];
+  if(ok){var m=v3DayMap();ds=v3Days(14);for(i=0;i<ds.length;i++){var x=m[ds[i]]||{v:0,c:0};sp.v.push(x.v);sp.c.push(x.c);sp.r.push(x.v?x.c/x.v*100:0);sp.ai.push(x.ai||0);sp.yt.push(x.youtube||0);}}
+  var K=[['방문',c.v,p.v,sp.v,'#2563eb',0,'외부에서 들어온 방문(유입 한눈에 보기 합계와 같은 기준)'],
+    ['전화·문자·상담',c.c,p.c,sp.c,'#db2777',0,'전화 '+c.tel+' · 문자 '+c.sms+' · 상담 '+c.contact],
+    ['전환율',rc,rp,sp.r,'#0f172a',1,'전화·문자·상담 ÷ 방문'],
+    ['AI 유입',c.ai,p.ai,sp.ai,VD_COL.ai,0,'ChatGPT·퍼플렉시티·제미나이 등에서 들어온 방문'],
+    ['유튜브 유입',c.youtube,p.youtube,sp.yt,VD_COL.youtube,0,'유튜브에서 들어온 방문']];
+  var h='';for(var j=0;j<K.length;j++){var k=K[j],pc=k[5],cv=pc?Math.round(k[1]*10)/10:k[1],pv=pc?Math.round(k[2]*10)/10:k[2];
+    h+='<div class="kpi" title="'+esc(k[6]+' · '+V3RL[V3.range][1]+' '+(pc?pv.toFixed(1)+'%':pv))+'"><div class="kl">'+k[0]+'</div><div class="kn">'+(pc?cv.toFixed(1)+'%':cv)+'</div><div class="kd">'+v3Delta(cv,pv,pc)+'</div>'
+      +'<div class="ksp">'+(ok?v3Spark(k[3],k[4],100,34,1,1,'최근 14일 '+(ds[0]||'').slice(5)+'~'+(ds[ds.length-1]||'').slice(5)):'')+'</div></div>';}
+  el.innerHTML=h;}
+/* 2. 이번 달 목표 게이지 — 목표는 묶음마다 브라우저에 저장, 없으면 지난달 전환 수 */
+function v3Gauge(){var el=document.getElementById('v3Gauge'),B=V3.base;if(!B)return;if(B.err){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var m=v3DayMap(),ds=B.days,today=ds[ds.length-1],mk=today.slice(0,7),y=+mk.slice(0,4),mo=+mk.slice(5,7),pm=mo===1?(y-1)+'-12':y+'-'+(mo<11?'0':'')+(mo-1);
+  var cur=0,prev=0,d;for(d in m){if(d.slice(0,7)===mk)cur+=m[d].c;else if(d.slice(0,7)===pm)prev+=m[d].c;}
+  var key='v3goal:'+(V3.grp||'all'),g=0;try{g=+localStorage.getItem(key)||0;}catch(e){}
+  var goal=g>0?g:Math.max(1,prev),pct=cur/goal,dn=+today.slice(8,10),dim=new Date(Date.UTC(y,mo,0)).getUTCDate(),proj=Math.round(cur/dn*dim);
+  var W=220,H=118,cx=110,cy=106,R=88,sw=18,f=Math.min(1,pct),a1=Math.PI*(1-f);
+  function pt(a){return (cx+R*Math.cos(a)).toFixed(1)+' '+(cy-R*Math.sin(a)).toFixed(1);}
+  var s='<svg width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'"><title>이번 달 전화·문자·상담 '+cur+'건 / 목표 '+goal+'건</title><path d="M'+pt(Math.PI)+' A'+R+' '+R+' 0 0 1 '+pt(0)+'" fill="none" stroke="#e2e8f0" stroke-width="'+sw+'" stroke-linecap="round"/>';
+  if(f>0)s+='<path d="M'+pt(Math.PI)+' A'+R+' '+R+' 0 0 1 '+pt(a1)+'" fill="none" stroke="'+(pct>=1?'#16a34a':'#db2777')+'" stroke-width="'+sw+'" stroke-linecap="round"/>';
+  s+='<text x="'+cx+'" y="'+(cy-24)+'" text-anchor="middle" font-size="30" font-weight="900" fill="#0f172a">'+cur+'</text><text x="'+cx+'" y="'+(cy-4)+'" text-anchor="middle" font-size="12" fill="#64748b">목표 '+goal+'건 · '+Math.round(pct*100)+'%</text></svg>';
+  s+='<div class="gin">목표 <input type="number" min="1" inputmode="numeric" id="v3GoalIn" value="'+goal+'"> 건'+(g>0?' <a href="#" id="v3GoalRs" style="font-size:11px;color:#2563eb">지난달로</a>':'')+'</div>';
+  s+='<div class="gsub">'+mo+'월 '+dn+'일까지 전화·문자·상담 · 이 속도면 월말 약 '+proj+'건<br>지난달 '+prev+'건'+(g>0?' · 목표는 이 브라우저에 저장됨':' · 목표 = 지난달(바꿀 수 있음)')+'</div>';
+  el.innerHTML=s;
+  document.getElementById('v3GoalIn').onchange=function(){var v=Math.round(+this.value);try{if(v>0)localStorage.setItem(key,String(v));else localStorage.removeItem(key);}catch(e){}v3Gauge();};
+  var rs=document.getElementById('v3GoalRs');if(rs)rs.onclick=function(e){e.preventDefault();try{localStorage.removeItem(key);}catch(x){}v3Gauge();};}
+/* 3. 날짜별 유입 누적 막대 */
+function v3Stk(){var bs=document.querySelectorAll('#v3StkTabs button'),q;for(q=0;q<bs.length;q++)bs[q].className=(+bs[q].getAttribute('data-d')===V3.stk)?'on':'';
+  var el=document.getElementById('v3Stk'),B=V3.base;if(!B)return;if(B.err){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var leg='',i,j,k;for(j=0;j<V3SRC.length;j++){k=V3SRC[j];leg+='<span class="lg"><i style="background:'+VD_COL[k]+'"></i>'+VD_NAME[k]+'</span>';}
+  document.getElementById('v3StkLeg').innerHTML=leg;
+  var m=v3DayMap(),days=v3Days(V3.stk),n=days.length,W=chWidth(el),narrow=W<520,padL=narrow?30:38,padR=6,padT=8,H=230,padB=20,ch=H-padT-padB,iw=W-padL-padR,cw=iw/n,bw=Math.max(1,Math.min(28,cw*0.72)),mx=0,tot=0;
+  for(i=0;i<n;i++){var x0=m[days[i]]||{};tot+=x0.v||0;if((x0.v||0)>mx)mx=x0.v;}mx=niceMax(mx);
+  function Y(v){return padT+ch-(v/mx)*ch;}
+  var s='<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="'+H+'">';
+  for(i=0;i<=4;i++){var gv=Math.round(mx*i/4),gy=Y(gv);s+='<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(W-padR)+'" y2="'+gy.toFixed(1)+'" stroke="#eef2f7"/><text x="'+(padL-5)+'" y="'+(gy+3.5).toFixed(1)+'" text-anchor="end" font-size="10" fill="#94a3b8">'+gv+'</text>';}
+  var lstep=Math.max(1,Math.ceil(n/(narrow?5:10)));
+  for(i=0;i<n;i++){var cx=padL+cw*i+cw/2,xx=m[days[i]]||{},acc=0;
+    for(j=0;j<V3SRC.length;j++){k=V3SRC[j];var v=xx[k]||0;if(!v)continue;var y1=Y(acc+v),y0=Y(acc);
+      s+='<rect data-i="'+i+'" x="'+(cx-bw/2).toFixed(1)+'" y="'+y1.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+Math.max(0.5,y0-y1).toFixed(1)+'" fill="'+VD_COL[k]+'"/>';acc+=v;}
+    s+='<rect data-i="'+i+'" x="'+(padL+cw*i).toFixed(1)+'" y="'+padT+'" width="'+cw.toFixed(1)+'" height="'+(H-padT)+'" fill="transparent"><title>'+svgEsc(v3StkText(i,days,m))+'</title></rect>';
+    if(i%lstep===0)s+='<text x="'+cx.toFixed(1)+'" y="'+(H-5)+'" text-anchor="middle" font-size="10" fill="#94a3b8">'+days[i].slice(5).replace('-','/')+'</text>';}
+  s+='<line x1="'+padL+'" y1="'+(padT+ch)+'" x2="'+(W-padR)+'" y2="'+(padT+ch)+'" stroke="#cbd5e1"/>';
+  el.innerHTML=s+'</svg>';
+  var info=document.getElementById('v3StkInfo');info.textContent='최근 '+n+'일(날짜 단위) 방문 '+tot+' · 하루 평균 '+(n?Math.round(tot/n*10)/10:0)+' · 막대를 누르면 그날 숫자';
+  el.onclick=function(e){var a=e.target&&e.target.getAttribute?e.target.getAttribute('data-i'):null;if(a!==null&&a!==undefined)info.textContent=v3StkText(+a,days,m);};}
+function v3StkText(i,days,m){var x=m[days[i]]||{},p=[],j,k;for(j=0;j<V3SRC.length;j++){k=V3SRC[j];if(x[k])p.push(VD_NAME[k]+' '+x[k]);}
+  return days[i].slice(5).replace('-','/')+' · 방문 '+(x.v||0)+(p.length?' ('+p.join(' · ')+')':'')+' · 전화·문자·상담 '+(x.c||0);}
+/* 4. 도넛 2개 — 유입 경로·기기 */
+function v3DonutSvg(parts,label){var tot=0,i;for(i=0;i<parts.length;i++)tot+=parts[i][2];
+  var S=132,C=66,r=50,sw=20,L=2*Math.PI*r,acc=0,s='<svg width="'+S+'" height="'+S+'" viewBox="0 0 '+S+' '+S+'"><circle cx="'+C+'" cy="'+C+'" r="'+r+'" fill="none" stroke="#f1f5f9" stroke-width="'+sw+'"/>';
+  for(i=0;i<parts.length;i++){var v=parts[i][2];if(!v)continue;var len=v/tot*L;
+    s+='<circle cx="'+C+'" cy="'+C+'" r="'+r+'" fill="none" stroke="'+parts[i][1]+'" stroke-width="'+sw+'" stroke-dasharray="'+len.toFixed(2)+' '+(L-len).toFixed(2)+'" stroke-dashoffset="'+(-acc).toFixed(2)+'" transform="rotate(-90 '+C+' '+C+')"><title>'+svgEsc(parts[i][0]+' '+v+' ('+Math.round(v/tot*1000)/10+'%)')+'</title></circle>';acc+=len;}
+  s+='<text x="'+C+'" y="'+(C+2)+'" text-anchor="middle" font-size="22" font-weight="900" fill="#0f172a">'+tot+'</text><text x="'+C+'" y="'+(C+18)+'" text-anchor="middle" font-size="10" fill="#94a3b8">'+label+'</text></svg>';
+  var lg='<div class="dl">';for(i=0;i<parts.length;i++){if(!parts[i][2]&&parts[i][3])continue;lg+='<div><i style="background:'+parts[i][1]+'"></i>'+parts[i][0]+' <b>'+parts[i][2]+'</b> <span style="color:#94a3b8">'+(tot?Math.round(parts[i][2]/tot*1000)/10:0)+'%</span></div>';}
+  return s+lg+'</div>';}
+function v3Donut(){var el=document.getElementById('v3Donut'),A=V3.agg;if(!A)return;if(A.err){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var c=v3Sum('c'),sp=[],dp=[],dv={},i;for(i=0;i<V3SRC.length;i++)sp.push([VD_NAME[V3SRC[i]],VD_COL[V3SRC[i]],c[V3SRC[i]]||0]);
+  var rs=A.dev||[];for(i=0;i<rs.length;i++)if(v3In(rs[i][0]))dv[rs[i][1]]=(dv[rs[i][1]]||0)+rs[i][2];
+  for(i=0;i<V3DEV.length;i++)dp.push([V3DEV[i][1],V3DEV[i][2],dv[V3DEV[i][0]]||0,i>=2]);
+  el.innerHTML='<div class="dn1"><h4>유입 경로</h4>'+v3DonutSvg(sp,'방문')+'</div><div class="dn1"><h4>기기</h4>'+v3DonutSvg(dp,'방문')+'</div>';}
+/* 5. 워터폴 — 지난 기간 → 유입별 증감 → 이번 기간 */
+function v3Wf(){var el=document.getElementById('v3Wf'),A=V3.agg;if(!A)return;if(A.err){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var c=v3Sum('c'),p=v3Sum('p'),W=chWidth(el),narrow=W<520,H=240,padL=narrow?30:38,padR=6,padT=18,padB=22,ch=H-padT-padB,i,k;
+  var cols=[{n:narrow?'지난':'지난 기간',lo:0,hi:p.v,col:'#94a3b8',lab:String(p.v)}],run=p.v,mx=Math.max(p.v,c.v);
+  for(i=0;i<V3SRC.length;i++){k=V3SRC[i];var d=(c[k]||0)-(p[k]||0);cols.push({n:VD_NAME[k],lo:Math.min(run,run+d),hi:Math.max(run,run+d),col:VD_COL[k],lab:(d>0?'+':d<0?'−':'')+Math.abs(d),d:d});run+=d;if(run>mx)mx=run;}
+  cols.push({n:narrow?'이번':'이번 기간',lo:0,hi:c.v,col:'#2563eb',lab:String(c.v)});
+  /* 증감이 전체에 비해 작아도 보이도록 세로축을 0 이 아닌 곳에서 시작한다(시작값은 그래프 아래에 적는다) */
+  var mn=Math.min(p.v,c.v);for(i=1;i<cols.length-1;i++)if(cols[i].lo<mn)mn=cols[i].lo;var sp0=Math.max(mx-mn,1),y0=Math.max(0,mn-sp0*1.2),u=Math.pow(10,Math.floor(Math.log(Math.max(1,sp0))/Math.LN10));y0=Math.floor(y0/u)*u;mx=y0+niceMax(mx-y0);
+  function Y(v){return padT+ch-((Math.max(v,y0)-y0)/(mx-y0))*ch;}
+  var n=cols.length,iw=W-padL-padR,cw=iw/n,bw=Math.min(46,cw*0.64),s='<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="'+H+'">';
+  for(i=0;i<=4;i++){var gv=Math.round(y0+(mx-y0)*i/4),gy=Y(gv);s+='<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(W-padR)+'" y2="'+gy.toFixed(1)+'" stroke="#eef2f7"/><text x="'+(padL-5)+'" y="'+(gy+3.5).toFixed(1)+'" text-anchor="end" font-size="10" fill="#94a3b8">'+gv+'</text>';}
+  for(i=0;i<n;i++){var o=cols[i],cx=padL+cw*i+cw/2,yt=Y(o.hi),yb=Y(o.lo),hh=Math.max(o.d===0?1:1.5,yb-yt);
+    s+='<rect x="'+(cx-bw/2).toFixed(1)+'" y="'+yt.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+hh.toFixed(1)+'" rx="2" fill="'+(o.d===0?'#cbd5e1':o.col)+'"><title>'+svgEsc(o.n+' '+o.lab)+'</title></rect>';
+    s+='<text x="'+cx.toFixed(1)+'" y="'+(yt-4).toFixed(1)+'" text-anchor="middle" font-size="10" font-weight="700" fill="'+(o.d<0?'#dc2626':o.d>0?'#16a34a':'#334155')+'">'+o.lab+'</text>';
+    s+='<text x="'+cx.toFixed(1)+'" y="'+(H-6)+'" text-anchor="middle" font-size="10" fill="#64748b">'+o.n+'</text>';
+    if(i<n-1){var nx=padL+cw*(i+1)+cw/2,ly=Y(i===0||o.d>=0?o.hi:o.lo);
+      s+='<line x1="'+(cx+bw/2).toFixed(1)+'" y1="'+ly.toFixed(1)+'" x2="'+(nx-bw/2).toFixed(1)+'" y2="'+ly.toFixed(1)+'" stroke="#94a3b8" stroke-dasharray="2 2"/>';}}
+  el.innerHTML=s+'</svg>';
+  var big='',bv=0;for(i=1;i<n-1;i++)if(Math.abs(cols[i].d)>Math.abs(bv)){bv=cols[i].d;big=cols[i].n;}
+  document.getElementById('v3WfNote').textContent='지난 기간 = '+V3RL[V3.range][1]+' · '+(bv?'가장 크게 움직인 곳: '+big+' '+(bv>0?'+':'−')+Math.abs(bv):'유입별 변화 없음')+' · 방문 = 외부 유입(유입 한눈에 보기 표와 같은 기준)'+(y0>0?' · 차이가 잘 보이게 세로축을 '+y0+'부터 그렸습니다':'');}
+/* 6. 퍼널 — 검색 노출 → 검색 클릭 → 방문 → 전환 (자료 없는 단계는 뺀다) */
+function v3Fun(){var el=document.getElementById('v3Fun'),A=V3.agg;if(!A)return;if(A.err){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var si=0,sc=0,has=0,rs=A.search||[],i;for(i=0;i<rs.length;i++)if(v3In(rs[i][0])){si+=rs[i][1];sc+=rs[i][2];if(rs[i][3]>0)has=1;}
+  var c=v3Sum('c'),st=[];if(has){st.push(['검색 노출 (구글+빙)',si,'#94a3b8']);st.push(['검색 클릭 (구글+빙)',sc,VD_COL.google]);}
+  st.push(['사이트 방문',c.v,'#2563eb']);st.push(['전화·문자·상담',c.c,'#db2777']);
+  var W=chWidth(el),H=240,n=st.length,row=H/n,bh=Math.min(26,row*0.46),mx=1,s='<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="'+H+'">';
+  for(i=0;i<n;i++)if(st[i][1]>mx)mx=st[i][1];
+  for(i=0;i<n;i++){var v=st[i][1],f=v>0?0.12+0.88*Math.log(v+1)/Math.log(mx+1):0.04,bw=Math.max(6,(W-8)*f),y=row*i+4,cx=W/2;
+    s+='<text x="'+cx+'" y="'+(y+11)+'" text-anchor="middle" font-size="12" fill="#334155">'+st[i][0]+' <tspan font-weight="900" fill="#0f172a">'+v+'</tspan></text>';
+    s+='<rect x="'+(cx-bw/2).toFixed(1)+'" y="'+(y+16)+'" width="'+bw.toFixed(1)+'" height="'+bh.toFixed(1)+'" rx="5" fill="'+st[i][2]+'"><title>'+svgEsc(st[i][0]+' '+v)+'</title></rect>';
+    if(i<n-1){var nv=st[i+1][1],r=v?Math.round(nv/v*1000)/10:null;
+      s+='<text x="'+cx+'" y="'+(y+16+bh+(row-16-bh)/2+4).toFixed(1)+'" text-anchor="middle" font-size="11" fill="'+(r===null?'#94a3b8':r>100?'#64748b':'#dc2626')+'">↓ '+(r===null?'–':r>100?'다음 단계가 더 많음 ('+(Math.round(nv/v*10)/10)+'배 · 다른 유입 포함)':r+'%')+'</text>';}}
+  el.innerHTML=s+'</svg>';
+  document.getElementById('v3FunNote').textContent=(has?'검색 노출·클릭 = 구글+빙, '+A.sday[0].slice(5)+'~'+A.sday[1].slice(5)+' 중 수집된 날만(2~3일 늦게 들어옴, 마지막 '+String(A.slast||'').slice(5)+') · 방문은 네이버 등 모든 외부 유입이라 검색 클릭보다 많을 수 있습니다'
+    :'이 기간엔 구글·빙 검색 노출 자료가 아직 없어 그 단계는 뺐습니다(2~3일 늦게 들어옴'+(A.slast?', 마지막 '+String(A.slast).slice(5):'')+')')+' · 막대 길이는 차이가 커서 로그 눈금입니다.';}
+/* 7. 히트맵 — 요일 × 시간대(최근 30일) */
+function v3Heat(){var bs=document.querySelectorAll('#v3HeatTabs button'),q;for(q=0;q<bs.length;q++)bs[q].className=bs[q].getAttribute('data-t')===V3.heat?'on':'';
+  var el=document.getElementById('v3Heat'),B=V3.base;if(!B)return;if(B.err){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var g=[],i,j,r,mx=0,tot=0,bw=0,bh=0,bv=0,rs=B.heat||[];for(i=0;i<7;i++){g.push([]);for(j=0;j<24;j++)g[i].push(0);}
+  for(i=0;i<rs.length;i++){r=rs[i];if(r[3]!==V3.heat||!v3In(r[0]))continue;g[r[1]][r[2]]+=r[4];}
+  var ORD=[1,2,3,4,5,6,0],DN=['일','월','화','수','목','금','토'],col=V3.heat==='c'?'#db2777':'#2563eb',nm=V3.heat==='c'?'전화·문자·상담':'방문';
+  for(i=0;i<7;i++)for(j=0;j<24;j++){tot+=g[i][j];if(g[i][j]>mx){mx=g[i][j];bw=i;bh=j;bv=g[i][j];}}
+  var W=chWidth(el),narrow=W<520,padL=22,padT=16,cw=(W-padL-2)/24,chh=narrow?22:26,H=padT+7*chh+2,s='<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="'+H+'">';
+  for(j=0;j<24;j+=(narrow?3:2))s+='<text x="'+(padL+cw*j+cw/2).toFixed(1)+'" y="11" text-anchor="middle" font-size="10" fill="#94a3b8">'+j+'</text>';
+  for(q=0;q<7;q++){i=ORD[q];var y=padT+chh*q;s+='<text x="'+(padL-6)+'" y="'+(y+chh/2+4)+'" text-anchor="end" font-size="11" fill="#64748b">'+DN[i]+'</text>';
+    for(j=0;j<24;j++){var v=g[i][j],op=v?0.12+0.88*v/mx:0,x=padL+cw*j;
+      s+='<rect data-w="'+i+'" data-h="'+j+'" x="'+(x+1).toFixed(1)+'" y="'+(y+1)+'" width="'+Math.max(1,cw-2).toFixed(1)+'" height="'+(chh-2)+'" rx="3" fill="'+(v?col:'#f1f5f9')+'"'+(v?' fill-opacity="'+op.toFixed(2)+'"':'')+'><title>'+DN[i]+'요일 '+j+'시 · '+nm+' '+v+'</title></rect>';
+      if(v&&cw>=22)s+='<text x="'+(x+cw/2).toFixed(1)+'" y="'+(y+chh/2+4)+'" text-anchor="middle" font-size="10" pointer-events="none" fill="'+(op>0.55?'#fff':'#334155')+'">'+v+'</text>';}}
+  el.innerHTML=s+'</svg>';
+  var info=document.getElementById('v3HeatInfo');info.textContent=tot?('30일 합계 '+nm+' '+tot+' · 가장 많은 때 '+DN[bw]+'요일 '+bh+'시('+bv+') · 칸을 누르면 숫자'):('최근 30일 '+nm+' 없음');
+  el.onclick=function(e){var t=e.target;if(!t||!t.getAttribute||t.getAttribute('data-w')===null)return;var w=+t.getAttribute('data-w'),h=+t.getAttribute('data-h');info.textContent=DN[w]+'요일 '+h+'시~'+(h+1)+'시 · '+nm+' '+g[w][h]+' (최근 30일 합)';};}
+/* 유입 한눈에 보기 표의 최근 14일 선 — 사이트·묶음·합계 줄마다 */
+function v3Spk(){var B=V3.base;if(v3Bad(B))return;var tds=document.querySelectorAll('#srcTable td.spk');if(!tds.length)return;
+  var ds=v3Days(14),rs=B.rows,i,j,r,GC={};for(i=0;i<SITE_GROUP_ORDER.length;i++)GC[SITE_GROUP_ORDER[i][0]]=SITE_GROUP_ORDER[i][3];
+  if(!V3.sdm){V3.sdm={};for(i=0;i<rs.length;i++){r=rs[i];if(V3CV[r[2]])continue;var o=V3.sdm[r[1]]||(V3.sdm[r[1]]={});o[r[0]]=(o[r[0]]||0)+r[3];}}
+  for(i=0;i<tds.length;i++){var td=tds[i],sk=td.getAttribute('data-sk'),sg=td.getAttribute('data-sg'),ss=[],col='#2563eb';
+    if(sk){ss=[sk];col=GC[SITE_GROUP[sk]]||col;}else{for(var k in SITE_GROUP)if(sg==='*'?v3In(k):SITE_GROUP[k]===sg)ss.push(k);if(sg!=='*')col=GC[sg]||col;else col='#0f172a';}
+    var vals=[];for(j=0;j<ds.length;j++){var t=0;for(var q=0;q<ss.length;q++)t+=((V3.sdm[ss[q]]||{})[ds[j]])||0;vals.push(t);}
+    var a=0,b=0;for(j=0;j<7;j++){a+=vals[j]||0;b+=vals[j+7]||0;}
+    td.innerHTML=v3Spark(vals,col,84,22,0,0,'최근 14일 방문(외부 유입): '+vals.join(', ')+' · 앞 7일 '+a+' → 뒤 7일 '+b);}}
+function drawAllCharts(){drawTrend();drawCats();drawSites();v3Draw();}
 window.addEventListener('resize',function(){clearTimeout(CHRZ);CHRZ=setTimeout(drawAllCharts,180);});
 </script></body></html>`;
 }
@@ -13039,6 +13261,46 @@ const ALLCARE_WORKER = {
               + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type = 'view' AND source IN ('ai','naver','google','daum','etc','youtube') GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
             /* 따로 기록되는 사이트도 events 로 복사돼 있어 같은 조회에 들어온다(xSync) */
             return new Response(JSON.stringify({ok:true, op:'srcmatrix', range, label, prevLabel, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], rows:(mx.results||[]).filter(x => x.k)}), { headers: { 'Content-Type':'application/json' } });
+          }
+          if (b.op === 'v3' || b.op === 'v3base') {
+            /* 대시보드 위쪽 차트(2026-12-08). 방문은 유입 한눈에 보기(srcmatrix)와 같은 기준 — 외부 유입 6가지(네이버·다음·구글·AI·유튜브·기타)만,
+               카카오(톡) 리퍼러는 기타. 전화·문자·상담은 원본 건수. 제외 조건(운영자·시험·봇·해외)도 다른 조회와 같다.
+               사이트별로 돌려주고 묶음 필터는 화면이 거른다. */
+            const DAY = 864e5, nowMs = now.getTime(), kst0 = Math.floor((nowMs + 9*36e5) / DAY) * DAY - 9*36e5;
+            const iso = x => new Date(x).toISOString();
+            const EXT = " AND type IN ('view','tel','sms','contact') AND (type <> 'view' OR source IN ('ai','naver','google','daum','etc','youtube')) ";
+            const K = "CASE WHEN type <> 'view' THEN type WHEN " + YT_COND + " THEN 'youtube' WHEN source='ai' THEN 'ai' WHEN source='naver' THEN 'naver' WHEN source='google' THEN 'google'"
+              + " WHEN source='daum' AND lower(COALESCE(ref,'')) LIKE '%kakao%' THEN 'etc' WHEN source='daum' THEN 'daum' ELSE 'etc' END";
+            const KT = "datetime(replace(replace(ts,'T',' '),'Z',''),'+9 hours')";
+            const F = DASH_SKIP_SQL + BOT_SQL + GEO_SQL + EXT;
+            const JR = o => new Response(JSON.stringify(o), { headers: { 'Content-Type':'application/json' } });
+            if (b.op === 'v3') {
+              /* 기간 창은 srcmatrix 와 똑같이 잡는다(오늘 = 0시~지금, 비교 = 어제 같은 시각까지) */
+              let cs, ce, ps;
+              if (range === 'today') { cs = kst0; ce = nowMs; ps = cs - (ce - cs); }
+              else if (range === 'yesterday') { cs = kst0 - DAY; ce = kst0; ps = cs - DAY; }
+              else if (range === '7d') { cs = nowMs - 7*DAY; ce = nowMs; ps = cs - 7*DAY; }
+              else { cs = nowMs - 30*DAY; ce = nowMs; ps = cs - 30*DAY; }
+              const ag = await env.DB.prepare("SELECT site, " + K + " k, CASE WHEN ts >= ? THEN 'c' ELSE 'p' END per, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + F + " GROUP BY site, k, per").bind(iso(cs), iso(ps), iso(ce)).all();
+              const dv = await env.DB.prepare("SELECT site, CASE WHEN device IN ('mobile','모바일') THEN 'mobile' WHEN device IN ('pc','PC') THEN 'pc' WHEN device IN ('tablet','태블릿') THEN 'tablet' ELSE 'unknown' END dv, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + F + " AND type = 'view' GROUP BY site, dv").bind(iso(cs), iso(ce)).all();
+              /* 검색 노출·클릭(구글+빙) — 하루 단위로 2~3일 늦게 들어온다. 기간에 걸친 KST 날짜만 더한다 */
+              const kd = x => new Date(x + 9*36e5).toISOString().slice(0, 10);
+              let sr = [], slast = '';
+              try {
+                sr = (await env.DB.prepare("SELECT site, SUM(impr) i, SUM(clicks) c, COUNT(DISTINCT day) nd FROM search_daily WHERE day >= ? AND day <= ? GROUP BY site").bind(kd(cs), kd(ce - 1)).all()).results || [];
+                slast = ((await env.DB.prepare("SELECT MAX(day) m FROM search_daily").first()) || {}).m || '';
+              } catch (e) { sr = []; }
+              return JR({ ok:true, op:'v3', range, cur:[iso(cs), iso(ce)], prev:[iso(ps), iso(cs)], sday:[kd(cs), kd(ce - 1)], slast,
+                rows: (ag.results || []).map(r => [r.site, r.k, r.per, r.cnt]), dev: (dv.results || []).map(r => [r.site, r.dv, r.cnt]),
+                search: sr.map(r => [r.site, r.i || 0, r.c || 0, r.nd || 0]) });
+            }
+            /* v3base — 날짜별(KST, 오늘 포함 90일)·요일×시간(최근 30일). 기간 버튼과 상관없어 로그인 때 한 번만 부른다 */
+            const s90 = kst0 - 89 * DAY, s30 = kst0 - 29 * DAY;
+            const dq = await env.DB.prepare("SELECT substr(" + KT + ",1,10) d, site, " + K + " k, COUNT(*) cnt FROM events WHERE ts >= ?" + F + " GROUP BY d, site, k").bind(iso(s90)).all();
+            const hq = await env.DB.prepare("SELECT site, CAST(strftime('%w'," + KT + ") AS INTEGER) w, CAST(strftime('%H'," + KT + ") AS INTEGER) h, CASE WHEN type = 'view' THEN 'v' ELSE 'c' END t, COUNT(*) cnt FROM events WHERE ts >= ?" + F + " GROUP BY site, w, h, t").bind(iso(s30)).all();
+            const days = [];
+            for (let i = 0; i < 90; i++) days.push(new Date(s90 + i * DAY + 9*36e5).toISOString().slice(0, 10));
+            return JR({ ok:true, op:'v3base', days, rows: (dq.results || []).map(r => [r.d, r.site, r.k, r.cnt]), heat: (hq.results || []).map(r => [r.site, r.w, r.h, r.t, r.cnt]) });
           }
           if (b.op === 'vdaily') {
             /* 방문 상세 맨 위 날짜별 그래프(2026-12-05) — 한 사이트, KST 하루 단위, 오늘 포함 7·30·90일.
