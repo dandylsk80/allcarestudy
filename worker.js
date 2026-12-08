@@ -219,7 +219,8 @@ const XTABLES = {
   a: [
     { t: 'visits', sql: "SELECT id, at, page, ref, src, kw, device, ua, ip FROM visits WHERE id > ? ORDER BY id LIMIT ?",
       row: function (r) { const k = xKeyA(r.src); return ['view', r.page, r.ref, r.ip, r.at, r.ua, r.device, k[0], k[1] || r.kw || tkKeyword(r.ref, '')]; } },
-    { t: 'clicks', sql: "SELECT id, at, kind, page, ref, src, device, ua, ip FROM clicks WHERE id > ? ORDER BY id LIMIT ?",
+    /* 그 워커가 자동 클릭(봇 UA·해외·데이터센터)·시험 기록을 bot 열에 표시한다(2026-12-08) — 표시된 행은 복사하지 않는다 */
+    { t: 'clicks', sql: "SELECT id, at, kind, page, ref, src, device, ua, ip FROM clicks WHERE id > ? AND COALESCE(bot,'') = '' ORDER BY id LIMIT ?",
       row: function (r) { const k = xKeyA(r.src); return [r.kind, r.page, r.ref, r.ip, r.at, r.ua, r.device, k[0], k[1] || tkKeyword(r.ref, '')]; } },
     { t: 'leads', sql: "SELECT id, at, page, ua FROM leads WHERE id > ? ORDER BY id LIMIT ?",
       row: function (r) { return ['contact', r.page, '', '', r.at, r.ua, xDev(r.ua), '', '']; } }
