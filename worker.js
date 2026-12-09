@@ -878,55 +878,101 @@ async function tgNotify(env, type, page, ref, ua, btn, qs) {
 }
 
 /* ── 실제 수신 전화 (2026-12-09) ─────────────────────────────────
-   휴대폰 앱(MacroDroid)이 전화가 올 때 POST /api/callin {n: 발신번호, t: 시각} 을 보낸다.
+   휴대폰 앱(MacroDroid)이 전화가 올 때 POST /api/callin 으로 발신번호를 보낸다.
    - 비밀 키(시크릿 CALLIN_KEY)를 헤더 X-Callin-Key 또는 쿼리 ?k= 로 받는다. 없거나 틀리면 403.
-   - D1 calls 에 저장 → 텔레그램 "📞 8282 수신 …" + 걸기 직전 30분 안의 결제 묶음 사이트 전화 버튼 클릭(없으면 방문) 한 줄.
+   - 본문은 JSON·폼·텍스트 무엇이든 받는다. n 필드가 있으면 먼저 보고, 없거나 번호가 아니면 본문·쿼리 전체에서 9~11자리 전화번호를 찾는다.
+     본문에 [call_number]·{call_number} 같은 글자가 그대로 오면 앱 변수 설정 문제(varerr)로 표시하고 알림에 적는다.
+   - 원인 확인용으로 컨텐츠 타입·본문 원문(앞 500자, 키 값은 지움)을 calls.ctype·raw 에 남긴다.
+   - 텔레그램: 수신 시각·번호·이 번호 이력·직전 30분 결제 묶음 사이트 활동(전화 버튼 클릭 우선, 없으면 방문)·오늘 몇 번째.
    - 같은 번호가 2분 안에 다시 오면 저장만 하고(dup=1) 알림은 한 번만.
-   - 시험 번호: 010-0000-0000, 시크릿 CALLIN_TEST(쉼표로 여러 개, 저장소가 공개라 소스에 번호를 쓰지 않는다), 본문 test=1 → test=1 로 저장·알림에 [test].
+   - 시험 번호: 010-0000-0000, 시크릿 CALLIN_TEST(쉼표로 여러 개, 저장소가 공개라 소스에 번호를 쓰지 않는다), test=1 → test=1 로 저장·알림에 [시험].
    - 매출 코드(/api/track)와 events 표는 건드리지 않는다(읽기만). */
 const CALLIN_PAY = ['allpaystore', 'thecardpos', 'danmalgi', '24payshop', '365posmall', 'primeposkorea', 'primecardkorea', 'primepaykorea', 'primebizkorea', 'primeshopkorea'];
 const CALLIN_DUP_MS = 2 * 60 * 1000;
+const CALLIN_NONE = '번호 없음';
+const CALLIN_SRC = { naver: '네이버', daum: '다음', google: '구글', ai: 'AI', youtube: '유튜브', etc: '기타 사이트', direct: '직접 방문', internal: '사이트 안 이동', bing: 'Bing' };
 let CALLIN_TBL = false;
 async function callinTable(env) {
   if (CALLIN_TBL) return;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, num TEXT, t TEXT, test INTEGER DEFAULT 0, dup INTEGER DEFAULT 0, prev TEXT)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS calls_ts ON calls (ts)").run();
+  for (const c of ['ctype TEXT', 'raw TEXT', 'varerr INTEGER DEFAULT 0']) {
+    try { await env.DB.prepare("ALTER TABLE calls ADD COLUMN " + c).run(); } catch (e) { /* 이미 있음 */ }
+  }
   CALLIN_TBL = true;
 }
+/* 숫자만 남긴 값이 한국 전화번호(9~11자리, 0으로 시작)면 그 숫자를, 아니면 '' */
+function callinDigits(s) {
+  let d = String(s || '').replace(/[^0-9]/g, '');
+  if (/^82(1\d{8,9}|[2-6]\d{7,9})$/.test(d)) d = '0' + d.slice(2);
+  return /^0\d{8,10}$/.test(d) ? d : '';
+}
+/* 글 어디에 있든 전화번호 모양(+82·하이픈·공백·점·괄호 허용)을 찾아 첫 번째를 쓴다 */
+function callinFind(text) {
+  const m = String(text || '').match(/(?:\+?82[\s.\-]?)?\(?0?\d{1,3}\)?[\s.\-]?\d{3,4}[\s.\-]?\d{4}/g) || [];
+  for (const c of m) { const d = callinDigits(c); if (d) return d; }
+  return '';
+}
 function callinFmt(d) {
-  d = String(d || '').replace(/[^0-9]/g, '');
-  if (/^82(10\d{8})$/.test(d)) d = '0' + d.slice(2);
+  if (!d) return CALLIN_NONE;
   if (d.length === 11) return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);
   if (d.length === 10 && d.indexOf('02') === 0) return '02-' + d.slice(2, 6) + '-' + d.slice(6);
   if (d.length === 10) return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
   if (d.length === 9 && d.indexOf('02') === 0) return '02-' + d.slice(2, 5) + '-' + d.slice(5);
-  return d || '번호 없음';
+  return d;
 }
 function callinHm(ms) { const d = new Date(ms + 9 * 36e5); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
-/* 결제 묶음 = 결제 10곳 + 따로 기록되는 결제 사이트(XSITE, 이름은 시크릿) */
+function callinMd(iso) { const d = new Date(Date.parse(iso) + 9 * 36e5); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); }
+/* 결제 묶음 = 결제 10곳 + 따로 기록되는 결제 사이트(XSITE, 이름·주소는 시크릿) → { 키: [표시 이름, 도메인] } */
 function callinSites(env) {
   const m = {};
-  for (const s of CALLIN_PAY) m[s] = s;
-  for (const x of xSites(env)) if (x.group === 'pay') m[x.key] = x.name;
+  for (const s of CALLIN_PAY) m[s] = [s, s + '.com'];
+  for (const x of xSites(env)) if (x.group === 'pay') m[x.key] = [x.name, String(x.domain || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '')];
   return m;
+}
+/* 페이지 제목(없으면 경로) — 4초 안에 못 받으면 경로로 */
+async function callinTitle(domain, page) {
+  let pg = String(page || '/').split('?')[0];
+  let dec = pg; try { dec = decodeURIComponent(pg); } catch (e) {}
+  if (domain) {
+    try {
+      const ac = new AbortController(); const tm = setTimeout(function () { ac.abort(); }, 4000);
+      const r = await fetch('https://' + domain + pg, { signal: ac.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; allcarestudy-callin)' }, cf: { cacheTtl: 3600 } });
+      clearTimeout(tm);
+      if (r.ok) {
+        const h = (await r.text()).slice(0, 20000);
+        const m = h.match(/<title[^>]*>([^<]{2,200})<\/title>/i);
+        if (m) {
+          let t = m[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+          t = t.split(/\s[|·—–-]\s/)[0].trim();
+          if (t) return t.length > 40 ? t.slice(0, 40) + '…' : t;
+        }
+      }
+    } catch (e) {}
+  }
+  return dec.length > 50 ? dec.slice(0, 50) + '…' : dec;
 }
 async function callinPrev(env, nowMs) {
   const sites = callinSites(env), keys = Object.keys(sites);
   try { await xSync(env, true); } catch (e) {}
   try { await botSqlPrep(env); } catch (e) {}
-  const q = "SELECT site, type, page, ts FROM events WHERE ts >= ? AND ts <= ? AND site IN (" + keys.map(function () { return '?'; }).join(',') + ")"
-    + DASH_SKIP_SQL + BOT_SQL + " AND type IN (?) ORDER BY ts DESC LIMIT 1";
+  const q = "SELECT site, type, page, ts, source, keyword, device FROM events WHERE ts >= ? AND ts <= ? AND site IN (" + keys.map(function () { return '?'; }).join(',') + ")"
+    + DASH_SKIP_SQL + BOT_SQL + " AND type = ? ORDER BY ts DESC LIMIT 1";
   const from = new Date(nowMs - 30 * 60000).toISOString(), to = new Date(nowMs + 5000).toISOString();
-  let r = null;
   for (const t of ['tel', 'view']) {   /* 전화 버튼 클릭을 먼저, 없으면 방문 */
-    r = await env.DB.prepare(q).bind(from, to, ...keys, t).first();
-    if (r) break;
+    const r = await env.DB.prepare(q).bind(from, to, ...keys, t).first();
+    if (!r) continue;
+    const s = sites[r.site] || [r.site, ''];
+    const p = [s[0] + ' ' + (await callinTitle(s[1], r.page))];
+    const src = CALLIN_SRC[r.source] || (r.source ? r.source : '');
+    const kw = String(r.keyword || '').trim();
+    if (src) p.push(src + (kw && ['naver', 'daum', 'google', 'bing'].indexOf(r.source) >= 0 ? " 검색 '" + kw.slice(0, 30) + "'" : (kw ? " '" + kw.slice(0, 30) + "'" : '')));
+    const dv = String(r.device || '');
+    if (/mobile|모바일/i.test(dv)) p.push('모바일'); else if (/pc/i.test(dv)) p.push('PC'); else if (/tablet|태블릿/i.test(dv)) p.push('태블릿');
+    p.push(callinHm(Date.parse(r.ts)));
+    return (t === 'tel' ? '버튼 클릭: ' : '방문: ') + p.join(' · ');
   }
-  if (!r) return '';
-  let pg = String(r.page || '/').split('?')[0];
-  try { pg = decodeURIComponent(pg); } catch (e) {}
-  if (pg.length > 60) pg = pg.slice(0, 60) + '…';
-  return (sites[r.site] || r.site) + ' ' + pg + ' ' + (r.type === 'tel' ? '전화 버튼' : '방문') + ' ' + callinHm(Date.parse(r.ts));
+  return '';
 }
 async function callinHandle(request, env, ctx) {
   const J = function (o, s) { return new Response(JSON.stringify(o), { status: s || 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); };
@@ -937,30 +983,60 @@ async function callinHandle(request, env, ctx) {
   let diff = 0; for (let i = 0; i < KEY.length; i++) diff |= KEY.charCodeAt(i) ^ given.charCodeAt(i);
   if (diff) return J({ ok: false }, 403);
   if (!env.DB) return J({ ok: false, error: 'no DB' }, 503);
-  /* 본문은 JSON 이 기본, 앱 설정에 따라 폼·쿼리로 와도 받는다 */
-  let b = {};
-  const raw = await request.text();
-  try { b = JSON.parse(raw); } catch (e) { try { b = Object.fromEntries(new URLSearchParams(raw)); } catch (e2) { b = {}; } }
-  if (!b || typeof b !== 'object') b = {};
-  const n = String(b.n || url.searchParams.get('n') || '').slice(0, 40);
-  const t = String(b.t || url.searchParams.get('t') || '').slice(0, 40);
-  const num = callinFmt(n), nd = num.replace(/[^0-9]/g, '');
+  const ctype = String(request.headers.get('Content-Type') || '').slice(0, 100);
+  const raw = String(await request.text()).slice(0, 4000);
+  /* 본문 형식은 가리지 않는다: JSON → 폼 → 글 그대로 순으로 읽어 본다 */
+  let b = null;
+  try { b = JSON.parse(raw); } catch (e) { b = null; }
+  if (!b || typeof b !== 'object') { b = {}; if (/=/.test(raw)) { try { b = Object.fromEntries(new URLSearchParams(raw)); } catch (e) { b = {}; } } }
+  const qs = new URLSearchParams(url.search); qs.delete('k');
+  const pick = function (k) { return String((b && b[k] != null ? b[k] : '') || qs.get(k) || ''); };
+  let nd = callinDigits(pick('n')) || callinDigits(pick('number')) || callinDigits(pick('phone'));
+  if (!nd) nd = callinFind(raw) || callinFind(qs.toString());
+  const num = callinFmt(nd);
+  /* 앱 변수가 바뀌지 않고 글자 그대로 온 경우: [call_number] {call_number} %call_number% 등 */
+  const varerr = /[\[{%<]\s*[a-z_ ]*(call|number|caller|incoming)[a-z_ ]*\s*[\]}%>]/i.test(raw + ' ' + qs.toString()) ? 1 : 0;
+  const t = pick('t').slice(0, 40);
   const tests = String((env && env.CALLIN_TEST) || '').split(',').map(function (x) { return x.replace(/[^0-9]/g, ''); }).filter(Boolean);
-  const test = (nd === '01000000000' || tests.indexOf(nd) >= 0 || String(b.test || url.searchParams.get('test') || '') === '1') ? 1 : 0;
+  const test = (nd === '01000000000' || (nd && tests.indexOf(nd) >= 0) || pick('test') === '1') ? 1 : 0;
   const nowMs = Date.now(), ts = new Date(nowMs).toISOString();
+  const rawSafe = (KEY ? raw.split(KEY).join('(키)') : raw).slice(0, 500);
   await callinTable(env);
-  const d = await env.DB.prepare("SELECT 1 FROM calls WHERE num = ? AND dup = 0 AND ts > ? LIMIT 1").bind(num, new Date(nowMs - CALLIN_DUP_MS).toISOString()).first();
+  const d = await env.DB.prepare("SELECT 1 FROM calls WHERE num = ? AND test = ? AND dup = 0 AND ts > ? LIMIT 1").bind(num, test, new Date(nowMs - CALLIN_DUP_MS).toISOString()).first();
   const dup = d ? 1 : 0;
-  const ins = await env.DB.prepare("INSERT INTO calls (ts, num, t, test, dup, prev) VALUES (?,?,?,?,?,?)").bind(ts, num, t, test, dup, '').run();
+  const ins = await env.DB.prepare("INSERT INTO calls (ts, num, t, test, dup, prev, ctype, raw, varerr) VALUES (?,?,?,?,?,?,?,?,?)").bind(ts, num, t, test, dup, '', ctype, rawSafe, varerr).run();
   const id = ins && ins.meta ? ins.meta.last_row_id : null;
-  if (dup) return J({ ok: true, dup: 1, test });
+  if (dup) return J({ ok: true, dup: 1, test, num: nd ? 1 : 0, varerr });
+  const kst0 = new Date(Math.floor((nowMs + 9 * 36e5) / 864e5) * 864e5 - 9 * 36e5).toISOString();
   const task = (async function () {
+    /* 이 번호 이력(중복 제외) — 오늘 몇 번째, 오늘 전 마지막 날짜 */
+    let hist = '';
+    if (nd) {
+      try {
+        const today = ((await env.DB.prepare("SELECT COUNT(*) c FROM calls WHERE num = ? AND dup = 0 AND ts >= ? AND ts <= ?").bind(num, kst0, ts).first()) || {}).c || 1;
+        const before = await env.DB.prepare("SELECT MAX(ts) m, COUNT(*) c FROM calls WHERE num = ? AND dup = 0 AND ts < ?").bind(num, kst0).first();
+        const h = [];
+        if (today <= 1 && !(before && before.c)) h.push('처음');
+        else {
+          if (today > 1) h.push('오늘 ' + today + '번째');
+          if (before && before.c) h.push('지난 문의 ' + callinMd(before.m) + (before.c > 1 ? ' 외 ' + (before.c - 1) + '번' : ''));
+          if (today <= 1) h.unshift('오늘 처음');
+        }
+        hist = h.join(' · ');
+      } catch (e) { hist = ''; }
+    }
     let prev = '';
     try { prev = await callinPrev(env, nowMs); } catch (e) { console.log('callin prev 실패', e && e.message); }
-    if (prev && id) { try { await env.DB.prepare("UPDATE calls SET prev = ? WHERE id = ?").bind(prev.slice(0, 200), id).run(); } catch (e) {} }
+    let nth = 0;
+    try { nth = ((await env.DB.prepare("SELECT COUNT(*) c FROM calls WHERE dup = 0 AND test = ? AND ts >= ? AND ts <= ?").bind(test, kst0, ts).first()) || {}).c || 0; } catch (e) {}
+    if (prev && id) { try { await env.DB.prepare("UPDATE calls SET prev = ? WHERE id = ?").bind(prev.slice(0, 300), id).run(); } catch (e) {} }
     if (!env.TG_TOKEN || !env.TG_CHAT) return;
-    const L = ['📞 8282 수신 ' + num + ' ' + callinHm(nowMs) + (test ? ' [test]' : '')];
-    if (prev) L.push('직전: ' + prev);
+    const L = ['📞 8282 전화 수신 ' + callinHm(nowMs) + (test ? ' [시험]' : '')];
+    L.push('번호: ' + (nd ? num : '번호 없음 — 발신번호 숨김 또는 앱 설정 확인'));
+    if (varerr) L.push('⚠️ 휴대폰 앱 변수 설정 문제 — 발신번호 변수가 바뀌지 않고 글자 그대로 옴(MacroDroid 본문 변수 다시 넣기)');
+    if (nd) L.push('이 번호 이력: ' + (hist || '확인 못 함'));
+    L.push('직전 사이트 활동: ' + (prev || '사이트 방문 없음 — 검색 결과·저장 번호로 바로 건 전화로 보임'));
+    L.push('오늘 8282 수신 ' + (nth || 1) + '번째' + (test ? '(시험 건끼리)' : ''));
     const body = JSON.stringify({ chat_id: env.TG_CHAT, text: L.join('\n'), disable_web_page_preview: true });
     for (let i = 0; i < 3; i++) {
       let st = 0;
@@ -974,7 +1050,7 @@ async function callinHandle(request, env, ctx) {
     }
   })();
   if (ctx && ctx.waitUntil) ctx.waitUntil(task); else await task;
-  return J({ ok: true, dup: 0, test });
+  return J({ ok: true, dup: 0, test, num: nd ? 1 : 0, varerr });
 }
 
 function toKr(sido,district,dong,grade,subject){
