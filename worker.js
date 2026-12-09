@@ -963,17 +963,22 @@ async function callinPrev(env, nowMs) {
     const r = await env.DB.prepare(q).bind(from, to, ...keys, t).first();
     if (!r) continue;
     const s = sites[r.site] || [r.site, ''];
-    const p = [s[0] + ' ' + (await callinTitle(s[1], r.page))];
-    const src = CALLIN_SRC[r.source] || (r.source ? r.source : '');
-    const kw = String(r.keyword || '').trim();
-    if (src) p.push(src + (kw && ['naver', 'daum', 'google', 'bing'].indexOf(r.source) >= 0 ? " 검색 '" + kw.slice(0, 30) + "'" : (kw ? " '" + kw.slice(0, 30) + "'" : '')));
-    const dv = String(r.device || '');
-    if (/mobile|모바일/i.test(dv)) p.push('모바일'); else if (/pc/i.test(dv)) p.push('PC'); else if (/tablet|태블릿/i.test(dv)) p.push('태블릿');
-    p.push(callinHm(Date.parse(r.ts)));
-    return (t === 'tel' ? '버튼 클릭: ' : '방문: ') + p.join(' · ');
+    return callinAct(t, s[0], await callinTitle(s[1], r.page), r.source, r.keyword, r.device, Date.parse(r.ts));
   }
-  return '';
+  return null;
 }
+/* 직전 활동 한 건을 알림용 조각으로: 종류 / 사이트 · 제목 / 경로·검색어 / 기기 · 시각, text = 한 줄 요약(calls.prev 저장용) */
+function callinAct(type, site, title, source, keyword, device, ms) {
+  const src = CALLIN_SRC[source] || (source ? String(source) : '');
+  const kw = String(keyword || '').trim().slice(0, 30);
+  const route = src ? src + (kw && ['naver', 'daum', 'google', 'bing'].indexOf(source) >= 0 ? " 검색 '" + kw + "'" : (kw ? " '" + kw + "'" : '')) : '';
+  const dv = String(device || '');
+  const dev = /mobile|모바일/i.test(dv) ? '모바일' : /pc/i.test(dv) ? 'PC' : /tablet|태블릿/i.test(dv) ? '태블릿' : '';
+  const o = { kind: type === 'tel' ? '전화 버튼 클릭' : '방문', place: site + ' · ' + title, route: route, when: [dev, callinHm(ms)].filter(Boolean).join(' · ') };
+  o.text = o.kind + ': ' + [o.place, o.route, o.when].filter(Boolean).join(' · ');
+  return o;
+}
+function callinEsc(v) { return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 async function callinHandle(request, env, ctx) {
   const J = function (o, s) { return new Response(JSON.stringify(o), { status: s || 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); };
   const url = new URL(request.url);
@@ -1016,7 +1021,7 @@ async function callinHandle(request, env, ctx) {
         const today = ((await env.DB.prepare("SELECT COUNT(*) c FROM calls WHERE num = ? AND dup = 0 AND ts >= ? AND ts <= ?").bind(num, kst0, ts).first()) || {}).c || 1;
         const before = await env.DB.prepare("SELECT MAX(ts) m, COUNT(*) c FROM calls WHERE num = ? AND dup = 0 AND ts < ?").bind(num, kst0).first();
         const h = [];
-        if (today <= 1 && !(before && before.c)) h.push('처음');
+        if (today <= 1 && !(before && before.c)) h.push('처음 거는 번호');
         else {
           if (today > 1) h.push('오늘 ' + today + '번째');
           if (before && before.c) h.push('지난 문의 ' + callinMd(before.m) + (before.c > 1 ? ' 외 ' + (before.c - 1) + '번' : ''));
@@ -1025,24 +1030,33 @@ async function callinHandle(request, env, ctx) {
         hist = h.join(' · ');
       } catch (e) { hist = ''; }
     }
-    let prev = '';
-    try { prev = await callinPrev(env, nowMs); } catch (e) { console.log('callin prev 실패', e && e.message); }
+    let prev = null;
+    /* 시험 전용: test 건에 sim=tel|view 를 주면 events 를 건드리지 않고 직전 활동을 흉내 낸다(알림 모양 확인용) */
+    const sim = test ? pick('sim') : '';
+    if (sim === 'tel' || sim === 'view') prev = callinAct(sim, 'primecardkorea', await callinTitle('primecardkorea.com', '/card-terminal/'), 'naver', '카드단말기 <렌탈> & 설치', 'mobile', nowMs - 2 * 60000);
+    else { try { prev = await callinPrev(env, nowMs); } catch (e) { console.log('callin prev 실패', e && e.message); } }
     let nth = 0;
     try { nth = ((await env.DB.prepare("SELECT COUNT(*) c FROM calls WHERE dup = 0 AND test = ? AND ts >= ? AND ts <= ?").bind(test, kst0, ts).first()) || {}).c || 0; } catch (e) {}
-    if (prev && id) { try { await env.DB.prepare("UPDATE calls SET prev = ? WHERE id = ?").bind(prev.slice(0, 300), id).run(); } catch (e) {} }
+    if (prev && id) { try { await env.DB.prepare("UPDATE calls SET prev = ? WHERE id = ?").bind(prev.text.slice(0, 300), id).run(); } catch (e) {} }
     if (!env.TG_TOKEN || !env.TG_CHAT) return;
-    const L = ['📞 8282 전화 수신 ' + callinHm(nowMs) + (test ? ' [시험]' : '')];
-    L.push('번호: ' + (nd ? num : '번호 없음 — 발신번호 숨김 또는 앱 설정 확인'));
+    /* 텔레그램 HTML 형식. 들여쓰기는 앞 공백이 지워지지 않게 줄바꿈 없는 공백(U+00A0)으로. 바깥 값은 전부 callinEsc */
+    const IN = '\u00a0\u00a0\u00a0\u00a0', E = callinEsc;
+    const L = ['📞 <b>8282 전화 수신</b>' + (test ? ' [시험]' : ''), ''];
+    L.push('🕐 ' + callinHm(nowMs) + ' · 오늘 ' + (nth || 1) + '번째' + (test ? '(시험 건끼리)' : ''), '');
+    /* 텔레그램은 010-… 은 전화번호로 안 잡고 +82-10-… 은 잡는다(2026-12-09 시험, 응답 entities 의 phone_number) → 누르면 걸리는 줄을 따로 둔다 */
+    if (nd) { L.push('☎️ <b>' + E(num) + '</b>'); L.push(IN + '눌러서 걸기: +82-' + E(num.slice(1))); L.push(IN + E(hist || '이력 확인 못 함')); }
+    else L.push('☎️ 번호 없음 — 발신번호 숨김 또는 앱 설정 확인');
     if (varerr) L.push('⚠️ 휴대폰 앱 변수 설정 문제 — 발신번호 변수가 바뀌지 않고 글자 그대로 옴(MacroDroid 본문 변수 다시 넣기)');
-    if (nd) L.push('이 번호 이력: ' + (hist || '확인 못 함'));
-    L.push('직전 사이트 활동: ' + (prev || '사이트 방문 없음 — 검색 결과·저장 번호로 바로 건 전화로 보임'));
-    L.push('오늘 8282 수신 ' + (nth || 1) + '번째' + (test ? '(시험 건끼리)' : ''));
-    const body = JSON.stringify({ chat_id: env.TG_CHAT, text: L.join('\n'), disable_web_page_preview: true });
+    L.push('');
+    L.push('🔎 <b>직전 사이트 활동</b>');
+    if (prev) { for (const x of [prev.kind, prev.place, prev.route, prev.when]) if (x) L.push(IN + E(x)); }
+    else L.push(IN + '사이트 방문 없음 — 검색 결과·저장 번호로 바로 건 전화로 보임');
+    const body = JSON.stringify({ chat_id: env.TG_CHAT, text: L.join('\n'), parse_mode: 'HTML', disable_web_page_preview: true });
     for (let i = 0; i < 3; i++) {
       let st = 0;
       try {
         const r = await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/sendMessage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-        if (r && r.ok) { let mid = ''; try { mid = ((await r.json()).result || {}).message_id; } catch (e) {} console.log('callin 텔레그램 ok msg=' + mid + (test ? ' test' : '')); return; }
+        if (r && r.ok) { let mid = '', ent = ''; try { const res = (await r.json()).result || {}; mid = res.message_id; ent = (res.entities || []).map(function (x) { return x.type; }).join(','); } catch (e) {} console.log('callin 텔레그램 ok msg=' + mid + ' ent=' + ent + (test ? ' test' : '')); return; }
         st = r ? r.status : 0;
       } catch (e) { st = -1; }
       console.log('callin 텔레그램 실패 status=' + st + ' try=' + (i + 1));
