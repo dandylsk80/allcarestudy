@@ -877,6 +877,106 @@ async function tgNotify(env, type, page, ref, ua, btn, qs) {
   }
 }
 
+/* ── 실제 수신 전화 (2026-12-09) ─────────────────────────────────
+   휴대폰 앱(MacroDroid)이 전화가 올 때 POST /api/callin {n: 발신번호, t: 시각} 을 보낸다.
+   - 비밀 키(시크릿 CALLIN_KEY)를 헤더 X-Callin-Key 또는 쿼리 ?k= 로 받는다. 없거나 틀리면 403.
+   - D1 calls 에 저장 → 텔레그램 "📞 8282 수신 …" + 걸기 직전 30분 안의 결제 묶음 사이트 전화 버튼 클릭(없으면 방문) 한 줄.
+   - 같은 번호가 2분 안에 다시 오면 저장만 하고(dup=1) 알림은 한 번만.
+   - 시험 번호: 010-0000-0000, 시크릿 CALLIN_TEST(쉼표로 여러 개, 저장소가 공개라 소스에 번호를 쓰지 않는다), 본문 test=1 → test=1 로 저장·알림에 [test].
+   - 매출 코드(/api/track)와 events 표는 건드리지 않는다(읽기만). */
+const CALLIN_PAY = ['allpaystore', 'thecardpos', 'danmalgi', '24payshop', '365posmall', 'primeposkorea', 'primecardkorea', 'primepaykorea', 'primebizkorea', 'primeshopkorea'];
+const CALLIN_DUP_MS = 2 * 60 * 1000;
+let CALLIN_TBL = false;
+async function callinTable(env) {
+  if (CALLIN_TBL) return;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS calls (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, num TEXT, t TEXT, test INTEGER DEFAULT 0, dup INTEGER DEFAULT 0, prev TEXT)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS calls_ts ON calls (ts)").run();
+  CALLIN_TBL = true;
+}
+function callinFmt(d) {
+  d = String(d || '').replace(/[^0-9]/g, '');
+  if (/^82(10\d{8})$/.test(d)) d = '0' + d.slice(2);
+  if (d.length === 11) return d.slice(0, 3) + '-' + d.slice(3, 7) + '-' + d.slice(7);
+  if (d.length === 10 && d.indexOf('02') === 0) return '02-' + d.slice(2, 6) + '-' + d.slice(6);
+  if (d.length === 10) return d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
+  if (d.length === 9 && d.indexOf('02') === 0) return '02-' + d.slice(2, 5) + '-' + d.slice(5);
+  return d || '번호 없음';
+}
+function callinHm(ms) { const d = new Date(ms + 9 * 36e5); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); }
+/* 결제 묶음 = 결제 10곳 + 따로 기록되는 결제 사이트(XSITE, 이름은 시크릿) */
+function callinSites(env) {
+  const m = {};
+  for (const s of CALLIN_PAY) m[s] = s;
+  for (const x of xSites(env)) if (x.group === 'pay') m[x.key] = x.name;
+  return m;
+}
+async function callinPrev(env, nowMs) {
+  const sites = callinSites(env), keys = Object.keys(sites);
+  try { await xSync(env, true); } catch (e) {}
+  try { await botSqlPrep(env); } catch (e) {}
+  const q = "SELECT site, type, page, ts FROM events WHERE ts >= ? AND ts <= ? AND site IN (" + keys.map(function () { return '?'; }).join(',') + ")"
+    + DASH_SKIP_SQL + BOT_SQL + " AND type IN (?) ORDER BY ts DESC LIMIT 1";
+  const from = new Date(nowMs - 30 * 60000).toISOString(), to = new Date(nowMs + 5000).toISOString();
+  let r = null;
+  for (const t of ['tel', 'view']) {   /* 전화 버튼 클릭을 먼저, 없으면 방문 */
+    r = await env.DB.prepare(q).bind(from, to, ...keys, t).first();
+    if (r) break;
+  }
+  if (!r) return '';
+  let pg = String(r.page || '/').split('?')[0];
+  try { pg = decodeURIComponent(pg); } catch (e) {}
+  if (pg.length > 60) pg = pg.slice(0, 60) + '…';
+  return (sites[r.site] || r.site) + ' ' + pg + ' ' + (r.type === 'tel' ? '전화 버튼' : '방문') + ' ' + callinHm(Date.parse(r.ts));
+}
+async function callinHandle(request, env, ctx) {
+  const J = function (o, s) { return new Response(JSON.stringify(o), { status: s || 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }); };
+  const url = new URL(request.url);
+  const KEY = (env && env.CALLIN_KEY) || '';
+  const given = request.headers.get('X-Callin-Key') || url.searchParams.get('k') || '';
+  if (!KEY || given.length !== KEY.length) return J({ ok: false }, 403);
+  let diff = 0; for (let i = 0; i < KEY.length; i++) diff |= KEY.charCodeAt(i) ^ given.charCodeAt(i);
+  if (diff) return J({ ok: false }, 403);
+  if (!env.DB) return J({ ok: false, error: 'no DB' }, 503);
+  /* 본문은 JSON 이 기본, 앱 설정에 따라 폼·쿼리로 와도 받는다 */
+  let b = {};
+  const raw = await request.text();
+  try { b = JSON.parse(raw); } catch (e) { try { b = Object.fromEntries(new URLSearchParams(raw)); } catch (e2) { b = {}; } }
+  if (!b || typeof b !== 'object') b = {};
+  const n = String(b.n || url.searchParams.get('n') || '').slice(0, 40);
+  const t = String(b.t || url.searchParams.get('t') || '').slice(0, 40);
+  const num = callinFmt(n), nd = num.replace(/[^0-9]/g, '');
+  const tests = String((env && env.CALLIN_TEST) || '').split(',').map(function (x) { return x.replace(/[^0-9]/g, ''); }).filter(Boolean);
+  const test = (nd === '01000000000' || tests.indexOf(nd) >= 0 || String(b.test || url.searchParams.get('test') || '') === '1') ? 1 : 0;
+  const nowMs = Date.now(), ts = new Date(nowMs).toISOString();
+  await callinTable(env);
+  const d = await env.DB.prepare("SELECT 1 FROM calls WHERE num = ? AND dup = 0 AND ts > ? LIMIT 1").bind(num, new Date(nowMs - CALLIN_DUP_MS).toISOString()).first();
+  const dup = d ? 1 : 0;
+  const ins = await env.DB.prepare("INSERT INTO calls (ts, num, t, test, dup, prev) VALUES (?,?,?,?,?,?)").bind(ts, num, t, test, dup, '').run();
+  const id = ins && ins.meta ? ins.meta.last_row_id : null;
+  if (dup) return J({ ok: true, dup: 1, test });
+  const task = (async function () {
+    let prev = '';
+    try { prev = await callinPrev(env, nowMs); } catch (e) { console.log('callin prev 실패', e && e.message); }
+    if (prev && id) { try { await env.DB.prepare("UPDATE calls SET prev = ? WHERE id = ?").bind(prev.slice(0, 200), id).run(); } catch (e) {} }
+    if (!env.TG_TOKEN || !env.TG_CHAT) return;
+    const L = ['📞 8282 수신 ' + num + ' ' + callinHm(nowMs) + (test ? ' [test]' : '')];
+    if (prev) L.push('직전: ' + prev);
+    const body = JSON.stringify({ chat_id: env.TG_CHAT, text: L.join('\n'), disable_web_page_preview: true });
+    for (let i = 0; i < 3; i++) {
+      let st = 0;
+      try {
+        const r = await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/sendMessage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+        if (r && r.ok) { let mid = ''; try { mid = ((await r.json()).result || {}).message_id; } catch (e) {} console.log('callin 텔레그램 ok msg=' + mid + (test ? ' test' : '')); return; }
+        st = r ? r.status : 0;
+      } catch (e) { st = -1; }
+      console.log('callin 텔레그램 실패 status=' + st + ' try=' + (i + 1));
+      if (i < 2) await new Promise(function (s) { setTimeout(s, 400 * (i + 1)); });
+    }
+  })();
+  if (ctx && ctx.waitUntil) ctx.waitUntil(task); else await task;
+  return J({ ok: true, dup: 0, test });
+}
+
 function toKr(sido,district,dong,grade,subject){
   return {
     sido: SIDO_MAP[sido]||sido,
@@ -9106,6 +9206,7 @@ th{color:#64748b;font-weight:600}
     <div class="chart v3c"><div class="chhead"><h3>오늘 어때? <span class="q">핵심 숫자 · 지난 같은 기간 대비</span></h3></div><div class="kpis" id="v3Kpi"></div></div>
     <div class="chart v3c"><div class="chhead"><h3>이번 달 목표 <span class="q">이번 달 목표 얼마나?</span></h3></div><div id="v3Gauge" class="v3gauge"></div></div>
   </div>
+  <div class="chart" id="callinBox"><div class="chhead"><h3>실제 수신 전화 <span class="q">8282로 실제 걸려 온 전화 · 결제 묶음 전화 버튼 클릭과 나란히</span></h3></div><div id="callinBody"><div class="chmuted">불러오는 중…</div></div></div>
   <div class="chart" id="srcBox">
     <div class="chhead"><h3>유입 한눈에 보기</h3>
       <div id="srcTabs">
@@ -9703,12 +9804,21 @@ var V3RL={today:['오늘(0시~지금)','어제 같은 시각까지'],yesterday:[
 function v3In(s){var g=SITE_GROUP[s];return !!g&&(!V3.grp||g===V3.grp);}
 function v3Post(o){o.pw=PW;return fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)}).then(function(r){return r.json();});}
 function v3Msg(ids,t){for(var i=0;i<ids.length;i++){var e=document.getElementById(ids[i]);if(e)e.innerHTML='<div class="chmuted">'+t+'</div>';}}
+/* 실제 수신 전화 칸 (2026-12-09) — 기간 버튼과 상관없이 오늘·7일·30일 고정. 시험 전화·2분 안 중복은 뺀다 */
+function callinLoad(){v3Post({op:'callin'}).then(function(d){var el=document.getElementById('callinBody');if(!el)return;
+  if(!d||!d.ok){el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';return;}
+  var W=[['today','오늘'],['d7','7일'],['d30','30일']],h='<table class="ctab" style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums"><tr><th style="text-align:left;padding:6px 8px">구분</th>';
+  for(var i=0;i<W.length;i++)h+='<th style="text-align:right;padding:6px 8px">'+W[i][1]+'</th>';
+  h+='</tr><tr><td style="padding:6px 8px;font-weight:700">📞 실제 수신 전화</td>';for(i=0;i<W.length;i++)h+='<td style="text-align:right;padding:6px 8px;font-size:20px;font-weight:900">'+(d.calls[W[i][0]]||0)+'</td>';
+  h+='</tr><tr><td style="padding:6px 8px;color:#64748b">전화 버튼 클릭(결제 묶음)</td>';for(i=0;i<W.length;i++)h+='<td style="text-align:right;padding:6px 8px;color:#64748b;font-size:16px;font-weight:700">'+(d.tel[W[i][0]]||0)+'</td>';
+  h+='</tr></table><div class="chmuted" style="margin-top:6px;font-size:12px">시험 전화 30일 '+(d.test||0)+'건 제외 · 마지막 실제 수신 '+(d.last?esc(new Date(Date.parse(d.last)+9*36e5).toISOString().slice(0,16).replace('T',' ')):'없음')+'</div>';
+  el.innerHTML=h;}).catch(function(){var el=document.getElementById('callinBody');if(el)el.innerHTML='<div class="chmuted">불러오지 못했습니다</div>';});}
 function v3Load(range){
   V3.range=range;var seq=++V3.seq;
   if(!V3.agg)v3Msg(['v3Kpi','v3Donut','v3Wf','v3Fun'],'불러오는 중…');
   v3Post({op:'v3',range:range}).then(function(d){if(seq!==V3.seq)return;V3.agg=d.ok?d:{err:1};v3Draw();})
     .catch(function(){if(seq===V3.seq){V3.agg={err:1};v3Draw();}});
-  if(!V3.bload){V3.bload=1;v3Msg(['v3Stk','v3Heat','v3Gauge'],'불러오는 중…');
+  if(!V3.bload){V3.bload=1;callinLoad();v3Msg(['v3Stk','v3Heat','v3Gauge'],'불러오는 중…');
     v3Post({op:'v3base'}).then(function(d){V3.base=d.ok?d:{err:1};V3.dm=null;V3.sdm=null;v3Draw();v3Spk();})
       .catch(function(){V3.base={err:1};v3Draw();});}
 }
@@ -12781,6 +12891,11 @@ const ALLCARE_WORKER = {
       const [__s, __t] = await indexnowGate(env, await request.text());
       return new Response(__t, { status: __s, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
     }
+    /* 실제 수신 전화 기록(휴대폰 앱이 보냄) — 앱 UA 가 막히지 않게 스크래퍼 차단보다 먼저 받는다. 위 callinHandle 주석 참고 */
+    if (new URL(request.url).pathname === '/api/callin' && request.method === 'POST') {
+      try { return await callinHandle(request, env, ctx); }
+      catch (e) { console.log('callin 실패', e && e.message); return new Response(JSON.stringify({ ok: false }), { status: 500, headers: { 'Content-Type': 'application/json' } }); }
+    }
     const __blk = blockScraper(request); if(__blk) return __blk;
     const url = new URL(request.url);
     const path = decodeURIComponent(url.pathname);
@@ -13303,6 +13418,22 @@ const ALLCARE_WORKER = {
             const days = [];
             for (let i = 0; i < 90; i++) days.push(new Date(s90 + i * DAY + 9*36e5).toISOString().slice(0, 10));
             return JR({ ok:true, op:'v3base', days, rows: (dq.results || []).map(r => [r.d, r.site, r.k, r.cnt]), heat: (hq.results || []).map(r => [r.site, r.w, r.h, r.t, r.cnt]) });
+          }
+          if (b.op === 'callin') {
+            /* 실제 수신 전화(calls, 시험·2분 안 중복 제외) vs 결제 묶음 전화 버튼 클릭 — 오늘(KST 0시~)·7일·30일 고정 */
+            const DAY = 864e5, nowMs = now.getTime(), kst0 = Math.floor((nowMs + 9*36e5) / DAY) * DAY - 9*36e5;
+            const iso = x => new Date(x).toISOString();
+            const W = [['today', kst0], ['d7', nowMs - 7*DAY], ['d30', nowMs - 30*DAY]];
+            await callinTable(env);
+            const keys = Object.keys(callinSites(env));
+            const out = { ok:true, op:'callin', calls:{}, tel:{}, test:0, last:'' };
+            for (const w of W) {
+              out.calls[w[0]] = ((await env.DB.prepare("SELECT COUNT(*) c FROM calls WHERE ts >= ? AND test = 0 AND dup = 0").bind(iso(w[1])).first()) || {}).c || 0;
+              out.tel[w[0]] = ((await env.DB.prepare("SELECT COUNT(*) c FROM events WHERE ts >= ?" + DASH_SKIP_SQL + BOT_SQL + GEO_SQL + " AND type = 'tel' AND site IN (" + keys.map(() => '?').join(',') + ")").bind(iso(w[1]), ...keys).first()) || {}).c || 0;
+            }
+            out.test = ((await env.DB.prepare("SELECT COUNT(*) c FROM calls WHERE ts >= ? AND test = 1").bind(iso(nowMs - 30*DAY)).first()) || {}).c || 0;
+            out.last = ((await env.DB.prepare("SELECT MAX(ts) m FROM calls WHERE test = 0").first()) || {}).m || '';
+            return new Response(JSON.stringify(out), { headers: { 'Content-Type':'application/json' } });
           }
           if (b.op === 'vdaily') {
             /* 방문 상세 맨 위 날짜별 그래프(2026-12-05) — 한 사이트, KST 하루 단위, 오늘 포함 7·30·90일.
