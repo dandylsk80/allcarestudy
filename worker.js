@@ -913,7 +913,7 @@ async function tgNotify(env, type, page, ref, ua, btn, qs) {
    - 본문은 JSON·폼·텍스트 무엇이든 받는다. n 필드가 있으면 먼저 보고, 없거나 번호가 아니면 본문·쿼리 전체에서 9~11자리 전화번호를 찾는다.
      본문에 [call_number]·{call_number} 같은 글자가 그대로 오면 앱 변수 설정 문제(varerr)로 표시하고 알림에 적는다.
    - 원인 확인용으로 컨텐츠 타입·본문 원문(앞 500자, 키 값은 지움)을 calls.ctype·raw 에 남긴다.
-   - 텔레그램: 수신 시각·번호·이 번호 이력·직전 30분 결제 묶음 사이트 활동(전화 버튼 클릭 우선, 없으면 방문)·오늘 몇 번째.
+   - 텔레그램: 수신 시각·번호·이 번호 이력·직전 60분 결제 묶음 사이트 활동(가장 가까운 1건 + 후보 n건, 10분 안 전화 버튼 클릭 우선)·오늘 몇 번째.
    - 같은 번호가 2분 안에 다시 오면 저장만 하고(dup=1) 알림은 한 번만.
    - 시험 번호: 010-0000-0000, 시크릿 CALLIN_TEST(쉼표로 여러 개, 저장소가 공개라 소스에 번호를 쓰지 않는다), test=1 → test=1 로 저장·알림에 [시험].
    - 매출 코드(/api/track)와 events 표는 건드리지 않는다(읽기만). */
@@ -982,25 +982,32 @@ async function callinTitle(domain, page) {
   }
   return dec.length > 50 ? dec.slice(0, 50) + '…' : dec;
 }
+/* 직전 활동 찾기 (2026-12-11 [28] 고침)
+   - 범위 30분 → CALLIN_WIN_MIN(60분). 12/9~12/11 "사이트 방문 없음" 28건 중 16건은 31~59분 전에 결제 사이트 방문이 있었는데 30분 밖이라 못 붙었다.
+   - 후보가 여럿이면 전화에 가장 가까운 1건을 보이고 "후보 n건"(방문자 수: 사이트+IP 기준)을 붙인다.
+     단 전화 버튼 클릭이 CALLIN_TEL_MIN(10분) 안에 있으면 더 가까운 방문이 있어도 클릭을 보인다(직접 증거).
+   - 대상: 8282 가 적힌 결제 10곳 + 따로 기록되는 결제 사이트(XSITE). 봇 거르기는 대시보드와 같다(DASH_SKIP_SQL·BOT_SQL). */
+const CALLIN_WIN_MIN = 60, CALLIN_TEL_MIN = 10;
 async function callinPrev(env, nowMs) {
   const sites = callinSites(env), keys = Object.keys(sites);
   try { await xSync(env, true); } catch (e) {}
   try { await botSqlPrep(env); } catch (e) {}
-  const q = "SELECT site, type, page, ts, source, keyword, device FROM events WHERE ts >= ? AND ts <= ? AND site IN (" + keys.map(function () { return '?'; }).join(',') + ")"
-    + DASH_SKIP_SQL + BOT_SQL + " AND type = ? ORDER BY ts DESC LIMIT 1";
-  const from = new Date(nowMs - 30 * 60000).toISOString(), to = new Date(nowMs + 5000).toISOString();
-  for (const t of ['tel', 'view']) {   /* 전화 버튼 클릭을 먼저, 없으면 방문 */
-    const r = await env.DB.prepare(q).bind(from, to, ...keys, t).first();
-    if (!r) continue;
-    const s = sites[r.site] || [r.site, ''];
-    return callinAct(t, s[0], await callinTitle(s[1], r.page), r.source, r.keyword, r.device, Date.parse(r.ts), nowMs);
-  }
-  return null;
+  const q = "SELECT site, type, page, ts, source, keyword, device, ip FROM events WHERE ts >= ? AND ts <= ? AND site IN (" + keys.map(function () { return '?'; }).join(',') + ")"
+    + DASH_SKIP_SQL + BOT_SQL + " AND type IN ('tel', 'view') ORDER BY ts DESC LIMIT 300";
+  const from = new Date(nowMs - CALLIN_WIN_MIN * 60000).toISOString(), to = new Date(nowMs + 5000).toISOString();
+  const rows = ((await env.DB.prepare(q).bind(from, to, ...keys).all()) || {}).results || [];
+  if (!rows.length) return null;
+  const who = {}; let n = 0;
+  rows.forEach(function (r, i) { const k = r.site + '|' + (r.ip || ('#' + i)); if (!who[k]) { who[k] = 1; n++; } });
+  const telCut = new Date(nowMs - CALLIN_TEL_MIN * 60000).toISOString();
+  const r = rows.find(function (x) { return x.type === 'tel' && x.ts >= telCut; }) || rows[0];
+  const s = sites[r.site] || [r.site, ''];
+  return callinAct(r.type === 'tel' ? 'tel' : 'view', s[0], await callinTitle(s[1], r.page), r.source, r.keyword, r.device, Date.parse(r.ts), nowMs, n);
 }
 /* 직전 활동 한 건을 알림용 조각으로(①활동 ②사이트 ③페이지 ④경로 ⑤기기·시각). callMs = 전화 온 시각, text = 한 줄 요약(calls.prev 저장용) */
 const CALLIN_NAME = { allpaystore: '올페이스토어', thecardpos: '더카드포스', danmalgi: '단말기닷컴', '24payshop': '24페이샵', '365posmall': '365포스몰',
   primeposkorea: '프라임포스코리아', primecardkorea: '프라임카드코리아', primepaykorea: '프라임페이코리아', primebizkorea: '프라임비즈코리아', primeshopkorea: '프라임샵코리아' };
-function callinAct(type, site, title, source, keyword, device, ms, callMs) {
+function callinAct(type, site, title, source, keyword, device, ms, callMs, cand) {
   const kw = String(keyword || '').trim().slice(0, 30);
   const SN = { naver: '네이버', daum: '다음', google: '구글', bing: 'Bing' };
   let route;
@@ -1012,7 +1019,7 @@ function callinAct(type, site, title, source, keyword, device, ms, callMs) {
   const dev = /mobile|모바일/i.test(dv) ? '모바일' : /pc/i.test(dv) ? 'PC' : /tablet|태블릿/i.test(dv) ? '태블릿' : '기기 모름';
   const ago = Math.max(0, Math.round(((callMs || ms) - ms) / 60000));
   const o = {
-    act: (type === 'tel' ? '전화 버튼 클릭' : '방문') + ' (전화 ' + (ago < 1 ? '1분 안' : ago + '분 전') + ')' + (ago > 5 ? ' · 같은 사람인지 불확실' : ''),
+    act: (type === 'tel' ? '전화 버튼 클릭' : '방문') + ' (전화 ' + (ago < 1 ? '1분 안' : ago + '분 전') + ')' + (ago > 5 ? ' · 같은 사람인지 불확실' : '') + (cand > 1 ? ' · 후보 ' + cand + '건' : ''),
     site: CALLIN_NAME[site] || site, page: title, route: route, dev: dev + ' · ' + callinHm(ms)
   };
   o.text = [o.act, o.site, o.page, o.route, o.dev].join(' / ');
@@ -1075,7 +1082,11 @@ async function callinHandle(request, env, ctx) {
     const sim = test ? pick('sim') : '';
     if (sim === 'tel') prev = callinAct('tel', 'primecardkorea', await callinTitle('primecardkorea.com', '/card-terminal/'), 'daum', '카드단말기 <렌탈> & 설치', 'mobile', nowMs - 2 * 60000, nowMs);
     else if (sim === 'view') prev = callinAct('view', 'danmalgi', await callinTitle('danmalgi.com', '/r/busangwangyeoksi-haeundaegu-bansong2dong'), 'naver', '', 'pc', nowMs - 8 * 60000, nowMs);
-    else { try { prev = await callinPrev(env, nowMs); } catch (e) { console.log('callin prev 실패', e && e.message); } }
+    else {
+      /* 시험 전용: test 건에 at=ISO 시각을 주면 그 시각에 전화가 온 것처럼 직전 활동을 찾는다(과거 통화 재현용, 저장·알림 시각은 지금) */
+      const atMs = test ? Date.parse(pick('at')) : NaN;
+      try { prev = await callinPrev(env, isNaN(atMs) ? nowMs : atMs); } catch (e) { console.log('callin prev 실패', e && e.message); }
+    }
     let nth = 0;
     try { nth = ((await env.DB.prepare("SELECT COUNT(*) c FROM calls WHERE dup = 0 AND test = ? AND ts >= ? AND ts <= ?").bind(test, kst0, ts).first()) || {}).c || 0; } catch (e) {}
     if (prev && id) { try { await env.DB.prepare("UPDATE calls SET prev = ? WHERE id = ?").bind(prev.text.slice(0, 300), id).run(); } catch (e) {} }
