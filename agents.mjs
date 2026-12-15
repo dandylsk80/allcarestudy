@@ -10,12 +10,33 @@ import { COMPANY_ICON_PNG } from './company-icons.mjs';
      컴퓨터의 채널(sites-tools/agentlog/inbox-channel.mjs)이 /api/agentlog {ev:'inbox-claim'} 으로 한 건씩 가져가고(먼저 온 컴퓨터만),
      {ev:'inbox-update', id, status: doing|done|decide, result} 로 상태·결과 한 줄을 돌려준다. */
 
+/* 대시보드 공통 탭 줄(2026-12-15 지시 #9): 나의 회사(/dashboard) · 통계(/dashboard/stats) · 검색 노출(/dashboard/search).
+   세 화면의 CSS 클래스와 겹치지 않게 인라인 style 만 쓴다. 백슬래시·백틱 금지(템플릿 리터럴 안에 들어감). */
+export function dashTabs(active) {
+  const T = [['company', '/dashboard', '나의 회사'], ['stats', '/dashboard/stats', '통계'], ['search', '/dashboard/search', '검색 노출·색인']];
+  return '<nav aria-label="대시보드 탭" style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;padding:4px;background:#e2e8f0;border-radius:12px;width:fit-content;max-width:100%">' +
+    T.map(function (t) {
+      const on = t[0] === active;
+      return '<a href="' + t[1] + '"' + (on ? ' aria-current="page"' : '') + ' style="display:inline-flex;align-items:center;min-height:36px;padding:6px 14px;border-radius:9px;font-size:14px;font-weight:800;text-decoration:none;' +
+        (on ? 'background:#fff;color:#4338ca;box-shadow:0 1px 3px rgba(15,23,42,.12)' : 'color:#475569') + '">' + t[2] + '</a>';
+    }).join('') + '</nav>';
+}
+
 export const AGENT_LIST = [
   ['main', '메인팀'], ['planner', '기획팀'], ['analyst', '분석팀'],
   ['design', '디자인팀'], ['marketing', '마케팅팀'], ['scout', '스킬팀']
 ];
 const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
-export const INBOX_STATUS = { sent: '대기', taken: '받음', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
+export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞 일 뒤)', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
+const CHAT_MAX_TEXT = 300, CHAT_KEEP = 2000;
+/* 메인팀 보고(채팅) 한 줄 — agent_chat 표가 없으면 조용히 넘어간다(지시·기록 처리는 막지 않음) */
+async function chatAdd(env, who, inboxId, text, pc, test) {
+  try {
+    await env.DB.prepare('INSERT INTO agent_chat (ts, pc, who, inbox_id, text, test) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
+      .bind(Date.now(), pc || '', who, inboxId || null, clean(text, CHAT_MAX_TEXT), test ? 1 : 0).run();
+    if (Math.random() < 0.02) await env.DB.prepare('DELETE FROM agent_chat WHERE id <= (SELECT id FROM agent_chat ORDER BY id DESC LIMIT 1 OFFSET ?1)').bind(CHAT_KEEP).run();
+  } catch (e) {}
+}
 const INBOX_MAX_TEXT = 500, INBOX_MAX_OPEN = 20;
 const KEEP_ROWS = 3000;
 const WORKING_MAX_MS = 3 * 3600 * 1000; // 시작 기록만 있고 3시간 넘게 끝 기록이 없으면 '쉬는 중'으로 본다
@@ -71,6 +92,13 @@ async function handleLog(request, env) {
       .bind(pc, now).first();
     return J({ ok: true, item: r || null, pc: pc });
   }
+  /* 메인팀 보고 한 줄(채널 도구 inbox_say) */
+  if (b.ev === 'say') {
+    const text = clean(b.text, CHAT_MAX_TEXT);
+    if (!text) return J({ ok: false, error: 'text' }, 400);
+    await chatAdd(env, 'main', num(b.inbox_id), text, pc, test);
+    return J({ ok: true });
+  }
   /* 지시함 — 가져간 컴퓨터만 상태를 바꿀 수 있다. 진행 중·끝·결정 필요는 담당 기록(메인)에도 한 줄 남긴다 */
   if (b.ev === 'inbox-update') {
     const id = num(b.id), st = INBOX_STATUS[b.status] ? b.status : '';
@@ -78,9 +106,14 @@ async function handleLog(request, env) {
     const cur = await env.DB.prepare('SELECT id, text, pc, status, taken_ts, test FROM agent_inbox WHERE id = ?1').bind(id).first();
     if (!cur) return J({ ok: false, error: 'none' }, 404);
     if (cur.pc !== pc) return J({ ok: false, error: 'other pc' }, 409);
+    if (cur.status === 'cancel') return J({ ok: false, error: 'cancelled' }, 409);
     const result = clean(b.result, 100), fin = st === 'done' || st === 'decide';
     await env.DB.prepare('UPDATE agent_inbox SET status = ?1, result = CASE WHEN ?2 = \'\' THEN result ELSE ?2 END, done_ts = CASE WHEN ?3 = 1 THEN ?4 ELSE done_ts END WHERE id = ?5')
       .bind(st, result, fin ? 1 : 0, now, id).run();
+    if (cur.status !== st) {
+      const lb = '지시 #' + id + ' ';
+      await chatAdd(env, 'main', id, st === 'doing' ? lb + '시작했어요.' : st === 'wait' ? lb + '앞 일이 끝나면 이어서 할게요.' + (result ? ' (' + result + ')' : '') : st === 'done' ? lb + '끝났어요. ' + result : st === 'decide' ? lb + '결정이 필요해요. ' + result : lb + st, pc, cur.test);
+    }
     if (st === 'doing' || fin) {
       await env.DB.prepare('INSERT INTO agent_log (ts, pc, agent, ev, aid, title, result, start_ts, dur_ms, test) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)')
         .bind(now, pc, 'main', fin ? 'end' : 'start', 'inbox-' + id, clean('지시 #' + id + ' ' + cur.text, 100), fin ? (st === 'decide' ? '결정 필요: ' : '') + result : '', cur.taken_ts || null, fin && cur.taken_ts ? now - cur.taken_ts : null, cur.test ? 1 : 0).run();
@@ -100,6 +133,15 @@ async function handleLog(request, env) {
   return J({ ok: true });
 }
 
+async function chatRows(env, after) {
+  try {
+    const r = after
+      ? await env.DB.prepare('SELECT id, ts, who, inbox_id, text, pc, test FROM agent_chat WHERE id > ?1 ORDER BY id LIMIT 100').bind(after).all()
+      : await env.DB.prepare('SELECT * FROM (SELECT id, ts, who, inbox_id, text, pc, test FROM agent_chat ORDER BY id DESC LIMIT 60) ORDER BY id').all();
+    return ((r && r.results) || []).map(function (x) { return { id: x.id, ts: x.ts, who: x.who, inbox_id: x.inbox_id, text: x.text || '', pc: x.pc ? (PC_LABEL[x.pc] || x.pc) : '', test: !!x.test }; });
+  } catch (e) { return []; }
+}
+
 export async function agentsData(env) {
   const now = Date.now();
   const rs = await env.DB.prepare('SELECT id, ts, pc, agent, ev, aid, title, result, start_ts, dur_ms, test FROM agent_log ORDER BY ts DESC, id DESC LIMIT 400').all();
@@ -108,17 +150,18 @@ export async function agentsData(env) {
     const mine = rows.filter(function (r) { return r.agent === a[0]; });
     const last = mine[0] || null;
     let working = false, doing = null;
-    /* 끝 기록이 없는 가장 최근 시작 = 지금 하는 일 */
-    const ended = {};
+    /* 끝 기록이 없는 시작 = 지금 하는 일(동시에 여러 건일 수 있음, 최근 것이 먼저) */
+    const ended = {}, works = [];
     for (const r of mine) {
       const id = r.aid || ('#' + r.id);
       if (r.ev === 'end') { ended[id] = 1; continue; }
-      if (r.ev === 'start' && !ended[id] && now - r.ts < WORKING_MAX_MS) { working = true; doing = r; break; }
+      if (r.ev === 'start' && !ended[id] && now - r.ts < WORKING_MAX_MS) { ended[id] = 1; works.push({ title: r.title || '', since: r.ts, pc: PC_LABEL[r.pc] || r.pc }); }
     }
+    if (works.length) { working = true; doing = { title: works[0].title, ts: works[works.length - 1].since }; }
     let lastTitle = '';
     for (const r of mine) { if (r.title) { lastTitle = r.title; break; } }
     return {
-      agent: a[0], label: a[1], working: working,
+      agent: a[0], label: a[1], working: working, works: works.slice(0, 5),
       title: working ? (doing.title || lastTitle) : lastTitle,
       result: last && last.ev === 'end' ? (last.result || '') : '',
       since: working ? doing.ts : null,
@@ -141,7 +184,8 @@ export async function agentsData(env) {
   const inbox = ((ir && ir.results) || []).map(function (r) {
     return { q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
   });
-  return { ok: true, now: now, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox };
+  const chat = await chatRows(env, null);
+  return { ok: true, now: now, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
 }
 
 /* 라우터: 처리했으면 Response, 아니면 null */
@@ -163,16 +207,19 @@ export async function agentsRoute(request, env, path) {
         const open = await env.DB.prepare("SELECT COUNT(*) n FROM agent_inbox WHERE status IN ('sent','taken','doing')").first();
         if (open && open.n >= INBOX_MAX_OPEN) return J({ ok: false, error: '끝나지 않은 지시가 너무 많습니다' });
         const r = await env.DB.prepare("INSERT INTO agent_inbox (ts, text, status, test) VALUES (?1, ?2, 'sent', 0) RETURNING id").bind(Date.now(), text).first();
+        if (r) await chatAdd(env, 'me', r.id, text, '', 0);
         return J({ ok: true, id: r && r.id });
       }
       /* 지시 취소: 아직 컴퓨터가 가져가지 않은 '대기'만 취소할 수 있다(2026-12-15 지시 #4) */
       if (b.op === 'cancel') {
         const id = num(b.id);
         if (!id) return J({ ok: false, error: '지시 번호가 없습니다' });
-        const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel', done_ts = ?1 WHERE id = ?2 AND status = 'sent' RETURNING id").bind(Date.now(), id).first();
-        if (!r) return J({ ok: false, error: '이미 컴퓨터가 가져가서 취소할 수 없습니다' });
+        const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel', done_ts = ?1 WHERE id = ?2 AND status IN ('sent', 'wait') RETURNING id").bind(Date.now(), id).first();
+        if (!r) return J({ ok: false, error: '이미 시작해서 취소할 수 없습니다' });
+        await chatAdd(env, 'me', id, '지시 #' + id + ' 취소', '', 0);
         return J({ ok: true, id: r.id });
       }
+      if (b.op === 'chat') return J({ ok: true, chat: await chatRows(env, num(b.after)) });
       return J(await agentsData(env));
     } catch (e) { return J({ ok: false, error: 'server' }); }
   }
@@ -184,7 +231,7 @@ export async function agentsRoute(request, env, path) {
   if (path === '/dashboard/company/manifest.webmanifest') {
     return new Response(JSON.stringify({
       name: '나의 회사', short_name: '나의 회사', lang: 'ko', id: '/dashboard/company',
-      start_url: '/dashboard/company', scope: '/dashboard/company', display: 'standalone',
+      start_url: '/dashboard', scope: '/dashboard', display: 'standalone',
       background_color: '#f1f5f9', theme_color: '#4338ca',
       icons: [
         { src: '/dashboard/company/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
@@ -198,7 +245,7 @@ export async function agentsRoute(request, env, path) {
     const bin = Uint8Array.from(atob(COMPANY_ICON_PNG[__im[1]]), c => c.charCodeAt(0));
     return new Response(bin, { headers: { 'Content-Type': 'image/png', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'public, max-age=604800' } });
   }
-  if (path === '/dashboard/company' || path === '/dashboard/company/') {
+  if (path === '/dashboard' || path === '/dashboard/' || path === '/dashboard/company' || path === '/dashboard/company/') {
     return new Response(AGENTS_PAGE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' } });
   }
   return null;
@@ -287,7 +334,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ag-ev.s{background:#eff6ff;color:#1d4ed8}
 .ag-ev.e{background:#f0fdf4;color:#15803d}
 .ag-lt{color:#1e293b;overflow-wrap:anywhere}
-.ag-lr{color:#475569;overflow-wrap:anywhere}
+.ag-lr{color:#0f172a;font-weight:600;overflow-wrap:anywhere}
+.ag-lr:not(:empty){background:#ecfdf5;border-left:3px solid #16a34a;border-radius:6px;padding:3px 8px}
 .ag-lr .ag-dur{color:#0f172a;font-weight:700;white-space:nowrap;margin-right:6px}
 .ag-row.test{background:#fffdf5}
 .ag-logempty{padding:18px 14px;font-size:13px;color:#94a3b8}
@@ -318,6 +366,27 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ib-st{font-size:11px;font-weight:700;border-radius:999px;padding:0 9px;line-height:20px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
 .ib-st.sent{background:#f1f5f9;color:#475569}
 .ib-st.taken{background:#dbeafe;color:#1d4ed8}
+.ib-st.wait{background:#fef3c7;color:#92400e}
+/* 메인팀 보고(채팅) */
+.ch-box{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:12px;height:340px;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px}
+.ch-empty{margin:auto;font-size:13px;color:#94a3b8;text-align:center}
+.ch-row{display:flex;flex-direction:column;max-width:82%}
+.ch-row.main{align-self:flex-start}.ch-row.me{align-self:flex-end;align-items:flex-end}
+.ch-who{font-size:12px;font-weight:800;color:#334155;margin:0 4px 3px;display:flex;align-items:center;gap:6px}
+.ch-who i{width:20px;height:20px;border-radius:50%;background:#334155;color:#fff;font-style:normal;font-size:11px;display:inline-flex;align-items:center;justify-content:center}
+.ch-b{font-size:15px;line-height:1.55;padding:9px 13px;border-radius:16px;overflow-wrap:anywhere;white-space:pre-line}
+.ch-row.main .ch-b{background:#eef2ff;color:#1e1b4b;border-top-left-radius:4px}
+.ch-row.me .ch-b{background:#4338ca;color:#fff;border-top-right-radius:4px}
+.ch-b .ch-id{font-size:12px;font-weight:800;opacity:.7;margin-right:6px}
+.ch-t{font-size:11px;color:#94a3b8;margin:3px 6px 0}
+.ch-new{animation:chin .35s ease-out}
+@keyframes chin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.ch-new{animation:none}}
+/* 팀 카드 동시 작업 */
+.ag-works{list-style:none;display:flex;flex-direction:column;gap:5px;margin-top:2px}
+.ag-works li{font-size:13px;font-weight:600;color:#1e293b;background:rgba(255,255,255,.7);border:1px solid rgba(15,23,42,.08);border-radius:8px;padding:5px 8px;overflow-wrap:anywhere}
+.ag-works li span{font-size:11px;font-weight:700;color:#15803d;margin-right:6px}
+.ag-multi{font-size:11px;font-weight:800;color:#fff;background:#16a34a;border-radius:999px;padding:1px 8px}
 .ib-st.doing{background:#dcfce7;color:#15803d}
 .ib-st.doing .ag-dot{animation:agp 1.6s ease-in-out infinite}
 .ib-st.done{background:#166534;color:#fff}
@@ -349,7 +418,7 @@ body{padding:10px}
 .ag-row.hd{display:none}
 .ag-row{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"who t ev" "lt lt lt" "lr lr lr";gap:3px 8px;padding:10px 12px}
 .ag-row .ag-t{grid-area:t;font-size:12px}.ag-row .ag-who{grid-area:who}.ag-row .ag-ev{grid-area:ev;justify-self:end}
-.ag-row .ag-lt{grid-area:lt}.ag-row .ag-lr{grid-area:lr;font-size:12px}
+.ag-row .ag-lt{grid-area:lt}.ag-row .ag-lr{grid-area:lr;font-size:13px}
 .ag-row .ag-lr:empty{display:none}
 .ib-box{padding:10px}
 .ib-box textarea{font-size:16px;min-height:84px}
@@ -370,8 +439,9 @@ body{padding:10px}
   <p id="err" class="err" style="display:none">비밀번호가 맞지 않습니다</p>
 </div>
 <div id="main" class="ag-wrap" style="display:none">
+  ${dashTabs('company')}
   <div class="ag-top">
-    <h1><a href="/dashboard">← 대시보드</a>나의 회사</h1>
+    <h1>나의 회사</h1>
     <div class="ag-ref"><span id="refAt"></span><button id="refBtn" type="button">지금 새로고침</button></div>
   </div>
   <div id="msg" class="ag-msg" style="display:none"></div>
@@ -385,7 +455,8 @@ body{padding:10px}
       <p id="ibErr" class="ib-err" style="display:none"></p>
     </div>
   </section>
-  <section class="ag-sec"><h2>보낸 지시 <small>최근 3건이 보이고 20건까지 상자 안에서 스크롤, 새 것이 위. 작업 중에 보낸 지시는 대기로 두었다가 지금 일이 끝나면 보낸 순서대로 하나씩 처리합니다</small></h2><div id="inbox" class="ib-list"></div><div id="ibHint" class="ag-scrollhint" style="display:none">↕ 상자 안을 스크롤하면 지난 지시가 보입니다</div></section>
+  <section class="ag-sec"><h2>보낸 지시 <small>최근 5건이 보이고 20건까지 상자 안에서 스크롤, 새 것이 위. 다른 사이트 일은 동시에(최대 3건), 같은 사이트이거나 앞 일 결과가 필요하면 "대기(앞 일 뒤)"로 두었다가 차례로 처리합니다</small></h2><div id="inbox" class="ib-list"></div><div id="ibHint" class="ag-scrollhint" style="display:none">↕ 상자 안을 스크롤하면 지난 지시가 보입니다</div></section>
+  <section class="ag-sec"><h2>메인팀 보고 <small>메인팀이 진행 상황을 바로바로 알려 드립니다. 5초마다 새로 읽음</small></h2><div id="chat" class="ch-box" aria-live="polite"></div></section>
   <section class="ag-sec"><h2>팀 <small>지금 어느 팀이 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
   <section class="ag-sec"><h2>작업목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec"><h2>최근 기록 <small>최근 5줄이 보이고 50줄까지 상자 안에서 스크롤, 새 기록이 위</small></h2><div id="log" class="ag-log"></div><div id="logHint" class="ag-scrollhint" style="display:none">↕ 상자 안을 스크롤하면 지난 기록이 보입니다</div></section>
@@ -410,9 +481,13 @@ function card(c,now){
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
   var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':'off'));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':'쉬는 중'));st.appendChild(b);
   if(c.working&&c.since){var sp=span(now-c.since);st.appendChild(el('span','ag-el',sp?sp+'째':'방금 시작'));}
+  var wk=c.works||[];if(wk.length>1)st.appendChild(el('span','ag-multi','동시에 '+wk.length+'건'));
   w.appendChild(st);
   if(!c.last_ts&&!c.title){w.appendChild(el('div','ag-none','아직 기록이 없습니다'));return w;}
-  var bx=el('div');bx.appendChild(el('div','ag-k',c.working?'하고 있는 일':'마지막 일'));bx.appendChild(el('div','ag-title',c.title||'(제목 없음)'));w.appendChild(bx);
+  var bx=el('div');bx.appendChild(el('div','ag-k',c.working?'하고 있는 일':'마지막 일'));
+  if(wk.length>1){var ul=el('ul','ag-works');wk.forEach(function(x){var li=el('li');var sp2=span(now-x.since);li.appendChild(el('span',null,sp2?sp2+'째':'방금'));li.appendChild(document.createTextNode(x.title||'(제목 없음)'));ul.appendChild(li);});bx.appendChild(ul);}
+  else bx.appendChild(el('div','ag-title',c.title||'(제목 없음)'));
+  w.appendChild(bx);
   if(!c.working&&c.result)w.appendChild(el('div','ag-res','결과: '+c.result));
   var f=el('div','ag-foot');var t=el('span');t.appendChild(el('b',null,ago(now-c.last_ts)));t.appendChild(document.createTextNode(' '+kst(c.last_ts)));f.appendChild(t);
   if(c.pc)f.appendChild(el('span',null,c.pc));w.appendChild(f);
@@ -436,19 +511,39 @@ function logRow(r){
   if(r.result)lr.appendChild(document.createTextNode(r.result));
   w.appendChild(lr);return w;
 }
-var IB_LABEL={sent:'대기',taken:'받음',doing:'진행 중',done:'끝',decide:'결정 필요',cancel:'취소'};
-var IB_SHOW=3,LOG_SHOW=5,IB_LAST=[];
+var IB_LABEL={sent:'대기',taken:'받음',wait:'대기(앞 일 뒤)',doing:'진행 중',done:'끝',decide:'결정 필요',cancel:'취소'};
+var IB_SHOW=5,LOG_SHOW=5,IB_LAST=[];
 /* 목록 상자 높이를 앞 n개 줄 높이에 맞추고 나머지는 상자 안에서 스크롤 */
 function fitRows(box,n,skip){var k=box.children,h=0,c=0;for(var i=0;i<k.length;i++){if(skip&&k[i].className.indexOf(skip)>=0){h+=k[i].offsetHeight;continue;}if(c>=n)break;h+=k[i].offsetHeight;c++;}var more=k.length-(skip&&k[0]&&k[0].className.indexOf(skip)>=0?1:0)>n;box.style.maxHeight=more?(h+2)+'px':'';return more;}
 function ibCancel(id,btn){
-  if(!confirm('지시 #'+id+'을(를) 취소할까요? 컴퓨터가 아직 가져가지 않은 지시만 취소됩니다.'))return;
+  if(!confirm('지시 #'+id+'을(를) 취소할까요? 아직 시작하지 않은 지시만 취소됩니다.'))return;
   btn.disabled=true;
   fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'cancel',id:id})}).then(function(r){return r.json();}).then(function(d){
     if(!d.ok){alert(d.error||'취소하지 못했습니다');}
     load();
   }).catch(function(){alert('서버에 연결하지 못했습니다');btn.disabled=false;});
 }
-function ibOpen(x){return x.status==='sent'||x.status==='taken'||x.status==='doing';}
+var CH_LAST=0,CH_T=null;
+function chRow(m,isNew){
+  var r=el('div','ch-row '+(m.who==='me'?'me':'main')+(isNew?' ch-new':''));
+  if(m.who!=='me'){var wh=el('div','ch-who');wh.appendChild(el('i',null,'메'));wh.appendChild(document.createTextNode('메인팀'+(m.pc?' · '+m.pc:'')));r.appendChild(wh);}
+  var b=el('div','ch-b');if(m.inbox_id&&m.who==='me')b.appendChild(el('span','ch-id','#'+m.inbox_id));b.appendChild(document.createTextNode(m.text||''));r.appendChild(b);
+  r.appendChild(el('div','ch-t',kst(m.ts)+(m.test?' · 시험':'')));return r;
+}
+function renderChat(arr,append){
+  var box=document.getElementById('chat');if(!box)return;arr=arr||[];
+  var near=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+  if(!append){box.textContent='';CH_LAST=0;}
+  if(!append&&!arr.length){box.appendChild(el('div','ch-empty','아직 보고가 없습니다. 지시를 보내면 메인팀이 여기로 진행 상황을 알려 드립니다.'));return;}
+  if(append&&arr.length){var e=box.querySelector('.ch-empty');if(e)box.removeChild(e);}
+  arr.forEach(function(m){if(m.id<=CH_LAST)return;box.appendChild(chRow(m,append));CH_LAST=m.id;});
+  if(!append||near||arr.length&&arr[arr.length-1].who==='me')box.scrollTop=box.scrollHeight;
+}
+function chatPoll(){clearTimeout(CH_T);CH_T=setTimeout(function(){
+  if(!PW||document.hidden){chatPoll();return;}
+  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'chat',after:CH_LAST})}).then(function(r){return r.json();}).then(function(d){if(d.ok&&d.chat&&d.chat.length)renderChat(d.chat,true);chatPoll();}).catch(function(){chatPoll();});
+},5000);}
+function ibOpen(x){return x.status==='sent'||x.status==='taken'||x.status==='wait'||x.status==='doing';}
 function ibItem(x){
   var st=IB_LABEL[x.status]?x.status:'sent';
   var w=el('div','ib-item '+st+(ibOpen(x)?' open':'')+(x.test?' test':''));
@@ -461,9 +556,9 @@ function ibItem(x){
   if(st==='sent'&&x.q)meta.appendChild(el('span','ib-q',x.q+'번째'));
   meta.appendChild(el('span',null,kst(x.ts)+' 보냄'));
   if(x.pc)meta.appendChild(el('span','ib-pc',x.pc+'에서 처리'));
-  else if(st==='sent')meta.appendChild(el('span',null,x.q>1?'앞 지시가 끝나면 차례로 처리':'지금 일이 끝나면 처리'));
+  else if(st==='sent')meta.appendChild(el('span',null,x.q>1?'앞 지시를 컴퓨터가 가져간 뒤 차례로':'곧 컴퓨터가 가져갑니다'));
   else if(st==='cancel')meta.appendChild(el('span',null,'취소함'));
-  if(st==='sent'&&x.id!=null){var cb=el('button','ib-cancel','취소');cb.type='button';cb.onclick=function(){ibCancel(x.id,cb);};meta.appendChild(cb);}
+  if((st==='sent'||st==='wait')&&x.id!=null){var cb=el('button','ib-cancel','취소');cb.type='button';cb.onclick=function(){ibCancel(x.id,cb);};meta.appendChild(cb);}
   m.appendChild(meta);
   var fin=st==='done'||st==='decide';
   if(fin||x.result){
@@ -486,6 +581,7 @@ function renderInbox(arr){
 function render(d){
   var now=Number(d.now)||Date.now();
   renderInbox(d.inbox);
+  if(!CH_LAST)renderChat(d.chat,false);else renderChat(d.chat,true);chatPoll();
   var cs=document.getElementById('cards');cs.textContent='';(d.cards||[]).forEach(function(c){cs.appendChild(card(c,now));});
   var t=d.tasks||{};var cl=document.getElementById('cols');cl.textContent='';
   cl.appendChild(col('wait','대기',t.wait));cl.appendChild(col('doing','진행 중',t.doing));cl.appendChild(col('done','완료 (최근 10)',t.done));cl.appendChild(col('decide','결정 필요',t.decide));
