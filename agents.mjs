@@ -15,7 +15,7 @@ export const AGENT_LIST = [
   ['design', '디자인'], ['marketing', '마케팅'], ['scout', '스킬 추천']
 ];
 const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
-export const INBOX_STATUS = { sent: '보냄', taken: '받음', doing: '진행 중', done: '끝', decide: '결정 필요' };
+export const INBOX_STATUS = { sent: '대기', taken: '받음', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
 const INBOX_MAX_TEXT = 500, INBOX_MAX_OPEN = 20;
 const KEEP_ROWS = 3000;
 const WORKING_MAX_MS = 3 * 3600 * 1000; // 시작 기록만 있고 3시간 넘게 끝 기록이 없으면 '쉬는 중'으로 본다
@@ -74,7 +74,7 @@ async function handleLog(request, env) {
   /* 지시함 — 가져간 컴퓨터만 상태를 바꿀 수 있다. 진행 중·끝·결정 필요는 담당 기록(메인)에도 한 줄 남긴다 */
   if (b.ev === 'inbox-update') {
     const id = num(b.id), st = INBOX_STATUS[b.status] ? b.status : '';
-    if (!id || !st || st === 'sent') return J({ ok: false, error: 'id/status' }, 400);
+    if (!id || !st || st === 'sent' || st === 'cancel') return J({ ok: false, error: 'id/status' }, 400);
     const cur = await env.DB.prepare('SELECT id, text, pc, status, taken_ts, test FROM agent_inbox WHERE id = ?1').bind(id).first();
     if (!cur) return J({ ok: false, error: 'none' }, 404);
     if (cur.pc !== pc) return J({ ok: false, error: 'other pc' }, 409);
@@ -135,8 +135,11 @@ export async function agentsData(env) {
   const tr = await env.DB.prepare('SELECT v, ts, pc FROM agent_tasks WHERE k = ?1').bind('list').first();
   if (tr) { try { tasks = JSON.parse(tr.v); } catch (e) {} tasksTs = tr.ts; tasksPc = PC_LABEL[tr.pc] || tr.pc; }
   const ir = await env.DB.prepare('SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test FROM agent_inbox ORDER BY id DESC LIMIT 20').all();
+  /* 대기 순서: 아직 안 가져간 지시(sent)를 오래된 것부터 1, 2, 3… (컴퓨터는 이 순서대로 한 건씩 가져간다) */
+  const qr = await env.DB.prepare("SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id").all();
+  const qpos = {}; ((qr && qr.results) || []).forEach(function (r, i) { qpos[r.id] = i + 1; });
   const inbox = ((ir && ir.results) || []).map(function (r) {
-    return { id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
+    return { q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
   });
   return { ok: true, now: now, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox };
 }
@@ -161,6 +164,14 @@ export async function agentsRoute(request, env, path) {
         if (open && open.n >= INBOX_MAX_OPEN) return J({ ok: false, error: '끝나지 않은 지시가 너무 많습니다' });
         const r = await env.DB.prepare("INSERT INTO agent_inbox (ts, text, status, test) VALUES (?1, ?2, 'sent', 0) RETURNING id").bind(Date.now(), text).first();
         return J({ ok: true, id: r && r.id });
+      }
+      /* 지시 취소: 아직 컴퓨터가 가져가지 않은 '대기'만 취소할 수 있다(2026-12-15 지시 #4) */
+      if (b.op === 'cancel') {
+        const id = num(b.id);
+        if (!id) return J({ ok: false, error: '지시 번호가 없습니다' });
+        const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel', done_ts = ?1 WHERE id = ?2 AND status = 'sent' RETURNING id").bind(Date.now(), id).first();
+        if (!r) return J({ ok: false, error: '이미 컴퓨터가 가져가서 취소할 수 없습니다' });
+        return J({ ok: true, id: r.id });
       }
       return J(await agentsData(env));
     } catch (e) { return J({ ok: false, error: 'server' }); }
@@ -309,6 +320,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ib-st.doing .ag-dot{animation:agp 1.6s ease-in-out infinite}
 .ib-st.done{background:#166534;color:#fff}
 .ib-st.decide{background:#ffedd5;color:#c2410c}
+.ib-st.cancel{background:#f1f5f9;color:#94a3b8;text-decoration:line-through}
+.ib-q{font-size:12px;font-weight:800;color:#4338ca;background:#eef2ff;border-radius:6px;padding:1px 8px}
+.ib-cancel{margin-left:auto;background:#fff;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:700;border-radius:8px;padding:6px 12px;min-height:32px;cursor:pointer}
+.ib-cancel:hover{background:#fef2f2}.ib-cancel:disabled{opacity:.5;cursor:default}
 .ib-pc{color:#334155;font-weight:600}
 .ib-res{font-size:13px;color:#334155;margin-top:6px;padding:6px 10px;background:#f8fafc;border-radius:8px;overflow-wrap:anywhere}
 .ib-res b{color:#166534;margin-right:6px;white-space:nowrap}
@@ -368,7 +383,7 @@ body{padding:10px}
       <p id="ibErr" class="ib-err" style="display:none"></p>
     </div>
   </section>
-  <section class="ag-sec"><h2>보낸 지시 <small>최근 20건, 새 것이 위</small></h2><div id="inbox" class="ib-list"></div></section>
+  <section class="ag-sec"><h2>보낸 지시 <small>최근 20건, 새 것이 위. 작업 중에 보낸 지시는 대기로 두었다가 지금 일이 끝나면 보낸 순서대로 하나씩 처리합니다</small></h2><div id="inbox" class="ib-list"></div></section>
   <section class="ag-sec"><h2>담당 <small>지금 누가 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
   <section class="ag-sec"><h2>작업목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec"><h2>최근 기록 <small>새 기록이 위, 최근 50줄</small></h2><div id="log" class="ag-log"></div></section>
@@ -416,8 +431,16 @@ function logRow(r){
   if(r.result)lr.appendChild(document.createTextNode(r.result));
   w.appendChild(lr);return w;
 }
-var IB_LABEL={sent:'보냄',taken:'받음',doing:'진행 중',done:'끝',decide:'결정 필요'};
+var IB_LABEL={sent:'대기',taken:'받음',doing:'진행 중',done:'끝',decide:'결정 필요',cancel:'취소'};
 var IB_SHOW=5,IB_ALL=false,IB_LAST=[];
+function ibCancel(id,btn){
+  if(!confirm('지시 #'+id+'을(를) 취소할까요? 컴퓨터가 아직 가져가지 않은 지시만 취소됩니다.'))return;
+  btn.disabled=true;
+  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'cancel',id:id})}).then(function(r){return r.json();}).then(function(d){
+    if(!d.ok){alert(d.error||'취소하지 못했습니다');}
+    load();
+  }).catch(function(){alert('서버에 연결하지 못했습니다');btn.disabled=false;});
+}
 function ibOpen(x){return x.status==='sent'||x.status==='taken'||x.status==='doing';}
 function ibItem(x){
   var st=IB_LABEL[x.status]?x.status:'sent';
@@ -428,9 +451,12 @@ function ibItem(x){
   var meta=el('div','ib-meta');
   var b=el('span','ib-st '+st);if(st==='doing')b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(x.status_label||IB_LABEL[st]));meta.appendChild(b);
   if(x.test)meta.appendChild(testTag());
+  if(st==='sent'&&x.q)meta.appendChild(el('span','ib-q',x.q+'번째'));
   meta.appendChild(el('span',null,kst(x.ts)+' 보냄'));
   if(x.pc)meta.appendChild(el('span','ib-pc',x.pc+'에서 처리'));
-  else if(st==='sent')meta.appendChild(el('span',null,'가져갈 컴퓨터를 기다리는 중'));
+  else if(st==='sent')meta.appendChild(el('span',null,x.q>1?'앞 지시가 끝나면 차례로 처리':'지금 일이 끝나면 처리'));
+  else if(st==='cancel')meta.appendChild(el('span',null,'취소함'));
+  if(st==='sent'&&x.id!=null){var cb=el('button','ib-cancel','취소');cb.type='button';cb.onclick=function(){ibCancel(x.id,cb);};meta.appendChild(cb);}
   m.appendChild(meta);
   var fin=st==='done'||st==='decide';
   if(fin||x.result){
