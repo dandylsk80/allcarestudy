@@ -443,7 +443,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .dc-rec{font-size:12px;font-weight:800;color:#15803d;background:#dcfce7;border-radius:999px;padding:1px 8px}
 .dc-d{font-size:14px;line-height:1.6;color:#334155;white-space:pre-line;overflow-wrap:anywhere}
 .dc-imgs{display:flex;flex-direction:column;gap:6px}
-.dc-img{width:100%;border:1px solid #e5e7eb;border-radius:8px;background:#f1f5f9;min-height:60px;cursor:zoom-in;display:block}
+.dc-img{width:100%;max-height:300px;object-fit:cover;object-position:top;border:1px solid #e5e7eb;border-radius:8px;background:#f1f5f9;min-height:60px;cursor:zoom-in;display:block}
+.dc-imgs:after{content:"사진을 누르면 크게 보입니다";font-size:11px;color:#94a3b8}
 .dc-noimg{font-size:12px;color:#94a3b8}
 .dc-ans{display:flex;flex-direction:column;gap:8px}
 .dc-note{width:100%;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;font:inherit;font-size:15px;background:#fff}
