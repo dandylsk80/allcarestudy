@@ -1,4 +1,6 @@
-/* ===================== 담당 기록 (/dashboard/agents) =====================
+import { COMPANY_ICON_PNG } from './company-icons.mjs';
+/* ===================== 나의 회사 (/dashboard/company, 옛 /dashboard/agents 는 301) =====================
+   2026-12-15 지시 #2: 탭 이름 "담당"→"나의 회사", 주소 변경, 홈 화면 추가(manifest·아이콘 180/192/512).
    Claude Code 훅(두 컴퓨터)이 담당 시작·끝, 메인 작업 끝, 작업목록 변경을 /api/agentlog 로 보낸다.
    - 보내는 것: 담당 이름·일 제목(100자)·시작/끝 시각·걸린 시간·결과 한 줄·작업목록 제목/상태뿐. 코드·파일 내용·키는 받지 않는다.
    - 받는 쪽 키: 시크릿 AGENTLOG_KEY_HOME(집 컴)·AGENTLOG_KEY_OFFICE(사무실 컴). 어느 키로 왔는지로 컴퓨터를 정한다(본문의 컴퓨터 값은 믿지 않음).
@@ -163,7 +165,29 @@ export async function agentsRoute(request, env, path) {
       return J(await agentsData(env));
     } catch (e) { return J({ ok: false, error: 'server' }); }
   }
-  if (path === '/dashboard/agents' || path === '/dashboard/agents/') {
+  /* 옛 주소는 새 주소로 넘긴다 */
+  if (path.indexOf('/dashboard/agents') === 0) {
+    return new Response(null, { status: 301, headers: { 'Location': '/dashboard/company', 'Cache-Control': 'no-store' } });
+  }
+  /* 홈 화면 추가: 앱 이름·아이콘 */
+  if (path === '/dashboard/company/manifest.webmanifest') {
+    return new Response(JSON.stringify({
+      name: '나의 회사', short_name: '나의 회사', lang: 'ko', id: '/dashboard/company',
+      start_url: '/dashboard/company', scope: '/dashboard/company', display: 'standalone',
+      background_color: '#f1f5f9', theme_color: '#4338ca',
+      icons: [
+        { src: '/dashboard/company/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/dashboard/company/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/dashboard/company/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
+      ]
+    }), { headers: { 'Content-Type': 'application/manifest+json; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'public, max-age=86400' } });
+  }
+  const __im = path.match(/^\/dashboard\/company\/icon-(180|192|512)\.png$/);
+  if (__im) {
+    const bin = Uint8Array.from(atob(COMPANY_ICON_PNG[__im[1]]), c => c.charCodeAt(0));
+    return new Response(bin, { headers: { 'Content-Type': 'image/png', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'public, max-age=604800' } });
+  }
+  if (path === '/dashboard/company' || path === '/dashboard/company/') {
     return new Response(AGENTS_PAGE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' } });
   }
   return null;
@@ -173,7 +197,13 @@ export async function agentsRoute(request, env, path) {
    데이터: POST /api/agents {pw} → { ok, now, cards[6]{agent,label,working,title,result,since,last_ts,pc,test},
      tasks{wait,doing,decide,done:[{n,title}]}, tasks_ts, tasks_pc, log[50]{ts,agent,label,ev(start|end),title,result,dur_ms,pc,test} }
    1분마다 자동 새로고침. 시각은 KST 로 보여 준다(ts 는 밀리초 UTC). */
-export const AGENTS_PAGE_HTML = String.raw`<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>담당</title>
+export const AGENTS_PAGE_HTML = String.raw`<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>나의 회사</title>
+<link rel="manifest" href="/dashboard/company/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/dashboard/company/icon-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/dashboard/company/icon-192.png">
+<meta name="theme-color" content="#4338ca">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="나의 회사"><meta name="application-name" content="나의 회사">
 <style>*{box-sizing:border-box;margin:0;padding:0}
 body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;background:#f1f5f9;color:#1e293b;padding:16px;line-height:1.5}
 .login{max-width:340px;margin:80px auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;box-shadow:0 4px 20px rgba(0,0,0,.06)}
@@ -310,17 +340,21 @@ body{padding:10px}
 .ib-right{width:100%;justify-content:space-between}
 .ib-key{display:none}
 .ib-item{padding:10px 12px;gap:4px 8px}
+.ag-top h1 a{display:inline-block;padding:8px 10px 8px 0}
+.ag-ref button{min-height:36px;font-size:13px}
+.ib-send{min-height:40px}
+.ib-more{min-height:40px;font-size:13px}
 }
 </style></head><body>
 <div id="login" class="login" style="display:none">
-  <h1>담당</h1>
+  <h1>나의 회사</h1>
   <input id="pw" type="password" placeholder="대시보드 비밀번호">
   <button id="go">보기</button>
   <p id="err" class="err" style="display:none">비밀번호가 맞지 않습니다</p>
 </div>
 <div id="main" class="ag-wrap" style="display:none">
   <div class="ag-top">
-    <h1><a href="/dashboard">← 대시보드</a>담당</h1>
+    <h1><a href="/dashboard">← 대시보드</a>나의 회사</h1>
     <div class="ag-ref"><span id="refAt"></span><button id="refBtn" type="button">지금 새로고침</button></div>
   </div>
   <div id="msg" class="ag-msg" style="display:none"></div>

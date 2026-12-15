@@ -9329,6 +9329,33 @@ th{color:#64748b;font-weight:600}
 @media(max-width:900px){.v3row.r1,.v3row.r2,.v3row.r3{grid-template-columns:minmax(0,1fr)}.kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:520px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi .kn{font-size:20px}.kpi{min-height:108px}.chart h3 .q{display:block;margin:2px 0 0}}
 @media(max-width:520px){.chart{padding:12px}.chart h3{font-size:13px}#trendTabs button{padding:5px 8px;font-size:11px;margin-left:4px}}
+/* 휴대폰(600px 이하) 2026-12-15 — 머리 버튼은 제목 아래 두 칸, 기간 버튼은 한 줄 균등, 버튼 높이 36px 안팎, 넓은 표는 자기 칸 안에서만 가로 스크롤. 위 520px 규칙보다 뒤에 둔다 */
+@media(max-width:600px){body{padding:12px}
+.top{gap:12px;margin-bottom:14px}
+.top h1{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:100%;font-size:19px}
+.top h1 .htxt{flex:0 0 100%}
+.top h1 a.hlink{flex:1 1 0;margin-left:0!important;text-align:center;padding:10px 8px!important;font-size:14px!important;white-space:nowrap}
+.tabs{display:flex;gap:6px;width:100%}
+.tabs button{flex:1 1 0;margin-left:0;min-height:38px;padding:8px 4px;font-size:14px}
+.gtabs{gap:6px 6px}.gtabs button{min-height:34px;padding:6px 12px;font-size:13px}.gtabs .gnote{flex:0 0 100%;margin:2px 0 0;font-size:12px}
+#srcTabs,#trendTabs,#convTabs,#vdTabs,.v3tabs{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#srcTabs button,#trendTabs button,#convTabs button,#vdTabs button,.v3tabs button{margin-left:0;min-height:34px;padding:6px 11px;font-size:13px}
+#convTabs button{background:#fff;border:1px solid #e2e8f0;color:#64748b;border-radius:7px;cursor:pointer}
+#convTabs button.on{background:#2563eb;border-color:#2563eb;color:#fff}
+.sitesel{min-height:34px;font-size:13px}
+.chnote{font-size:12px;line-height:1.55}
+.summary{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.card{padding:12px 10px;min-width:0}.card .label{font-size:12px;line-height:1.35}.card .num{font-size:22px}
+.site .row{font-size:14px;padding:9px 0}
+.hist{padding:12px}
+.hist table{font-size:13px}
+.hist th,.hist td{white-space:nowrap;padding:9px 8px}
+.hist td{max-width:170px;overflow:hidden;text-overflow:ellipsis}
+.kpis>.kpi:last-child:nth-child(odd){grid-column:1/-1;min-height:96px}
+.srct td,.srct th{padding:8px 8px}
+.mbox{padding:14px}.mhead button{min-height:36px;padding:6px 14px}
+.tblwrap table{font-size:13px}
+.pager button{min-height:34px;min-width:34px;font-size:13px}}
 </style></head><body>
 <div id="login" class="login">
   <h1>통합 대시보드</h1>
@@ -9338,7 +9365,7 @@ th{color:#64748b;font-weight:600}
 </div>
 <div id="dash" class="wrap" style="display:none">
   <div class="top">
-    <h1>통합 대시보드 <a href="/dashboard/search" style="display:inline-block;vertical-align:middle;margin-left:8px;font-size:13px;font-weight:700;color:#fff;background:#0f766e;padding:6px 12px;border-radius:8px;text-decoration:none">검색 노출·색인 →</a> <a href="/dashboard/agents" style="display:inline-block;vertical-align:middle;margin-left:4px;font-size:13px;font-weight:700;color:#fff;background:#4338ca;padding:6px 12px;border-radius:8px;text-decoration:none">담당 →</a></h1>
+    <h1><span class="htxt">통합 대시보드</span> <a class="hlink" href="/dashboard/search" style="display:inline-block;vertical-align:middle;margin-left:8px;font-size:13px;font-weight:700;color:#fff;background:#0f766e;padding:6px 12px;border-radius:8px;text-decoration:none">검색 노출·색인 →</a> <a class="hlink" href="/dashboard/company" style="display:inline-block;vertical-align:middle;margin-left:4px;font-size:13px;font-weight:700;color:#fff;background:#4338ca;padding:6px 12px;border-radius:8px;text-decoration:none">나의 회사 →</a></h1>
     <div class="tabs">
       <button data-r="today" class="on" onclick="load('today',this)">오늘</button>
       <button data-r="yesterday" onclick="load('yesterday',this)">어제</button>
@@ -12844,6 +12871,8 @@ details{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px
 details summary{cursor:pointer;font-weight:800;color:#0f172a}
 details ul{margin:8px 0 0 18px;line-height:1.8}details .m{color:#16a34a}details .x{color:#b45309}
 @media(max-width:600px){body{padding:10px}.hdr{padding-top:10px;margin-top:-10px}.top{margin-bottom:6px}.top h1{font-size:17px}.tabs button{padding:7px 10px;margin-left:3px}.info{font-size:11px;line-height:1.55;margin-bottom:6px}th,td{padding:8px 7px}}
+/* 휴대폰 2026-12-15 — 기간 버튼 누르기 쉬운 높이, 안내 글 12px, 표는 .tw/.hw 안에서만 가로 스크롤(페이지는 밀리지 않음) */
+@media(max-width:600px){.top{gap:8px}.top h1{display:flex;align-items:center;flex-wrap:wrap;gap:2px 0}.top a.back{display:inline-block;padding:8px 10px 8px 0}.tabs button{min-height:36px;padding:7px 12px;font-size:13px}.info{font-size:12px}}
 </style></head><body>
 <div id="login" class="login" style="display:none">
   <h1>검색 노출·색인</h1>
@@ -13734,7 +13763,7 @@ const ALLCARE_WORKER = {
     }
     if (path === '/dashboard/search' || path === '/dashboard/search/') return new Response(SEARCH_PAGE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' } });
     /* 담당 기록 — /api/agentlog(훅)·/api/agents(화면 데이터)·/dashboard/agents */
-    if (path === '/api/agentlog' || path === '/api/agents' || path.indexOf('/dashboard/agents') === 0) { const __ag = await agentsRoute(request, env, path); if (__ag) return __ag; }
+    if (path === '/api/agentlog' || path === '/api/agents' || path.indexOf('/dashboard/agents') === 0 || path.indexOf('/dashboard/company') === 0) { const __ag = await agentsRoute(request, env, path); if (__ag) return __ag; }
     if (path === '/dashboard') return new Response(makeDashboardPage(), { headers: { 'Content-Type':'text/html; charset=utf-8', 'X-Robots-Tag':'noindex, nofollow', 'Cache-Control':'no-store' } });
     /* 정보성 글 — 지역 슬러그 판정보다 앞에 둔다.
        목록은 POSTS_CACHE 와 같은 5분으로 맞춘다(더 길면 새 글이 늦게 보인다). */
