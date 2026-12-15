@@ -11,8 +11,8 @@ import { COMPANY_ICON_PNG } from './company-icons.mjs';
      {ev:'inbox-update', id, status: doing|done|decide, result} 로 상태·결과 한 줄을 돌려준다. */
 
 export const AGENT_LIST = [
-  ['main', '메인'], ['planner', '기획'], ['analyst', '분석'],
-  ['design', '디자인'], ['marketing', '마케팅'], ['scout', '스킬 추천']
+  ['main', '메인팀'], ['planner', '기획팀'], ['analyst', '분석팀'],
+  ['design', '디자인팀'], ['marketing', '마케팅팀'], ['scout', '스킬팀']
 ];
 const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
 export const INBOX_STATUS = { sent: '대기', taken: '받음', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
@@ -236,7 +236,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 /* 담당 카드 */
 .ag-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .ag-card{background:#fff;border:1px solid #e2e8f0;border-left:4px solid #cbd5e1;border-radius:12px;padding:14px 14px 12px;min-width:0;display:flex;flex-direction:column;gap:8px}
-.ag-card.on{border-color:#bbf7d0;border-left-color:#16a34a;background:#fbfefc;box-shadow:0 2px 10px rgba(22,163,74,.08)}
+.ag-card.on{border-color:#bbf7d0;border-left-color:#16a34a;background:#fbfefc;box-shadow:0 0 0 2px #22c55e,0 4px 14px rgba(22,163,74,.16)}
 .ag-head{display:flex;align-items:center;gap:9px;min-width:0}
 .ag-av{flex:0 0 auto;width:30px;height:30px;border-radius:50%;color:#fff;font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center}
 .ag-name{font-size:15px;font-weight:800;color:#0f172a;min-width:0}
@@ -274,7 +274,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ag-col .ag-empty{color:#94a3b8;font-size:12px;display:block}
 .ag-tfoot{font-size:12px;color:#64748b;margin:8px 2px 0}
 /* 최근 기록 */
-.ag-log{background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden}
+.ag-log{background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow-y:auto;overscroll-behavior:contain}
+.ag-log .ag-row.hd{position:sticky;top:0;z-index:1}
+.ag-scrollhint{font-size:11px;color:#94a3b8;text-align:right;margin:4px 4px 0}
 .ag-row{display:grid;grid-template-columns:96px 92px 58px minmax(0,1.4fr) minmax(0,1fr);gap:10px;align-items:baseline;padding:9px 14px;border-bottom:1px solid #f1f5f9;font-size:13px}
 .ag-row:last-child{border-bottom:0}
 .ag-row.hd{background:#f8fafc;color:#475569;font-size:12px;font-weight:700;border-bottom:1px solid #e2e8f0}
@@ -304,7 +306,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ib-send:disabled{background:#c7d2fe;cursor:default}
 .ib-key{font-size:11px;color:#94a3b8;white-space:nowrap}
 .ib-err{color:#dc2626;font-size:13px;font-weight:600;margin-top:8px}
-.ib-list{background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden}
+.ib-list{background:#fff;border:1px solid #e2e8f0;border-radius:12px;overflow-y:auto;overscroll-behavior:contain}
 .ib-item{padding:11px 14px;border-bottom:1px solid #f1f5f9;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;align-items:baseline}
 .ib-item:last-child{border-bottom:0}
 .ib-item.test{background:#fffdf5}
@@ -373,7 +375,7 @@ body{padding:10px}
     <div class="ag-ref"><span id="refAt"></span><button id="refBtn" type="button">지금 새로고침</button></div>
   </div>
   <div id="msg" class="ag-msg" style="display:none"></div>
-  <section class="ag-sec"><h2>지시 <small>목표를 한 줄로 보내면 기획이 나눠서 담당에게 넘깁니다</small></h2>
+  <section class="ag-sec"><h2>지시 <small>목표를 한 줄로 보내면 기획팀이 나눠서 각 팀에 넘깁니다</small></h2>
     <div class="ib-box">
       <textarea id="ibText" maxlength="500" rows="3" aria-label="지시" placeholder="한 줄로 목표를 적어 주세요. 예: 점검해 줘"></textarea>
       <div class="ib-bar">
@@ -383,14 +385,16 @@ body{padding:10px}
       <p id="ibErr" class="ib-err" style="display:none"></p>
     </div>
   </section>
-  <section class="ag-sec"><h2>보낸 지시 <small>최근 20건, 새 것이 위. 작업 중에 보낸 지시는 대기로 두었다가 지금 일이 끝나면 보낸 순서대로 하나씩 처리합니다</small></h2><div id="inbox" class="ib-list"></div></section>
-  <section class="ag-sec"><h2>담당 <small>지금 누가 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
+  <section class="ag-sec"><h2>보낸 지시 <small>최근 3건이 보이고 20건까지 상자 안에서 스크롤, 새 것이 위. 작업 중에 보낸 지시는 대기로 두었다가 지금 일이 끝나면 보낸 순서대로 하나씩 처리합니다</small></h2><div id="inbox" class="ib-list"></div><div id="ibHint" class="ag-scrollhint" style="display:none">↕ 상자 안을 스크롤하면 지난 지시가 보입니다</div></section>
+  <section class="ag-sec"><h2>팀 <small>지금 어느 팀이 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
   <section class="ag-sec"><h2>작업목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
-  <section class="ag-sec"><h2>최근 기록 <small>새 기록이 위, 최근 50줄</small></h2><div id="log" class="ag-log"></div></section>
+  <section class="ag-sec"><h2>최근 기록 <small>최근 5줄이 보이고 50줄까지 상자 안에서 스크롤, 새 기록이 위</small></h2><div id="log" class="ag-log"></div><div id="logHint" class="ag-scrollhint" style="display:none">↕ 상자 안을 스크롤하면 지난 기록이 보입니다</div></section>
 </div>
 <script>
 var PW='';
 var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f'};
+/* 팀 박스 파스텔(배경, 테두리) */
+var PASTEL={main:['#eef2ff','#c7d2fe'],planner:['#f5f3ff','#ddd6fe'],analyst:['#ecfeff','#a5f3fc'],design:['#fdf2f8','#fbcfe8'],marketing:['#fff7ed','#fed7aa'],scout:['#f7fee7','#d9f99d']};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
 function kst(ts){if(!ts)return '';var d=new Date(Number(ts)+9*3600000);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());}
@@ -401,6 +405,7 @@ function color(a){return COLORS[a]||'#64748b';}
 function testTag(){return el('span','ag-test','시험');}
 function card(c,now){
   var w=el('div','ag-card '+(c.working?'on':'off'));
+  var pc=PASTEL[c.agent];if(pc){w.style.background=pc[0];w.style.borderColor=pc[1];w.style.borderLeftColor=color(c.agent);}
   var h=el('div','ag-head');var av=el('span','ag-av',(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
   var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':'off'));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':'쉬는 중'));st.appendChild(b);
@@ -432,7 +437,9 @@ function logRow(r){
   w.appendChild(lr);return w;
 }
 var IB_LABEL={sent:'대기',taken:'받음',doing:'진행 중',done:'끝',decide:'결정 필요',cancel:'취소'};
-var IB_SHOW=5,IB_ALL=false,IB_LAST=[];
+var IB_SHOW=3,LOG_SHOW=5,IB_LAST=[];
+/* 목록 상자 높이를 앞 n개 줄 높이에 맞추고 나머지는 상자 안에서 스크롤 */
+function fitRows(box,n,skip){var k=box.children,h=0,c=0;for(var i=0;i<k.length;i++){if(skip&&k[i].className.indexOf(skip)>=0){h+=k[i].offsetHeight;continue;}if(c>=n)break;h+=k[i].offsetHeight;c++;}var more=k.length-(skip&&k[0]&&k[0].className.indexOf(skip)>=0?1:0)>n;box.style.maxHeight=more?(h+2)+'px':'';return more;}
 function ibCancel(id,btn){
   if(!confirm('지시 #'+id+'을(를) 취소할까요? 컴퓨터가 아직 가져가지 않은 지시만 취소됩니다.'))return;
   btn.disabled=true;
@@ -471,15 +478,10 @@ function ibItem(x){
 }
 function renderInbox(arr){
   IB_LAST=arr||[];var box=document.getElementById('inbox');box.textContent='';
-  if(!IB_LAST.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));return;}
-  var n=IB_ALL?IB_LAST.length:Math.min(IB_SHOW,IB_LAST.length);
-  /* 끝나지 않은 지시는 접어도 항상 보이게 */
-  IB_LAST.forEach(function(x,i){if(i<n||ibOpen(x))box.appendChild(ibItem(x));});
-  var hidden=box.childNodes.length<IB_LAST.length?IB_LAST.length-box.childNodes.length:0;
-  if(hidden||IB_ALL&&IB_LAST.length>IB_SHOW){
-    var mb=el('button','ib-more',IB_ALL?'접기':'지난 지시 '+hidden+'건 더 보기');mb.type='button';
-    mb.onclick=function(){IB_ALL=!IB_ALL;renderInbox(IB_LAST);};box.appendChild(mb);
-  }
+  if(!IB_LAST.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));box.style.maxHeight='';return;}
+  IB_LAST.forEach(function(x){box.appendChild(ibItem(x));});
+  var more=fitRows(box,IB_SHOW);
+  var hint=document.getElementById('ibHint');if(hint)hint.style.display=more?'block':'none';
 }
 function render(d){
   var now=Number(d.now)||Date.now();
@@ -489,9 +491,12 @@ function render(d){
   cl.appendChild(col('wait','대기',t.wait));cl.appendChild(col('doing','진행 중',t.doing));cl.appendChild(col('done','완료 (최근 10)',t.done));cl.appendChild(col('decide','결정 필요',t.decide));
   document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+kst(d.tasks_ts)+' ('+ago(now-d.tasks_ts)+')'+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
   var lg=document.getElementById('log');lg.textContent='';var log=d.log||[];
-  if(!log.length){lg.appendChild(el('div','ag-logempty','아직 기록이 없습니다. 담당이 일을 시작하면 여기에 쌓입니다.'));}
-  else{var hd=el('div','ag-row hd');['시각','담당','구분','일','결과'].forEach(function(x){hd.appendChild(el('span',null,x));});lg.appendChild(hd);log.forEach(function(r){lg.appendChild(logRow(r));});}
+  if(!log.length){lg.appendChild(el('div','ag-logempty','아직 기록이 없습니다. 팀이 일을 시작하면 여기에 쌓입니다.'));}
+  else{var hd=el('div','ag-row hd');['시각','팀','구분','일','결과'].forEach(function(x){hd.appendChild(el('span',null,x));});lg.appendChild(hd);log.forEach(function(r){lg.appendChild(logRow(r));});}
+  var lm=log.length?fitRows(lg,LOG_SHOW,'hd'):false;if(!log.length)lg.style.maxHeight='';
+  var lh=document.getElementById('logHint');if(lh)lh.style.display=lm?'block':'none';
 }
+var FIT_T=null;window.addEventListener('resize',function(){clearTimeout(FIT_T);FIT_T=setTimeout(function(){var b=document.getElementById('inbox'),l=document.getElementById('log');if(b&&IB_LAST.length)fitRows(b,IB_SHOW);if(l&&l.children.length>1)fitRows(l,LOG_SHOW,'hd');},150);});
 function msg(s){var m=document.getElementById('msg');m.textContent=s||'';m.style.display=s?'block':'none';}
 /* 자동 새로고침: 끝나지 않은 지시가 있으면 15초, 없으면 1분 */
 var TIMER=null;
