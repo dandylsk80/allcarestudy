@@ -1,3 +1,4 @@
+import { agentsRoute } from './agents.mjs';  /* 담당 기록·/dashboard/agents (2026-12-15 [34]) */
 /* 2026-10-30 IndexNow 중지 — 재개는 사용자 지시가 있을 때만(날짜로 자동 재개하지 않는다).
    이 워커가 25곳 IndexNow 관문이다(indexnowGate · /api/indexnow-gate). 다른 워커는 IndexNow 요청을 여기로 보내고,
    이 워커 자신의 요청은 같은 함수를 직접 부른다. 재개 여부·하루 200건·바뀐 페이지만은 관문이 정한다. 네이버는 항상 막는다. */
@@ -9337,7 +9338,7 @@ th{color:#64748b;font-weight:600}
 </div>
 <div id="dash" class="wrap" style="display:none">
   <div class="top">
-    <h1>통합 대시보드 <a href="/dashboard/search" style="display:inline-block;vertical-align:middle;margin-left:8px;font-size:13px;font-weight:700;color:#fff;background:#0f766e;padding:6px 12px;border-radius:8px;text-decoration:none">검색 노출·색인 →</a></h1>
+    <h1>통합 대시보드 <a href="/dashboard/search" style="display:inline-block;vertical-align:middle;margin-left:8px;font-size:13px;font-weight:700;color:#fff;background:#0f766e;padding:6px 12px;border-radius:8px;text-decoration:none">검색 노출·색인 →</a> <a href="/dashboard/agents" style="display:inline-block;vertical-align:middle;margin-left:4px;font-size:13px;font-weight:700;color:#fff;background:#4338ca;padding:6px 12px;border-radius:8px;text-decoration:none">담당 →</a></h1>
     <div class="tabs">
       <button data-r="today" class="on" onclick="load('today',this)">오늘</button>
       <button data-r="yesterday" onclick="load('yesterday',this)">어제</button>
@@ -13732,6 +13733,8 @@ const ALLCARE_WORKER = {
       } catch (e) { return __J({ ok: false, error: searchErrMsg(e) }); }
     }
     if (path === '/dashboard/search' || path === '/dashboard/search/') return new Response(SEARCH_PAGE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' } });
+    /* 담당 기록 — /api/agentlog(훅)·/api/agents(화면 데이터)·/dashboard/agents */
+    if (path === '/api/agentlog' || path === '/api/agents' || path.indexOf('/dashboard/agents') === 0) { const __ag = await agentsRoute(request, env, path); if (__ag) return __ag; }
     if (path === '/dashboard') return new Response(makeDashboardPage(), { headers: { 'Content-Type':'text/html; charset=utf-8', 'X-Robots-Tag':'noindex, nofollow', 'Cache-Control':'no-store' } });
     /* 정보성 글 — 지역 슬러그 판정보다 앞에 둔다.
        목록은 POSTS_CACHE 와 같은 5분으로 맞춘다(더 길면 새 글이 늦게 보인다). */
