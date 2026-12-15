@@ -27,8 +27,23 @@ export const AGENT_LIST = [
   ['design', '디자인팀'], ['marketing', '마케팅팀'], ['scout', '스킬팀']
 ];
 const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
-export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞 일 뒤)', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
+export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞 일 뒤)', answered: '답함', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
 const CHAT_MAX_TEXT = 300, CHAT_KEEP = 2000;
+const FILE_MAX_B64 = 1900000; /* 결정 시안 사진 한 장(base64) 최대 — D1 한 칸 2MB 아래 */
+/* 결정 필요 내용 정리: { what:[3줄], options:[{key,title,desc,rec,files:[id]}] } — 글자만 남기고 길이 제한 */
+function cleanDecide(d) {
+  if (!d || typeof d !== 'object') return null;
+  const what = (Array.isArray(d.what) ? d.what : [d.what]).map(function (x) { return clean(x, 200); }).filter(Boolean).slice(0, 5);
+  const seen = {};
+  const options = (Array.isArray(d.options) ? d.options : []).slice(0, 6).map(function (o) {
+    const key = clean(o && o.key, 8).toUpperCase().replace(/[^A-Z0-9가-힣]/g, '');
+    if (!key || seen[key] || key === '보류') return null; seen[key] = 1;
+    return { key: key, title: clean(o.title, 80), desc: clean(o.desc, 600), rec: !!o.rec,
+      files: (Array.isArray(o.files) ? o.files : []).map(num).filter(Boolean).slice(0, 4) };
+  }).filter(Boolean);
+  if (!what.length || !options.length) return null;
+  return { what: what, options: options };
+}
 /* 메인팀 보고(채팅) 한 줄 — agent_chat 표가 없으면 조용히 넘어간다(지시·기록 처리는 막지 않음) */
 async function chatAdd(env, who, inboxId, text, pc, test) {
   try {
@@ -76,7 +91,7 @@ async function handleLog(request, env) {
   if (!pc) return J({ ok: false }, 403);
   if (!env.DB) return J({ ok: false, error: 'no DB' }, 500);
   const raw = await request.text();
-  if (raw.length > 30000) return J({ ok: false, error: 'too big' }, 413);
+  if (raw.length > 30000 && !(raw.length < FILE_MAX_B64 + 2000 && raw.indexOf('"ev":"file"') >= 0)) return J({ ok: false, error: 'too big' }, 413);
   let b; try { b = JSON.parse(raw); } catch (e) { return J({ ok: false, error: 'json' }, 400); }
   const now = Date.now();
   const test = b.test ? 1 : 0;
@@ -90,6 +105,22 @@ async function handleLog(request, env) {
   if (b.ev === 'inbox-claim') {
     const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'taken', pc = ?1, taken_ts = ?2 WHERE id = (SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id LIMIT 1) AND status = 'sent' RETURNING id, text, ts, test")
       .bind(pc, now).first();
+    return J({ ok: true, item: r || null, pc: pc });
+  }
+  /* 결정 시안 사진 올리기(decide.mjs) — 그 지시를 가져간 컴퓨터만 */
+  if (b.ev === 'file') {
+    const iid = num(b.inbox_id), mime = String(b.mime || '');
+    if (!/^image\/(jpeg|png|webp)$/.test(mime)) return J({ ok: false, error: 'mime' }, 400);
+    const data = String(b.data || '');
+    if (!data || data.length > FILE_MAX_B64 || /[^A-Za-z0-9+\/=]/.test(data)) return J({ ok: false, error: 'data' }, 400);
+    if (iid) { const cur = await env.DB.prepare('SELECT pc FROM agent_inbox WHERE id = ?1').bind(iid).first(); if (!cur || cur.pc !== pc) return J({ ok: false, error: 'inbox' }, 409); }
+    const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, ?2, ?3, ?4) RETURNING id').bind(now, iid, mime, data).first();
+    return J({ ok: true, id: r && r.id });
+  }
+  /* 결정 답 가져가기 — 이 컴퓨터가 맡았던 지시의 답 중 아직 안 넘긴 것 1건 */
+  if (b.ev === 'answers-claim') {
+    const r = await env.DB.prepare("UPDATE agent_inbox SET answer_sent = 1 WHERE id = (SELECT id FROM agent_inbox WHERE pc = ?1 AND status = 'answered' AND answer_sent = 0 ORDER BY answer_ts LIMIT 1) AND answer_sent = 0 RETURNING id, text, decide_json, answer, answer_note, result, test")
+      .bind(pc).first();
     return J({ ok: true, item: r || null, pc: pc });
   }
   /* 메인팀 보고 한 줄(채널 도구 inbox_say) */
@@ -110,6 +141,11 @@ async function handleLog(request, env) {
     const result = clean(b.result, 100), fin = st === 'done' || st === 'decide';
     await env.DB.prepare('UPDATE agent_inbox SET status = ?1, result = CASE WHEN ?2 = \'\' THEN result ELSE ?2 END, done_ts = CASE WHEN ?3 = 1 THEN ?4 ELSE done_ts END WHERE id = ?5')
       .bind(st, result, fin ? 1 : 0, now, id).run();
+    /* 결정 필요 + 펼침 내용(decide.mjs): 새 결정이면 이전 답은 지운다 */
+    if (st === 'decide' && b.decide) {
+      const dj = cleanDecide(b.decide);
+      if (dj) await env.DB.prepare('UPDATE agent_inbox SET decide_json = ?1, answer = NULL, answer_note = NULL, answer_ts = NULL, answer_sent = 0 WHERE id = ?2').bind(JSON.stringify(dj), id).run();
+    }
     if (cur.status !== st) {
       const lb = '지시 #' + id + ' ';
       await chatAdd(env, 'main', id, st === 'doing' ? lb + '시작했어요.' : st === 'wait' ? lb + '앞 일이 끝나면 이어서 할게요.' + (result ? ' (' + result + ')' : '') : st === 'done' ? lb + '끝났어요. ' + result : st === 'decide' ? lb + '결정이 필요해요. ' + result : lb + st, pc, cur.test);
@@ -177,12 +213,13 @@ export async function agentsData(env) {
   let tasks = { wait: [], doing: [], decide: [], done: [] }, tasksTs = null, tasksPc = '';
   const tr = await env.DB.prepare('SELECT v, ts, pc FROM agent_tasks WHERE k = ?1').bind('list').first();
   if (tr) { try { tasks = JSON.parse(tr.v); } catch (e) {} tasksTs = tr.ts; tasksPc = PC_LABEL[tr.pc] || tr.pc; }
-  const ir = await env.DB.prepare('SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test FROM agent_inbox ORDER BY id DESC LIMIT 20').all();
+  const ir = await env.DB.prepare('SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test, decide_json, answer, answer_note, answer_ts FROM agent_inbox ORDER BY id DESC LIMIT 20').all();
   /* 대기 순서: 아직 안 가져간 지시(sent)를 오래된 것부터 1, 2, 3… (컴퓨터는 이 순서대로 한 건씩 가져간다) */
   const qr = await env.DB.prepare("SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id").all();
   const qpos = {}; ((qr && qr.results) || []).forEach(function (r, i) { qpos[r.id] = i + 1; });
   const inbox = ((ir && ir.results) || []).map(function (r) {
-    return { q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
+    let dj = null; if (r.decide_json) { try { dj = JSON.parse(r.decide_json); } catch (e) {} }
+    return { decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
   });
   const chat = await chatRows(env, null);
   return { ok: true, now: now, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
@@ -220,6 +257,24 @@ export async function agentsRoute(request, env, path) {
         return J({ ok: true, id: r.id });
       }
       if (b.op === 'chat') return J({ ok: true, chat: await chatRows(env, num(b.after)) });
+      /* 결정 시안 사진 한 장(base64) */
+      if (b.op === 'file') {
+        const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1').bind(num(b.id)).first();
+        return J(f ? { ok: true, mime: f.mime, data: f.data } : { ok: false, error: '사진이 없습니다' });
+      }
+      /* 결정 답: 선택지 키 또는 '보류' + 한 줄 메모 → 채널이 가져가 Claude Code 로 넘긴다 */
+      if (b.op === 'answer') {
+        const id = num(b.id), note = clean(b.note, 200);
+        const cur = id ? await env.DB.prepare('SELECT status, decide_json, answer FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
+        if (!cur || cur.status !== 'decide') return J({ ok: false, error: '결정을 기다리는 지시가 아닙니다' });
+        let keys = []; try { keys = (JSON.parse(cur.decide_json || '{}').options || []).map(function (o) { return o.key; }); } catch (e) {}
+        const choice = String(b.choice || '');
+        if (choice !== '보류' && keys.indexOf(choice) < 0) return J({ ok: false, error: '선택지가 맞지 않습니다' });
+        const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'answered', answer = ?1, answer_note = ?2, answer_ts = ?3, answer_sent = 0 WHERE id = ?4 AND status = 'decide' RETURNING id").bind(choice, note, Date.now(), id).first();
+        if (!r) return J({ ok: false, error: '이미 답했습니다' });
+        await chatAdd(env, 'me', id, '결정: ' + (choice === '보류' ? '보류' : choice + '안') + (note ? ' — ' + note : ''), '', 0);
+        return J({ ok: true });
+      }
       return J(await agentsData(env));
     } catch (e) { return J({ ok: false, error: 'server' }); }
   }
@@ -367,6 +422,39 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ib-st.sent{background:#f1f5f9;color:#475569}
 .ib-st.taken{background:#dbeafe;color:#1d4ed8}
 .ib-st.wait{background:#fef3c7;color:#92400e}
+.ib-st.answered{background:#e0e7ff;color:#3730a3}
+/* 결정 필요 펼침 */
+.dc-tg{margin-top:8px;display:inline-flex;align-items:center;gap:6px;background:#ea580c;color:#fff;border:0;border-radius:10px;padding:8px 14px;min-height:38px;font-size:14px;font-weight:800;cursor:pointer}
+.dc-tg.done{background:#e0e7ff;color:#3730a3}
+.dc-tg:hover{filter:brightness(1.05)}
+.dc{margin-top:10px;border:2px solid #fdba74;background:#fffbf5;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:14px}
+.dc h4{font-size:13px;font-weight:800;color:#9a3412;margin-bottom:6px}
+.dc-what{list-style:none;display:flex;flex-direction:column;gap:4px}
+.dc-what li{font-size:15px;line-height:1.55;color:#1f2937;padding-left:14px;position:relative}
+.dc-what li:before{content:"";position:absolute;left:2px;top:.7em;width:6px;height:6px;border-radius:50%;background:#ea580c}
+.dc-opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.dc-op{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.dc-op.rec{border:2px solid #16a34a;box-shadow:0 4px 14px rgba(22,163,74,.12)}
+.dc-op.pick{outline:3px solid #4338ca}
+.dc-oh{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dc-k{font-size:15px;font-weight:900;color:#fff;background:#334155;border-radius:8px;padding:2px 9px}
+.dc-op.rec .dc-k{background:#16a34a}
+.dc-t{font-size:15px;font-weight:800;color:#0f172a}
+.dc-rec{font-size:12px;font-weight:800;color:#15803d;background:#dcfce7;border-radius:999px;padding:1px 8px}
+.dc-d{font-size:14px;line-height:1.6;color:#334155;white-space:pre-line;overflow-wrap:anywhere}
+.dc-imgs{display:flex;flex-direction:column;gap:6px}
+.dc-img{width:100%;border:1px solid #e5e7eb;border-radius:8px;background:#f1f5f9;min-height:60px;cursor:zoom-in;display:block}
+.dc-noimg{font-size:12px;color:#94a3b8}
+.dc-ans{display:flex;flex-direction:column;gap:8px}
+.dc-note{width:100%;padding:10px 12px;border:1px solid #e2e8f0;border-radius:10px;font:inherit;font-size:15px;background:#fff}
+.dc-btns{display:flex;gap:8px;flex-wrap:wrap}
+.dc-btn{min-height:42px;padding:8px 16px;border-radius:10px;border:2px solid #4338ca;background:#fff;color:#4338ca;font-size:15px;font-weight:800;cursor:pointer}
+.dc-btn.rec{background:#4338ca;color:#fff}
+.dc-btn.hold{border-color:#94a3b8;color:#475569}
+.dc-btn:disabled{opacity:.5;cursor:default}
+.dc-done{font-size:15px;font-weight:700;color:#3730a3;background:#eef2ff;border-radius:10px;padding:10px 12px}
+.lb{position:fixed;inset:0;background:rgba(15,23,42,.85);z-index:50;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:16px;cursor:zoom-out}
+.lb img{max-width:100%;height:auto;border-radius:8px}
 /* 메인팀 보고(채팅) */
 .ch-box{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:12px;height:340px;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px}
 .ch-empty{margin:auto;font-size:13px;color:#94a3b8;text-align:center}
@@ -511,7 +599,7 @@ function logRow(r){
   if(r.result)lr.appendChild(document.createTextNode(r.result));
   w.appendChild(lr);return w;
 }
-var IB_LABEL={sent:'대기',taken:'받음',wait:'대기(앞 일 뒤)',doing:'진행 중',done:'끝',decide:'결정 필요',cancel:'취소'};
+var IB_LABEL={sent:'대기',taken:'받음',wait:'대기(앞 일 뒤)',answered:'답함',doing:'진행 중',done:'끝',decide:'결정 필요',cancel:'취소'};
 var IB_SHOW=5,LOG_SHOW=5,IB_LAST=[];
 /* 목록 상자 높이를 앞 n개 줄 높이에 맞추고 나머지는 상자 안에서 스크롤 */
 function fitRows(box,n,skip){var k=box.children,h=0,c=0;for(var i=0;i<k.length;i++){if(skip&&k[i].className.indexOf(skip)>=0){h+=k[i].offsetHeight;continue;}if(c>=n)break;h+=k[i].offsetHeight;c++;}var more=k.length-(skip&&k[0]&&k[0].className.indexOf(skip)>=0?1:0)>n;box.style.maxHeight=more?(h+2)+'px':'';return more;}
@@ -543,7 +631,7 @@ function chatPoll(){clearTimeout(CH_T);CH_T=setTimeout(function(){
   if(!PW||document.hidden){chatPoll();return;}
   fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'chat',after:CH_LAST})}).then(function(r){return r.json();}).then(function(d){if(d.ok&&d.chat&&d.chat.length)renderChat(d.chat,true);chatPoll();}).catch(function(){chatPoll();});
 },5000);}
-function ibOpen(x){return x.status==='sent'||x.status==='taken'||x.status==='wait'||x.status==='doing';}
+function ibOpen(x){return x.status==='sent'||x.status==='taken'||x.status==='wait'||x.status==='answered'||x.status==='doing';}
 function ibItem(x){
   var st=IB_LABEL[x.status]?x.status:'sent';
   var w=el('div','ib-item '+st+(ibOpen(x)?' open':'')+(x.test?' test':''));
@@ -569,18 +657,67 @@ function ibItem(x){
     r.appendChild(document.createTextNode(x.result||(fin?'결과 없음':'')));
     m.appendChild(r);
   }
+  if(x.decide&&(st==='decide'||x.answer))m.appendChild(dcBlock(x));
   w.appendChild(m);return w;
+}
+/* 결정 필요 펼침: 정할 것·선택지(시안 사진)·추천·선택 버튼+메모. 펼침·메모·사진은 새로고침해도 유지 */
+var DC_OPEN={},DC_NOTE={},IMG={};
+function dcImg(fid,wrap){
+  var im=el('img','dc-img');im.alt='시안 사진';im.loading='lazy';wrap.appendChild(im);
+  var show=function(u){im.src=u;im.onclick=function(){var o=el('div','lb');var b=el('img');b.src=u;b.alt='시안 크게';o.appendChild(b);o.onclick=function(){document.body.removeChild(o);};document.body.appendChild(o);};};
+  if(IMG[fid]){show(IMG[fid]);return;}
+  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'file',id:fid})}).then(function(r){return r.json();}).then(function(d){
+    if(d.ok){IMG[fid]='data:'+d.mime+';base64,'+d.data;show(IMG[fid]);}else{im.replaceWith(el('div','dc-noimg','사진을 불러오지 못했습니다'));}
+  }).catch(function(){});
+}
+function dcBlock(x){
+  var D=x.decide,box=el('div');var open=!!DC_OPEN[x.id];var ans=x.answer;
+  var tg=el('button','dc-tg'+(ans?' done':''),ans?((ans==='보류'?'보류':ans+'안')+' 선택함 '+(open?'▲ 접기':'▼ 내용 보기')):(open?'▲ 접기':'▼ 결정하기 — 눌러서 펼치기'));tg.type='button';
+  tg.onclick=function(){DC_OPEN[x.id]=!DC_OPEN[x.id];renderInbox(IB_LAST);};box.appendChild(tg);
+  if(!open)return box;
+  var p=el('div','dc');
+  var s1=el('div');s1.appendChild(el('h4',null,'무엇을 정해야 하나요'));var ul=el('ul','dc-what');(D.what||[]).forEach(function(t){ul.appendChild(el('li',null,t));});s1.appendChild(ul);p.appendChild(s1);
+  var s2=el('div');s2.appendChild(el('h4',null,'선택지'));var g=el('div','dc-opts');
+  (D.options||[]).forEach(function(o){
+    var c=el('div','dc-op'+(o.rec?' rec':'')+(ans===o.key?' pick':''));
+    var h=el('div','dc-oh');h.appendChild(el('span','dc-k',o.key));h.appendChild(el('span','dc-t',o.title||''));if(o.rec)h.appendChild(el('span','dc-rec','추천'));c.appendChild(h);
+    if(o.desc)c.appendChild(el('div','dc-d',o.desc));
+    var iw=el('div','dc-imgs');if(o.files&&o.files.length)o.files.forEach(function(f){dcImg(f,iw);});else iw.appendChild(el('div','dc-noimg','시안 사진 없음'));c.appendChild(iw);
+    g.appendChild(c);
+  });
+  s2.appendChild(g);p.appendChild(s2);
+  var s3=el('div','dc-ans');
+  if(ans){s3.appendChild(el('div','dc-done','내 답: '+(ans==='보류'?'보류':ans+'안')+(x.answer_note?' — '+x.answer_note:'')+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+' · Claude Code 로 보냈습니다'));}
+  else{
+    s3.appendChild(el('h4',null,'선택하기'));
+    var note=el('input','dc-note');note.type='text';note.maxLength=200;note.placeholder='한 줄 메모(선택) — 예: 철거 문구는 빼 주세요';note.value=DC_NOTE[x.id]||'';note.oninput=function(){DC_NOTE[x.id]=note.value;};s3.appendChild(note);
+    var bs=el('div','dc-btns');
+    (D.options||[]).concat([{key:'보류'}]).forEach(function(o){
+      var b=el('button','dc-btn'+(o.rec?' rec':'')+(o.key==='보류'?' hold':''),o.key==='보류'?'보류':o.key+'안으로'+(o.rec?' (추천)':''));b.type='button';
+      b.onclick=function(){
+        var lab=o.key==='보류'?'보류':o.key+'안';if(!confirm(lab+'(으)로 보낼까요? 바로 Claude Code 로 전달됩니다.'))return;
+        [].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=true;});
+        fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'answer',id:x.id,choice:o.key,note:note.value})}).then(function(r){return r.json();}).then(function(d){
+          if(!d.ok){alert(d.error||'보내지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});return;}
+          delete DC_NOTE[x.id];load();
+        }).catch(function(){alert('서버에 연결하지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});});
+      };bs.appendChild(b);
+    });
+    s3.appendChild(bs);
+  }
+  p.appendChild(s3);box.appendChild(p);return box;
 }
 function renderInbox(arr){
   IB_LAST=arr||[];var box=document.getElementById('inbox');box.textContent='';
   if(!IB_LAST.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));box.style.maxHeight='';return;}
   IB_LAST.forEach(function(x){box.appendChild(ibItem(x));});
-  var more=fitRows(box,IB_SHOW);
+  var anyOpen=IB_LAST.some(function(x){return DC_OPEN[x.id]&&x.decide;});
+  var more=anyOpen?(box.style.maxHeight='',false):fitRows(box,IB_SHOW);
   var hint=document.getElementById('ibHint');if(hint)hint.style.display=more?'block':'none';
 }
 function render(d){
   var now=Number(d.now)||Date.now();
-  renderInbox(d.inbox);
+  var ae=document.activeElement;if(ae&&ae.className==='dc-note'){IB_LAST=d.inbox||[];}else renderInbox(d.inbox);
   if(!CH_LAST)renderChat(d.chat,false);else renderChat(d.chat,true);chatPoll();
   var cs=document.getElementById('cards');cs.textContent='';(d.cards||[]).forEach(function(c){cs.appendChild(card(c,now));});
   var t=d.tasks||{};var cl=document.getElementById('cols');cl.textContent='';
