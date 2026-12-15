@@ -327,10 +327,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ib-cancel{margin-left:auto;background:#fff;border:1px solid #fecaca;color:#b91c1c;font-size:12px;font-weight:700;border-radius:8px;padding:6px 12px;min-height:32px;cursor:pointer}
 .ib-cancel:hover{background:#fef2f2}.ib-cancel:disabled{opacity:.5;cursor:default}
 .ib-pc{color:#334155;font-weight:600}
-.ib-res{font-size:13px;color:#334155;margin-top:6px;padding:6px 10px;background:#f8fafc;border-radius:8px;overflow-wrap:anywhere}
-.ib-res b{color:#166534;margin-right:6px;white-space:nowrap}
-.ib-item.decide .ib-res{background:#fff7ed}
-.ib-item.decide .ib-res b{color:#c2410c}
+.ib-res{font-size:15px;font-weight:600;line-height:1.55;color:#064e3b;margin-top:8px;padding:10px 12px;background:#ecfdf5;border:1px solid #a7f3d0;border-left:5px solid #16a34a;border-radius:10px;overflow-wrap:anywhere}
+.ib-res b{display:inline-block;font-size:12px;font-weight:800;color:#fff;background:#16a34a;border-radius:999px;padding:1px 9px;margin:0 8px 2px 0;white-space:nowrap;vertical-align:1px}
+.ib-item.decide .ib-res{background:#fff7ed;border-color:#fdba74;border-left-color:#ea580c;color:#7c2d12}
+.ib-item.decide .ib-res b{background:#ea580c;color:#fff}
 .ib-empty{padding:16px 14px;font-size:13px;color:#94a3b8}
 .ib-more{display:block;width:100%;border:0;border-top:1px solid #f1f5f9;background:#f8fafc;color:#4338ca;font-size:12px;font-weight:700;padding:9px;cursor:pointer}
 .ib-more:hover{background:#eef2ff}
@@ -469,7 +469,7 @@ function ibItem(x){
   if(fin||x.result){
     var r=el('div','ib-res');
     var d=(x.taken_ts&&x.done_ts)?dur(Number(x.done_ts)-Number(x.taken_ts)):'';
-    var lb=st==='decide'?'결정이 필요한 이유':(d?d+' 걸림':'');
+    var lb=st==='decide'?'결정 필요':('답변'+(d?' · '+d+' 걸림':''));
     if(fin&&lb)r.appendChild(el('b',null,lb));
     r.appendChild(document.createTextNode(x.result||(fin?'결과 없음':'')));
     m.appendChild(r);
