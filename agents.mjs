@@ -254,7 +254,9 @@ export async function agentsData(env) {
     return { decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
   });
   const chat = await chatRows(env, null);
-  const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'busy-%'").all();
+  const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'busy-%' OR k LIKE 'tphoto-%'").all();
+  /* 사장님 팀 사진이 바뀌면 화면이 다시 받게 사진 번호 묶음을 같이 보낸다(지시 #50) */
+  const tp = ((hr && hr.results) || []).filter(function (r) { return r.k.indexOf('tphoto-') === 0; }).map(function (r) { return r.k.slice(7) + ':' + r.v; }).sort().join(',');
   const hrs = (hr && hr.results) || [];
   const busyPc = {}; hrs.forEach(function (r) { if (r.k.indexOf('busy-') === 0 && r.v === '1' && now - r.ts < BUSY_MS) busyPc[r.pc] = r.ts; });
   const online = hrs.filter(function (r) { return r.k.indexOf('hb-') === 0; }).map(function (r) { return { pc: PC_LABEL[r.pc] || r.pc, ts: r.ts, on: now - r.ts < ONLINE_MS || !!busyPc[r.pc] }; });
@@ -268,7 +270,7 @@ export async function agentsData(env) {
     });
     if (mainCard.works.length && !mainCard.working) { mainCard.working = true; mainCard.since = mainCard.works[0].since; }
   }
-  return { ok: true, ver: PAGE_VER, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
+  return { ok: true, ver: PAGE_VER, tp: tp, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
 }
 
 /* 라우터: 처리했으면 Response, 아니면 null */
@@ -900,8 +902,8 @@ function foldBtn(open,title,sub,on,fn){
   b.appendChild(el('span','fold-a',open?'▲ 접기':'▼ 펼치기'));b.onclick=fn;return b;
 }
 /* 사장님 사진(로그인 뒤 서버에서 받음, 지시 #45) — 있으면 기본 사진 대신 쓴다 */
-var TP_DONE=false;
-function loadOwnPhotos(){if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());});});}).catch(function(){TP_DONE=false;});}
+var TP_DONE=false,TP_SEEN=null;
+function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());});});}).catch(function(){TP_DONE=false;});}
 function drawTeam(d,now){
   var w=document.getElementById('team');w.textContent='';
   var cs=d.cards||[];var wk=cs.filter(function(c){return c.working;}).map(function(c){return short(c.label||c.agent);});
@@ -1258,7 +1260,7 @@ function load(){return post({pw:PW}).then(function(d){
   var open=(d.inbox||[]).some(ibOpen);
   /* 지시 #48: 열어 둔 화면이 옛 코드면(배포 뒤) 한 번 다시 연다 — 자동 새로고침은 자료만 받아서 새 기능이 안 보였다 */
   if(d.ver&&PAGE_VER.indexOf('__')!==0&&d.ver!==PAGE_VER){try{if(sessionStorage.getItem('verReload')!==d.ver){sessionStorage.setItem('verReload',d.ver);location.reload();return;}}catch(e){}}
-  msg('');loadOwnPhotos();try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 메인팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
+  msg('');loadOwnPhotos(d.tp);try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 메인팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
   sched(open?15000:60000);
 }).catch(function(){msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');sched(60000);});}
 document.getElementById('go').onclick=function(){PW=document.getElementById('pw').value;load();};
