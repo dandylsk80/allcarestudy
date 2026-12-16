@@ -349,6 +349,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ag-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .ag-card{background:#fff;border:1px solid #cbd5e1;border-left:6px solid #64748b;border-radius:12px;padding:14px 14px 12px;min-width:0;display:flex;flex-direction:column;gap:8px}
 .ag-card.on{border-color:#15803d;border-left-color:#15803d;background:#fff;box-shadow:0 0 0 2px #16a34a,0 4px 14px rgba(22,163,74,.18)}
+.ag-model{align-self:flex-start;font-size:13px;font-weight:700;color:#1e293b;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:1px 8px}
 .ag-head{display:flex;align-items:center;gap:9px;min-width:0}
 .ag-av{flex:0 0 auto;width:30px;height:30px;border-radius:50%;color:#fff;font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center}
 .ag-name{font-size:15px;font-weight:800;color:#0f172a;min-width:0}
@@ -565,6 +566,8 @@ var PW='';
 var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f'};
 /* 팀 박스(배경, 테두리): 2026-12-16 파스텔 대신 흰 바탕+회색 테두리, 왼쪽 띠만 팀 색 */
 var PASTEL={main:['#fff','#cbd5e1'],planner:['#fff','#cbd5e1'],analyst:['#fff','#cbd5e1'],design:['#fff','#cbd5e1'],marketing:['#fff','#cbd5e1'],scout:['#fff','#cbd5e1']};
+/* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 메인은 merge-settings.mjs — 바꾸면 여기도) */
+var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음'};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
 function kst(ts){if(!ts)return '';var d=new Date(Number(ts)+9*3600000);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());}
@@ -578,6 +581,7 @@ function card(c,now){
   var pc=PASTEL[c.agent];if(pc){w.style.background=pc[0];w.style.borderColor=pc[1];w.style.borderLeftColor=color(c.agent);}
   var h=el('div','ag-head');var av=el('span','ag-av',(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
+  if(MODEL[c.agent])w.appendChild(el('div','ag-model',MODEL[c.agent]));
   var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':'off'));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':'쉬는 중'));st.appendChild(b);
   if(c.working&&c.since){var sp=span(now-c.since);st.appendChild(el('span','ag-el',sp?sp+'째':'방금 시작'));}
   var wk=c.works||[];if(wk.length>1)st.appendChild(el('span','ag-multi','동시에 '+wk.length+'건'));
