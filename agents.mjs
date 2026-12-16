@@ -384,6 +384,7 @@ button,input,textarea{font-family:inherit}
 .ag-ref{display:flex;align-items:center;gap:8px 12px;font-size:14px;color:#334155;flex-wrap:wrap}
 .ag-ref button{background:#fff;border:2px solid #334155;color:#0f172a;padding:8px 14px;border-radius:10px;cursor:pointer;font-size:15px;font-weight:800;min-height:44px;white-space:nowrap}
 .ag-ref button:hover{border-color:#4338ca;color:#4338ca}
+.ag-ref button:active{transform:scale(.96);background:#e0e7ff}.ag-ref button:disabled{background:#dcfce7;border-color:#15803d;color:#14532d;cursor:default}
 .ag-msg{background:#b91c1c;color:#fff;font-size:15px;font-weight:700;padding:10px 12px;border-radius:10px;margin-bottom:12px}
 .ag-sec{margin-bottom:26px}
 .ag-sec h2{font-size:19px;font-weight:900;color:#0f172a;margin:0 2px 10px;display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap}
@@ -1250,7 +1251,7 @@ function msg(s){var m=document.getElementById('msg');m.textContent=s||'';m.style
 var TIMER=null;
 function sched(ms){if(TIMER)clearTimeout(TIMER);TIMER=setTimeout(function(){if(PW)load();},ms);}
 function toLogin(){try{sessionStorage.removeItem('dpw');}catch(e){}if(TIMER)clearTimeout(TIMER);document.getElementById('main').style.display='none';document.getElementById('login').style.display='block';if(PW)document.getElementById('err').style.display='block';}
-function load(){post({pw:PW}).then(function(d){
+function load(){return post({pw:PW}).then(function(d){
   if(!d.ok&&!d.error){toLogin();return;}
   try{sessionStorage.setItem('dpw',PW);}catch(e){}document.getElementById('login').style.display='none';document.getElementById('main').style.display='block';
   if(!d.ok){msg('자료를 읽지 못했습니다('+d.error+'). 1분 뒤 다시 읽습니다.');sched(60000);return;}
@@ -1260,7 +1261,10 @@ function load(){post({pw:PW}).then(function(d){
 }).catch(function(){msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');sched(60000);});}
 document.getElementById('go').onclick=function(){PW=document.getElementById('pw').value;load();};
 document.getElementById('pw').onkeydown=function(e){if(e.key==='Enter'){PW=this.value;load();}};
-document.getElementById('refBtn').onclick=function(){if(PW)load();};
+/* 지금 새로고침(지시 #46): 누른 게 눈에 보이게 — 누르는 동안 '새로고침 중…', 끝나면 '✓ 새로 받음 시:분:초' 2초 */
+document.getElementById('refBtn').onclick=function(){var b=this;if(!PW||b.disabled)return;b.disabled=true;b.textContent='새로고침 중…';
+  var t=new Date(),hms=('0'+t.getHours()).slice(-2)+':'+('0'+t.getMinutes()).slice(-2)+':'+('0'+t.getSeconds()).slice(-2);
+  Promise.resolve(load()).then(function(){b.textContent='✓ 새로 받음 '+hms;},function(){b.textContent='다시 눌러 주세요';}).then(function(){setTimeout(function(){b.disabled=false;b.textContent='지금 새로고침';},2000);});};
 /* 지시 보내기 */
 var IB_MAX=500,IB_BUSY=false;
 var ibT=document.getElementById('ibText'),ibB=document.getElementById('ibSend'),ibC=document.getElementById('ibCount'),ibE=document.getElementById('ibErr');
