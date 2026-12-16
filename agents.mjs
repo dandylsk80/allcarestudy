@@ -90,7 +90,7 @@ function cleanTasks(t) {
   const out = {};
   for (const k of ['wait', 'doing', 'decide', 'done']) {
     const arr = Array.isArray(t && t[k]) ? t[k] : [];
-    out[k] = arr.slice(0, k === 'done' ? 10 : 40).map(function (x) { return { n: clean(x && x.n, 12), title: clean(x && x.title, 100) }; });
+    out[k] = arr.slice(0, k === 'done' ? 10 : 40).map(function (x) { const o = { n: clean(x && x.n, 12), title: clean(x && x.title, 100) }; if (k === 'decide' && x && x.d) o.d = cleanLines(x.d, 700); return o; });
   }
   return out;
 }
@@ -498,6 +498,15 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 /* 메인팀 보고(채팅) */
 .ch-box{background:#f1f5f9;border-top:1px solid #cbd5e1;padding:12px;display:flex;flex-direction:column;gap:10px}
 .ch-new-tag{color:#b91c1c}
+.dt-item{display:block!important}
+.dt-hd{display:flex;flex-wrap:wrap;gap:4px;width:100%;text-align:left;background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;min-height:32px;align-items:center}
+.dt-arrow{color:#9a3412;font-weight:700;font-size:13px}
+.dt-body{margin:8px 0;padding:8px 10px;background:#fff7ed;border-left:4px solid #c2410c;border-radius:6px;font-size:14px;line-height:1.6;white-space:pre-line;color:#1c1917;overflow-wrap:anywhere}
+.dt-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.dt-btn{background:#fff;border:2px solid #c2410c;color:#9a3412;font-weight:800;font-size:14px;border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer}
+.dt-btn.dt-go{background:#c2410c;color:#fff}
+.dt-note{flex:1;min-width:160px;border:1px solid #94a3b8;border-radius:8px;padding:8px;font-size:14px;min-height:40px}
+.dt-help{font-size:12px;color:#57534e;margin-top:6px}
 .rp{margin-top:10px;border-left:4px solid #334155;background:#f8fafc;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:8px}
 .rp-row{font-size:14px;line-height:1.6;color:#0f172a;white-space:pre-line;overflow-wrap:anywhere}
 .rp-row .rp-t{display:block;font-size:12px;font-weight:700;color:#475569;margin-bottom:2px}
@@ -643,10 +652,42 @@ function card(c,now){
   if(c.pc)f.appendChild(el('span',null,c.pc));w.appendChild(f);
   return w;
 }
+/* 결정 필요(작업목록): 누르면 내용이 펼쳐지고, 고르면 메인팀에 지시로 보내고 목록에서 사라짐(지시 #31) */
+var DT_HIDE={};try{DT_HIDE=JSON.parse(localStorage.getItem('dcHide')||'{}');}catch(e){}
+var DT_OPEN={};
+function dcSend(x,choice,note,li){
+  var n=String(x.n||'').replace(/^\[|\]$/g,'');
+  var text='[결정] 작업목록 ['+n+'] '+(x.title||'')+' → '+choice+(note?' / 메모: '+note:'');
+  li.style.opacity='.5';
+  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'send',text:text.slice(0,500)})}).then(function(r){return r.json();}).then(function(d){
+    if(d&&d.ok){DT_HIDE[n]=Date.now();try{localStorage.setItem('dcHide',JSON.stringify(DT_HIDE));}catch(e){}load();return;}
+    li.style.opacity='1';alert('보내지 못했습니다'+(d&&d.error?': '+d.error:''));
+  }).catch(function(){li.style.opacity='1';alert('서버에 연결하지 못했습니다');});
+}
+function dcTaskItem(x){
+  var n=String(x.n==null?'':x.n).replace(/^\[|\]$/g,'');
+  var li=el('li','dt-item');
+  var hd=el('button','dt-hd');hd.type='button';
+  hd.appendChild(el('span','ag-n','['+n+']'));hd.appendChild(el('span',null,x.title||''));hd.appendChild(el('span','dt-arrow',DT_OPEN[n]?' ▲ 접기':' ▼ 눌러서 보기'));
+  hd.onclick=function(){DT_OPEN[n]=!DT_OPEN[n];render(LAST_D);};
+  li.appendChild(hd);
+  if(!DT_OPEN[n])return li;
+  li.appendChild(el('div','dt-body',x.d||'(자세한 내용 없음 — 메모로 알려 주세요)'));
+  var row=el('div','dt-btns');
+  [['추천대로 진행','추천대로 진행'],['하지 않음','하지 않음(목록에서 빼기)'],['보류','보류']].forEach(function(b){var bt=el('button','dt-btn',b[0]);bt.type='button';bt.onclick=function(){dcSend(x,b[1],nt.value.trim(),li);};row.appendChild(bt);});
+  li.appendChild(row);
+  var nt=el('input','dt-note');nt.placeholder='다른 선택이나 메모 (예: B안으로)';nt.maxLength=200;
+  var ns=el('button','dt-btn dt-go','메모로 보내기');ns.type='button';ns.onclick=function(){if(nt.value.trim())dcSend(x,'메모대로',nt.value.trim(),li);else nt.focus();};
+  var r2=el('div','dt-btns');r2.appendChild(nt);r2.appendChild(ns);li.appendChild(r2);
+  li.appendChild(el('div','dt-help','고르면 메인팀에 지시로 가고, 이 목록에서 사라집니다.'));
+  return li;
+}
 function col(key,name,arr){
+  if(key==='decide'){var live={};(arr||[]).forEach(function(x){live[String(x.n||'').replace(/^\[|\]$/g,'')]=1;});Object.keys(DT_HIDE).forEach(function(k){if(!live[k]||Date.now()-DT_HIDE[k]>86400000)delete DT_HIDE[k];});arr=(arr||[]).filter(function(x){return !DT_HIDE[String(x.n||'').replace(/^\[|\]$/g,'')];});}
   var w=el('div','ag-col '+key);var h=el('h3',null,name);h.appendChild(el('span',null,(arr||[]).length+'건'));w.appendChild(h);
   var ul=el('ul');
   if(!arr||!arr.length){var li=el('li');li.appendChild(el('span','ag-empty','없음'));ul.appendChild(li);}
+  else if(key==='decide')arr.forEach(function(x){ul.appendChild(dcTaskItem(x));});
   else arr.forEach(function(x){var li=el('li');var n=String(x.n==null?'':x.n).replace(/^\[|\]$/g,'');if(n)li.appendChild(el('span','ag-n','['+n+']'));li.appendChild(el('span',null,x.title||''));ul.appendChild(li);});
   w.appendChild(ul);return w;
 }
@@ -796,14 +837,17 @@ function renderInbox(arr){
   IB_LAST.forEach(function(x){box.appendChild(ibItem(x));});
   box.appendChild(moreBtn(true,0,'지시',tog));
 }
+var LAST_D=null;
 function render(d){
+  LAST_D=d;
   var now=Number(d.now)||Date.now();
   if(!CH_LAST)renderChat(d.chat,false);else{var a0=IB_LAST;IB_LAST=d.inbox||[];renderChat(d.chat,true);IB_LAST=a0;}chatPoll();
   var ae=document.activeElement;if(ae&&ae.className==='dc-note'){IB_LAST=d.inbox||[];}else renderInbox(d.inbox);
   drawPcBar(d,now);
   var cs=document.getElementById('cards');cs.textContent='';(d.cards||[]).forEach(function(c){cs.appendChild(card(c,now));});
-  var t=d.tasks||{};var cl=document.getElementById('cols');cl.textContent='';
-  cl.appendChild(col('wait','대기',t.wait));cl.appendChild(col('doing','진행 중',t.doing));cl.appendChild(col('done','완료 (최근 10)',t.done));cl.appendChild(col('decide','결정 필요',t.decide));
+  var t=d.tasks||{};var cl=document.getElementById('cols');var ae2=document.activeElement;
+  if(!(ae2&&ae2.className==='dt-note')){cl.textContent='';
+  cl.appendChild(col('wait','대기',t.wait));cl.appendChild(col('doing','진행 중',t.doing));cl.appendChild(col('done','완료 (최근 10)',t.done));cl.appendChild(col('decide','결정 필요',t.decide));}
   document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+kst(d.tasks_ts)+' ('+ago(now-d.tasks_ts)+')'+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
   renderLog(d.log);
 }
