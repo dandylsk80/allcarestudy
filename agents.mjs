@@ -563,7 +563,54 @@ button,input,textarea{font-family:inherit}
 .ag-lr .ag-dur{font-weight:800;white-space:nowrap;margin-right:6px}
 .ag-logempty{padding:18px 14px;font-size:16px;color:#334155}
 .ag-logmore{border-top:2px solid #334155}
-@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}}
+/* 팀 캐릭터(직접 그린 SVG). --t = 페이지 시작 뒤 지난 시간(음수) → 새로고침으로 다시 그려도 움직임이 끊기지 않고 이어짐 */
+.tm svg{display:block;overflow:visible}
+.tm-scn{display:block;height:116px;margin:-2px -2px 2px;border-radius:9px;background:#e2e8f0;box-shadow:inset 0 -6px 0 rgba(15,23,42,.08)}
+.tm-scn svg{width:100%;height:100%}
+.tm-row{display:grid;grid-template-columns:repeat(6,minmax(0,76px));justify-content:start;gap:2px;width:100%;margin-top:8px;padding:8px 6px 6px;background:#fff;border:2px solid #cbd5e1;border-radius:12px;cursor:pointer;min-height:48px}
+.tm-row:hover{border-color:#334155}
+.tm-m{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
+.tm-m svg{width:46px;height:46px;border-radius:50%;background:#e2e8f0}
+.tm-nm{font-size:14px;font-weight:800;line-height:20px;color:#fff;border-radius:999px;padding:0 4px;white-space:nowrap;max-width:100%;overflow:hidden}
+.tm-m.off .tm-nm{visibility:hidden}
+.tm-mini .far{display:none}
+.tm-br{animation:tmBr 4.2s ease-in-out var(--t,0s) infinite;transform-origin:80px 100px}
+@keyframes tmBr{0%,100%{transform:scale(1,1)}50%{transform:scale(1.012,1.035)}}
+.tm-z text{animation:tmZ 3s ease-in var(--t,0s) infinite}
+.tm-z .z2{animation-delay:calc(var(--t,0s) - 1s)}.tm-z .z3{animation-delay:calc(var(--t,0s) - 2s)}
+@keyframes tmZ{0%{opacity:0;transform:translate(-3px,5px)}30%{opacity:1}100%{opacity:0;transform:translate(4px,-6px)}}
+.tm-eye{transform-box:fill-box;transform-origin:center;animation:tmBl 4s linear var(--t,0s) infinite}
+@keyframes tmBl{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+.tm-d{animation:tmDt 1.2s ease-in-out var(--t,0s) infinite}
+.tm-d.d2{animation-delay:calc(var(--t,0s) - 1s)}.tm-d.d3{animation-delay:calc(var(--t,0s) - .8s)}
+@keyframes tmDt{0%,60%,100%{transform:translateY(0);opacity:.45}30%{transform:translateY(-3px);opacity:1}}
+.tm-ty1,.tm-ty2{animation:tmTy .32s ease-in-out var(--t,0s) infinite alternate}
+.tm-ty2{animation-delay:calc(var(--t,0s) - .16s)}
+@keyframes tmTy{from{transform:translateY(0)}to{transform:translateY(-3.5px)}}
+.tm-scr{animation:tmSc 1.6s steps(1) var(--t,0s) infinite}
+@keyframes tmSc{0%{opacity:1}50%{opacity:.4}}
+.tm-cur{animation:tmCu .8s steps(1) var(--t,0s) infinite}
+@keyframes tmCu{50%{opacity:0}}
+.tm-pit{transform-box:fill-box;transform-origin:50% 0;animation:tmPi 3.2s ease-in-out var(--t,0s) infinite}
+@keyframes tmPi{0%{opacity:0;transform:translate(-16px,10px) rotate(-25deg)}18%{opacity:1;transform:translate(0,0) rotate(0)}70%{opacity:1;transform:translate(0,0) rotate(0)}82%{opacity:1;transform:translate(1px,5px) rotate(18deg)}100%{opacity:0;transform:translate(3px,26px) rotate(40deg)}}
+.tm-hold{animation:tmHo 3.2s ease-in-out var(--t,0s) infinite}
+@keyframes tmHo{0%,40%,100%{transform:translate(0,0)}14%{transform:translate(5px,-5px)}}
+.tm-brush{animation:tmBu 1.1s ease-in-out var(--t,0s) infinite alternate}
+@keyframes tmBu{from{transform:rotate(-16deg)}to{transform:rotate(10deg)}}
+.tm-paint{animation:tmPa 2.2s ease-in-out var(--t,0s) infinite}
+@keyframes tmPa{0%{stroke-dashoffset:1}60%,88%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:0;opacity:0}}
+.tm-bar{transform-box:fill-box;transform-origin:50% 100%;animation:tmBa 1.5s ease-in-out var(--t,0s) infinite alternate}
+.tm-bar.b2{animation-delay:calc(var(--t,0s) - .5s)}.tm-bar.b3{animation-delay:calc(var(--t,0s) - 1s)}.tm-bar.b4{animation-delay:calc(var(--t,0s) - 1.3s)}
+@keyframes tmBa{from{transform:scaleY(.4)}to{transform:scaleY(1)}}
+.tm-mag{animation:tmMg 2.4s ease-in-out var(--t,0s) infinite}
+@keyframes tmMg{0%,100%{transform:translate(0,0)}50%{transform:translate(3px,-2px)}}
+.tm-pop{animation:tmPo 2.8s ease-out var(--t,0s) infinite}
+@keyframes tmPo{0%{transform:scale(0);opacity:0}12%{transform:scale(1.15);opacity:1}20%,75%{transform:scale(1);opacity:1}90%,100%{transform:scale(.6);opacity:0}}
+.tm-mega{animation:tmMe .7s ease-in-out var(--t,0s) infinite alternate}
+@keyframes tmMe{from{transform:rotate(-5deg)}to{transform:rotate(4deg)}}
+.tm-tele{animation:tmTe 3s ease-in-out var(--t,0s) infinite alternate}
+@keyframes tmTe{from{transform:rotate(-14deg)}to{transform:rotate(8deg)}}
+@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}.tm *{animation:none!important}}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){
 body{padding:10px}
@@ -579,6 +626,7 @@ body{padding:10px}
 .ag-cards{gap:8px}
 .ag-card{padding:11px 10px 10px;gap:7px}
 .ag-av{width:26px;height:26px}.ag-name{font-size:16px}.ag-head{gap:7px}
+.tm-scn{height:96px}
 .ag-title{font-size:15px}
 .ag-foot{flex-direction:column;gap:1px}
 .ag-row.hd{display:none}
@@ -664,6 +712,7 @@ function drawPcBar(d,now){
 }
 function card(c,now){
   var w=el('div','ag-card '+(c.working?'on':'off'));w.style.borderLeftColor=color(c.agent);
+  w.appendChild(tmPic(c.agent,!!c.working,false));
   var h=el('div','ag-head');var av=el('span','ag-av',(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
   var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':(c.online?'wait':'off')));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':(c.online?'켜짐, 지시 기다리는 중':(c.agent==='main'?'꺼짐':'쉬는 중'))));st.appendChild(b);
@@ -682,6 +731,92 @@ function card(c,now){
   w.appendChild(f);
   return w;
 }
+/* 팀 캐릭터: 동글동글 사람 + 팀별 소품. 화면 160×100, 작은 그림은 가운데(인물)만 잘라 쓰고 책상·뒤 소품(.far)은 숨김 */
+var TM_K='#1f2937',TM_SKIN='#fde2cc',TM_HAIR='#4a3426',TM_CACHE={};
+function tmS(w){return ' stroke="'+TM_K+'" stroke-width="'+(w||2)+'" stroke-linejoin="round" stroke-linecap="round"';}
+function tmHand(x,y){return '<circle cx="'+x+'" cy="'+y+'" r="4.6" fill="'+TM_SKIN+'"'+tmS()+'/>';}
+function tmSvg(a,on,mini){
+  var C=color(a),K=TM_K,S=tmS;
+  var far='',bun='',hair='<path d="M60.5 41 Q61 23 80 23 Q99 23 99.5 41 Q93 31 83 33 Q72 30 60.5 41Z" fill="'+TM_HAIR+'"'+S()+'/>',top='',desk='',front=tmHand(66,82)+tmHand(94,82);
+  if(a==='main'){
+    far='<rect x="110" y="44" width="42" height="30" rx="4" fill="#1e293b"'+S()+'/><rect x="114" y="48" width="34" height="22" rx="2" fill="'+(on?'#0ea5e9':'#475569')+'"/>'
+      +'<g'+(on?' class="tm-scr"':' opacity=".35"')+' fill="#fff"><rect x="117" y="52" width="18" height="3" rx="1.5"/><rect x="117" y="58" width="26" height="3" rx="1.5"/><rect x="117" y="64" width="11" height="3" rx="1.5"/></g>'
+      +(on?'<rect class="tm-cur" x="130" y="64" width="6" height="3" fill="#fde047"/>':'')+'<rect x="127" y="74" width="8" height="10" fill="#64748b"'+S()+'/>';
+    top='<path d="M58 44 Q57 17 80 17 Q103 17 102 44" fill="none" stroke="'+K+'" stroke-width="4" stroke-linecap="round"/>'
+      +'<rect x="53.5" y="37" width="9" height="15" rx="4" fill="'+C+'"'+S()+'/><rect x="97.5" y="37" width="9" height="15" rx="4" fill="'+C+'"'+S()+'/>'
+      +'<path d="M58 52 Q59 61 70 60" fill="none"'+S(2.2)+'/><circle cx="71.5" cy="60" r="2.6" fill="#ef4444"'+S(1.5)+'/>';
+    desk='<rect x="62" y="79" width="36" height="6" rx="2" fill="#e2e8f0"'+S(1.6)+'/>'
+      +'<ellipse cx="30" cy="84" rx="15" ry="4" fill="#94a3b8"'+S()+'/><path d="M18 84 a12 11 0 0 1 24 0z" fill="#dc2626"'+S()+'/>'
+      +'<path d="M30 74.5 q3.5 3.5 3 8.5 h-6 q-.5 -5 3 -8.5z M27 80.5 l-2.5 2.5 h2.5z M33 80.5 l2.5 2.5 h-2.5z" fill="#fff"/>';
+    front=on?'<g class="tm-ty1">'+tmHand(70,80)+'</g><g class="tm-ty2">'+tmHand(90,80)+'</g>':tmHand(70,81)+tmHand(90,81);
+  }else if(a==='planner'){
+    far='<rect x="108" y="28" width="46" height="50" rx="4" fill="#e7c08f"'+S()+'/>'
+      +'<rect x="113" y="33" width="15" height="15" fill="#fde047"'+S(1.5)+' transform="rotate(-5 120 40)"/><rect x="133" y="33" width="15" height="15" fill="#f9a8d4"'+S(1.5)+' transform="rotate(4 140 40)"/>'
+      +'<rect x="113" y="55" width="15" height="15" fill="#86efac"'+S(1.5)+' transform="rotate(3 120 62)"/>'
+      +'<rect'+(on?' class="tm-pit"':'')+' x="133" y="55" width="15" height="15" fill="#93c5fd"'+S(1.5)+'/>'
+      +'<circle cx="120" cy="35" r="1.6" fill="#dc2626"/><circle cx="140" cy="35" r="1.6" fill="#dc2626"/><circle cx="120" cy="57" r="1.6" fill="#dc2626"/>';
+    bun='<circle cx="80" cy="20" r="7.5" fill="'+TM_HAIR+'"'+S()+'/>';
+    desk='<rect x="22" y="76" width="22" height="8" rx="1.5" fill="#fde047"'+S(1.6)+'/><rect x="24" y="70" width="18" height="7" rx="1.5" fill="#f9a8d4"'+S(1.6)+'/>';
+    front='<rect x="55" y="76" width="15" height="4.5" rx="2" fill="'+C+'"'+S(1.5)+' transform="rotate(-25 62 78)"/>'+tmHand(64,82)
+      +'<g'+(on?' class="tm-hold"':'')+'><rect x="99" y="48" width="12" height="12" fill="#93c5fd"'+S(1.5)+' transform="rotate(10 105 54)"/>'+tmHand(102,61)+'</g>';
+  }else if(a==='design'){
+    far='<path d="M117 94 L125 30 M149 94 L141 30" stroke="#92400e" stroke-width="3" stroke-linecap="round"/>'
+      +'<rect x="110" y="30" width="44" height="38" rx="2" fill="#fff"'+S()+'/><circle cx="145" cy="39" r="4.5" fill="#facc15"/>'
+      +'<path d="M111.5 67 Q123 53 134 61 Q143 55 152.5 63 V67Z" fill="#86efac"/>'
+      +'<path'+(on?' class="tm-paint"':'')+' d="M116 47 q6 -7 12 0 t12 0" fill="none" stroke="'+C+'" stroke-width="3.5" stroke-linecap="round" pathLength="1" stroke-dasharray="1"/>';
+    hair='<path d="M61 41 Q61 24 80 24 Q99 24 99 41 Q96 34 89 33 L86 36 L83 33 L77 36 L74 33 Q65 33 61 41Z" fill="'+TM_HAIR+'"'+S()+'/>';
+    top='<ellipse cx="77" cy="25" rx="20" ry="7.5" fill="'+C+'"'+S()+' transform="rotate(-8 77 25)"/><circle cx="76" cy="16.5" r="2.6" fill="'+C+'"'+S(1.8)+'/>';
+    front='<path d="M37 66 Q37 55 50 55 Q63 55 63 63 Q63 70 56 69 Q52 68 51 72 Q50 76 44 75 Q37 74 37 66Z" fill="#fde68a"'+S()+'/>'
+      +'<circle cx="43" cy="62" r="2.3" fill="#ef4444"/><circle cx="49.5" cy="59.5" r="2.3" fill="#3b82f6"/><circle cx="56" cy="61.5" r="2.3" fill="#22c55e"/><circle cx="43.5" cy="69" r="2.3" fill="'+C+'"/>'
+      +tmHand(58,72)+'<g'+(on?' class="tm-brush"':'')+' style="transform-origin:104px 64px"><path d="M104 64 L116 45" stroke="#92400e" stroke-width="3" stroke-linecap="round"/><circle cx="117" cy="43" r="3.2" fill="'+C+'"'+S(1.5)+'/>'+tmHand(104,64)+'</g>';
+  }else if(a==='analyst'){
+    far='<rect x="108" y="30" width="46" height="50" rx="4" fill="#fff"'+S()+'/><path d="M114 36 V74 H149" stroke="#64748b" stroke-width="1.8" fill="none"/>'
+      +'<rect class="'+(on?'tm-bar ':'')+'b1" x="118" y="58" width="6" height="16" fill="'+C+'"/><rect class="'+(on?'tm-bar ':'')+'b2" x="127" y="49" width="6" height="25" fill="#f59e0b"/>'
+      +'<rect class="'+(on?'tm-bar ':'')+'b3" x="136" y="42" width="6" height="32" fill="'+C+'"/><rect class="'+(on?'tm-bar ':'')+'b4" x="145" y="53" width="6" height="21" fill="#f59e0b"/>';
+    top='<path d="M81 23.5 q1 -7 7 -6.5" fill="none"'+S(2.2)+'/>';
+    var mg='<path d="M58 68 L65 55" stroke="#92400e" stroke-width="4.5" stroke-linecap="round"/><circle cx="71" cy="46" r="9.5" fill="#e0f2fe" fill-opacity=".55"'+S(2.6)+'/>'
+      +(on?'<circle cx="72" cy="46" r="4.2" fill="'+K+'"/><circle cx="73.5" cy="44.5" r="1.4" fill="#fff"/>':'')+tmHand(58,68);
+    front=(on?'<g class="tm-mag">'+mg+'</g>':'<g transform="rotate(-70 58 68)">'+mg+'</g>')+tmHand(94,82);
+  }else if(a==='marketing'){
+    far=on?'<g class="tm-pop" style="transform-origin:124px 40px"><path d="M128 12 h22 a6 6 0 0 1 6 6 v10 a6 6 0 0 1 -6 6 h-18 l-6 6 v-6 a6 6 0 0 1 -4 -6 v-10 a6 6 0 0 1 6 -6z" fill="#fff"'+S()+'/>'
+      +'<text x="139" y="27.5" text-anchor="middle" font-size="10" font-weight="900" fill="'+C+'">새 글!</text></g>':'';
+    hair='<path d="M58.5 52 Q55 22 80 22 Q105 22 101.5 52 Q99 38 93 32 Q82 37 67 31 Q61 38 58.5 52Z" fill="'+TM_HAIR+'"'+S()+'/>';
+    desk='<g transform="rotate(-8 34 76)"><rect x="21" y="63" width="25" height="21" rx="1.5" fill="#fff"'+S(1.8)+'/><path d="M25 68 h17 M25 72 h17 M25 76 h10" stroke="#94a3b8" stroke-width="1.6"/></g>';
+    front=tmHand(62,82)+'<g'+(on?' class="tm-mega"':'')+' style="transform-origin:101px 64px"><rect x="98.5" y="55" width="5" height="9" fill="'+K+'"/>'
+      +'<path d="M94 51 L114 39 L119 58 L96 57Z" fill="#fbbf24"'+S()+'/><ellipse cx="116.5" cy="48.5" rx="3.5" ry="10" transform="rotate(-15 116.5 48.5)" fill="#f59e0b"'+S()+'/>'+tmHand(101,64)+'</g>';
+  }else if(a==='scout'){
+    desk='<path d="M38 68 L44 59" stroke="#94a3b8" stroke-width="3.5" stroke-linecap="round"/><circle cx="45" cy="57" r="3.2" fill="none" stroke="#94a3b8" stroke-width="2.6"/>'
+      +'<rect x="16" y="68" width="30" height="16" rx="2" fill="#dc2626"'+S()+'/><path d="M25 68 v-4 h12 v4" fill="none"'+S(2.2)+'/><path d="M16 74 H46" stroke="'+K+'" stroke-width="1.6"/>';
+    hair='<path d="M61 42 Q61 33 66 30 L94 30 Q99 33 99 42 Q94 34 80 35 Q66 34 61 42Z" fill="'+TM_HAIR+'"'+S()+'/>';
+    top='<path d="M64 30 Q64 13 80 13 Q96 13 96 30Z" fill="'+C+'"'+S()+'/><path d="M64.6 25.5 H95.4" stroke="#facc15" stroke-width="3.2"/><ellipse cx="80" cy="30" rx="25" ry="5" fill="'+C+'"'+S()+'/>';
+    var tl='<rect x="86" y="41.5" width="14" height="9" rx="1.5" fill="#b45309"'+S()+'/><rect x="99" y="40" width="12" height="12" rx="1.5" fill="#d97706"'+S()+'/>'
+      +'<rect x="110" y="38.5" width="8" height="15" rx="2" fill="#78350f"'+S()+'/>'+tmHand(98,55);
+    front=tmHand(66,82)+(on?'<g class="tm-tele" style="transform-origin:88px 46px">'+tl+'</g>':'<g transform="rotate(38 88 46)">'+tl+'</g>');
+  }
+  var face='<ellipse cx="66.5" cy="52" rx="3.6" ry="2.3" fill="#fb7185" opacity=".5"/><ellipse cx="93.5" cy="52" rx="3.6" ry="2.3" fill="#fb7185" opacity=".5"/>'
+    +(on?'<g class="tm-eye"><circle cx="72" cy="46" r="2.8" fill="'+K+'"/><circle cx="88" cy="46" r="2.8" fill="'+K+'"/><circle cx="73" cy="45" r=".9" fill="#fff"/><circle cx="89" cy="45" r=".9" fill="#fff"/></g>'
+      +'<path d="M77 53.5 q3 3 6 0" fill="none"'+S(1.8)+'/>'
+      :'<path d="M68.5 46 q3.5 3 7 0 M84.5 46 q3.5 3 7 0" fill="none"'+S()+'/><ellipse cx="80" cy="55" rx="1.8" ry="2.2" fill="'+K+'"/>');
+  var br=on?'':' class="tm-br"';
+  var chr='<g'+br+'><path d="M57 104 Q57 64 80 63 Q103 64 103 104Z" fill="'+C+'"'+S()+'/><path d="M74 64.5 L80 71 L86 64.5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>'
+    +'<circle cx="60" cy="46" r="4.5" fill="'+TM_SKIN+'"'+S()+'/><circle cx="100" cy="46" r="4.5" fill="'+TM_SKIN+'"'+S()+'/>'+bun
+    +'<circle cx="80" cy="44" r="20" fill="'+TM_SKIN+'"'+S()+'/>'+face+hair+top+'</g>';
+  var tbl='<g class="far"><rect x="6" y="84" width="148" height="20" rx="4" fill="#c98b5a"'+S()+'/><path d="M10 90 H150" stroke="#a86b3f" stroke-width="2"/>'+desk+'</g>';
+  var over=on?'<g><rect x="94" y="3" width="28" height="15" rx="7.5" fill="#fff"'+S(1.8)+'/><path d="M99 17.2 l-3 5 l8 -5" fill="#fff"'+S(1.8)+'/><path d="M98.5 17.2 h6" stroke="#fff" stroke-width="2.4"/>'
+      +'<circle class="tm-d" cx="101" cy="10.5" r="2.3" fill="'+C+'"/><circle class="tm-d d2" cx="108" cy="10.5" r="2.3" fill="'+C+'"/><circle class="tm-d d3" cx="115" cy="10.5" r="2.3" fill="'+C+'"/></g>'
+    :'<g class="tm-z" fill="#475569" font-weight="900" font-family="sans-serif"><text x="101" y="25" font-size="9">z</text><text class="z2" x="107" y="18" font-size="11">z</text><text class="z3" x="114" y="11" font-size="13">Z</text></g>';
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="'+(mini?'34 2 92 92':'0 0 160 100')+'" aria-hidden="true" focusable="false">'
+    +'<g class="far">'+far+'</g>'+chr+tbl+'<g'+br+'>'+front+'</g>'+over+'</svg>';
+}
+/* 같은 상태면 만든 글을 다시 쓰고, --t 로 움직임 위치를 시계에 맞춘다(다시 그려도 처음부터 다시 시작하지 않음) */
+function tmPic(a,on,mini){
+  var k=a+'|'+(on?1:0)+'|'+(mini?1:0);if(!TM_CACHE[k])TM_CACHE[k]=tmSvg(COLORS[a]?a:'',on,mini);
+  var s=el(mini?'span':'div','tm '+(mini?'tm-mini':'tm-scn')+' '+(on?'on':'off'));s.innerHTML=TM_CACHE[k];
+  var t=((window.performance&&performance.now)?performance.now():0)/1000;s.style.setProperty('--t',(-t).toFixed(2)+'s');
+  if(on&&!mini)s.style.background=color(a)+'26';
+  if(mini&&on)s.firstChild.style.background=color(a)+'2e';
+  return s;
+}
 /* 팀(기본 접힘): 접힌 줄에 지금 일하는 팀 이름 */
 var TEAM_OPEN=false;
 function foldBtn(open,title,sub,on,fn){
@@ -693,7 +828,13 @@ function drawTeam(d,now){
   var w=document.getElementById('team');w.textContent='';
   var cs=d.cards||[];var wk=cs.filter(function(c){return c.working;}).map(function(c){return short(c.label||c.agent);});
   w.appendChild(foldBtn(TEAM_OPEN,'팀 '+cs.length+'명',wk.length?'일하는 중: '+wk.join('·'):'지금 일하는 팀 없음',wk.length>0,function(){TEAM_OPEN=!TEAM_OPEN;drawTeam(LAST_D,Number(LAST_D.now)||Date.now());}));
-  if(!TEAM_OPEN)return;
+  if(!TEAM_OPEN){
+    /* 접혀 있어도 6명이 작게 한 줄: 일하는 팀만 움직이고 이름표. 누르면 펼침 */
+    var r=el('button','tm-row');r.type='button';r.setAttribute('aria-label','팀 '+cs.length+'명 펼쳐 보기'+(wk.length?', 일하는 중: '+wk.join(', '):''));
+    r.onclick=function(){TEAM_OPEN=true;drawTeam(LAST_D,Number(LAST_D.now)||Date.now());};
+    cs.forEach(function(c){var m=el('span','tm-m '+(c.working?'on':'off'));m.appendChild(tmPic(c.agent,!!c.working,true));var nm=el('span','tm-nm',short(c.label||c.agent));nm.style.background=color(c.agent);m.appendChild(nm);r.appendChild(m);});
+    w.appendChild(r);return;
+  }
   var g=el('div','ag-cards fold-in');cs.forEach(function(c){g.appendChild(card(c,now));});w.appendChild(g);
 }
 /* 사장님이 할 일: 지시 결정 + 작업목록 결정을 한 목록으로(오래된 것부터). 답하면 메인팀에 지시로 가고 목록에서 사라짐 */
