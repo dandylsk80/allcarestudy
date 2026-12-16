@@ -1,4 +1,5 @@
 import { COMPANY_ICON_PNG } from './company-icons.mjs';
+import { TEAM_PHOTOS } from './team-photos.mjs';
 /* ===================== 나의 회사 (/dashboard/company, 옛 /dashboard/agents 는 301) =====================
    2026-12-15 지시 #2: 탭 이름 "담당"→"나의 회사", 주소 변경, 홈 화면 추가(manifest·아이콘 180/192/512).
    Claude Code 훅(두 컴퓨터)이 담당 시작·끝, 메인 작업 끝, 작업목록 변경을 /api/agentlog 로 보낸다.
@@ -24,7 +25,7 @@ export function dashTabs(active) {
 
 export const AGENT_LIST = [
   ['main', '메인팀'], ['planner', '기획팀'], ['analyst', '분석팀'],
-  ['design', '디자인팀'], ['marketing', '마케팅팀'], ['scout', '스킬팀']
+  ['design', '디자인팀'], ['marketing', '마케팅팀'], ['scout', '스킬팀'], ['qa', '검수팀']
 ];
 const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
 export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞 일 뒤)', answered: '답함', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
@@ -516,6 +517,10 @@ button,input,textarea{font-family:inherit}
 .tk-btn.go{background:#1d4ed8;color:#fff}
 .tk-btn.out{border-color:#b91c1c;color:#b91c1c}
 .tk-btn:disabled{opacity:.5;cursor:default}
+.tk-memo{display:flex;flex-wrap:wrap;gap:8px;padding:0 14px 14px}
+.tk-note{flex:1 1 220px;min-width:0;width:100%;height:48px;border:2px solid #64748b;border-radius:10px;padding:10px 12px;font-size:16px;background:#fff;color:#0f172a}
+.tk-btn.memo{flex:0 0 auto;border-color:#334155;color:#334155}
+.tk-sent{margin:-6px 14px 14px;font-size:14px;font-weight:800;color:#15803d}
 /* 접었다 펴는 줄(팀·기록) */
 .fold{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;width:100%;min-height:56px;padding:12px 16px;background:#fff;border:2px solid #334155;border-left:8px solid #334155;border-radius:12px;color:#0f172a;text-align:left;cursor:pointer}
 .fold-t{font-size:19px;font-weight:900}
@@ -567,7 +572,7 @@ button,input,textarea{font-family:inherit}
 .tm svg{display:block;overflow:visible}
 .tm-scn{display:block;height:116px;margin:-2px -2px 2px;border-radius:9px;background:#e2e8f0;box-shadow:inset 0 -6px 0 rgba(15,23,42,.08)}
 .tm-scn svg{width:100%;height:100%}
-.tm-row{display:grid;grid-template-columns:repeat(6,minmax(0,76px));justify-content:start;gap:2px;width:100%;margin-top:8px;padding:8px 6px 6px;background:#fff;border:2px solid #cbd5e1;border-radius:12px;cursor:pointer;min-height:48px}
+.tm-row{display:grid;grid-template-columns:repeat(7,minmax(0,76px));justify-content:start;gap:2px;width:100%;margin-top:8px;padding:8px 6px 6px;background:#fff;border:2px solid #cbd5e1;border-radius:12px;cursor:pointer;min-height:48px}
 .tm-row:hover{border-color:#334155}
 .tm-m{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
 .tm-m svg{width:46px;height:46px;border-radius:50%;background:#e2e8f0}
@@ -610,7 +615,31 @@ button,input,textarea{font-family:inherit}
 @keyframes tmMe{from{transform:rotate(-5deg)}to{transform:rotate(4deg)}}
 .tm-tele{animation:tmTe 3s ease-in-out var(--t,0s) infinite alternate}
 @keyframes tmTe{from{transform:rotate(-14deg)}to{transform:rotate(8deg)}}
-@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}.tm *{animation:none!important}}
+/* 팀 사진(실사, team-photos.mjs). 일하는 중: 컬러·팀 색 테두리 빛남·아주 느린 확대·작업 중 배지. 쉬는 중: 흑백·어둡게·Zzz. 사진 없는 팀은 위 SVG */
+.tm-ph{position:relative;display:block}
+.tm-cl{display:block;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:#cbd5e1}
+.tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 35%}
+.tm-ph.on .tm-cl img{animation:tmKb 26s ease-in-out var(--t,0s) infinite alternate}
+@keyframes tmKb{from{transform:scale(1)}to{transform:scale(1.15) translate(-2%,-1.5%)}}
+.tm-ph.off .tm-cl img{filter:grayscale(1) brightness(.72)}
+.tm-ph.on{animation:tmGl 3.6s ease-in-out var(--t,0s) infinite}
+@keyframes tmGl{0%,100%{box-shadow:0 0 0 3px var(--c),0 0 3px 0 var(--cg)}50%{box-shadow:0 0 0 3px var(--c),0 0 18px 5px var(--cg)}}
+.tm-pb{height:150px;margin:-2px -2px 4px;border-radius:9px}
+.tm-pb.off{box-shadow:0 0 0 1px #94a3b8}
+.tm-bd{position:absolute;display:inline-flex;align-items:center;gap:6px;color:#fff;font-weight:800;border-radius:999px;white-space:nowrap}
+.tm-pb .tm-bd{left:8px;bottom:8px;font-size:14px;line-height:20px;padding:2px 10px;background:rgba(15,23,42,.8)}
+.tm-ph.on .tm-bd{background:var(--c)}
+.tm-dots{display:inline-flex;gap:3px}
+.tm-dots i{width:5px;height:5px;border-radius:50%;background:#fff;animation:tmDt 1.2s ease-in-out var(--t,0s) infinite}
+.tm-dots i:nth-child(2){animation-delay:calc(var(--t,0s) - 1s)}.tm-dots i:nth-child(3){animation-delay:calc(var(--t,0s) - .8s)}
+.tm-pm{width:46px;height:46px;border-radius:50%;flex:0 0 auto}
+.tm-pm.off{box-shadow:0 0 0 1px #94a3b8}
+.tm-pm.on{box-shadow:0 0 0 2.5px var(--c)}
+.tm-pm .tm-bd{top:-6px;right:-4px;font-size:12px;line-height:14px;padding:1px 5px;background:#475569;box-shadow:0 0 0 2px #fff}
+.tm-pm .tm-dots{gap:2px}.tm-pm .tm-dots i{width:4px;height:4px}
+.tm-pm.on{animation-name:tmGm}
+@keyframes tmGm{0%,100%{box-shadow:0 0 0 2.5px var(--c),0 0 2px 0 var(--cg)}50%{box-shadow:0 0 0 2.5px var(--c),0 0 10px 3px var(--cg)}}
+@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}.tm *{animation:none!important}.tm.tm-ph{animation:none!important}}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){
 body{padding:10px}
@@ -619,14 +648,15 @@ body{padding:10px}
 .pc-row{flex-basis:100%;padding:12px 14px}
 .todo-h{font-size:18px;padding:13px 14px}
 .td-item{padding:14px 12px}
-.dt-btns,.dc-btns,.tk-btns{flex-direction:column;align-items:stretch}
+.dt-btns,.dc-btns,.tk-btns,.tk-memo{flex-direction:column;align-items:stretch}
 .dt-btn,.dc-btn,.tk-btn,.dt-more,.dc-tg,.rp-tg{width:100%;justify-content:center}
-.dt-note,.dc-note{flex:0 0 auto}
+.dt-note,.dc-note,.tk-note{flex:0 0 auto}
 .dc{padding:12px 10px}
 .ag-cards{gap:8px}
 .ag-card{padding:11px 10px 10px;gap:7px}
 .ag-av{width:26px;height:26px}.ag-name{font-size:16px}.ag-head{gap:7px}
 .tm-scn{height:96px}
+.tm-pb{height:116px}
 .ag-title{font-size:15px}
 .ag-foot{flex-direction:column;gap:1px}
 .ag-row.hd{display:none}
@@ -676,9 +706,9 @@ body{padding:10px}
 </div>
 <script>
 var PW='';
-var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f'};
+var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e'};
 /* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 메인은 merge-settings.mjs — 바꾸면 여기도) */
-var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음'};
+var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Sonnet · 중간'};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
 function kst(ts){if(!ts)return '';var d=new Date(Number(ts)+9*3600000);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());}
@@ -693,7 +723,7 @@ function post(b){return fetch('/api/agents',{method:'POST',headers:{'Content-Typ
 function lsGet(k){try{return JSON.parse(localStorage.getItem(k)||'{}')||{};}catch(e){return {};}}
 function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 /* 입력 중인 칸이 있으면 그 구역은 다시 그리지 않는다(쓰던 글이 지워지지 않게) */
-function typing(){var a=document.activeElement;return !!(a&&/(^| )(dc-note|dt-note)( |$)/.test(a.className||''));}
+function typing(){var a=document.activeElement;return !!(a&&/(^| )(dc-note|dt-note|tk-note)( |$)/.test(a.className||''));}
 var SHOW_TEST=false;
 function vis(x){return SHOW_TEST||!x.test;}
 /* 컴퓨터 상태 줄(맨 위): 일함 초록, 켜짐 파랑, 꺼짐 회색. 설명은 꺼짐일 때만 */
@@ -732,7 +762,9 @@ function card(c,now){
   return w;
 }
 /* 팀 캐릭터: 동글동글 사람 + 팀별 소품. 화면 160×100, 작은 그림은 가운데(인물)만 잘라 쓰고 책상·뒤 소품(.far)은 숨김 */
-var TM_K='#1f2937',TM_SKIN='#fde2cc',TM_HAIR='#4a3426',TM_CACHE={};
+var TM_K='#1f2937',TM_SKIN='#fde2cc',TM_HAIR='#4a3426',TM_CACHE={},TM_EL={};
+/* 팀 사진(team-photos.mjs → 서버가 여기 채움). 없는 팀은 SVG 그림 */
+var TEAM_PHOTOS=${JSON.stringify(TEAM_PHOTOS)};
 function tmS(w){return ' stroke="'+TM_K+'" stroke-width="'+(w||2)+'" stroke-linejoin="round" stroke-linecap="round"';}
 function tmHand(x,y){return '<circle cx="'+x+'" cy="'+y+'" r="4.6" fill="'+TM_SKIN+'"'+tmS()+'/>';}
 function tmSvg(a,on,mini){
@@ -792,6 +824,18 @@ function tmSvg(a,on,mini){
     var tl='<rect x="86" y="41.5" width="14" height="9" rx="1.5" fill="#b45309"'+S()+'/><rect x="99" y="40" width="12" height="12" rx="1.5" fill="#d97706"'+S()+'/>'
       +'<rect x="110" y="38.5" width="8" height="15" rx="2" fill="#78350f"'+S()+'/>'+tmHand(98,55);
     front=tmHand(66,82)+(on?'<g class="tm-tele" style="transform-origin:88px 46px">'+tl+'</g>':'<g transform="rotate(38 88 46)">'+tl+'</g>');
+  }else if(a==='qa'){
+    /* 검수: 뒤에 사이트 화면(점검 칸 3개, 일할 때 마지막 칸에 체크가 그려짐) + 안경 + 손에 체크리스트 */
+    far='<rect x="108" y="28" width="46" height="52" rx="4" fill="#fff"'+S()+'/><path d="M108 37 H154" stroke="'+K+'" stroke-width="1.8"/><circle cx="113" cy="32.5" r="1.6" fill="#f87171"/><circle cx="118" cy="32.5" r="1.6" fill="#facc15"/>'
+      +'<rect x="113" y="43" width="8" height="8" rx="1.5" fill="none" stroke="#64748b" stroke-width="1.6"/><rect x="113" y="56" width="8" height="8" rx="1.5" fill="none" stroke="#64748b" stroke-width="1.6"/><rect x="113" y="69" width="8" height="8" rx="1.5" fill="none" stroke="#64748b" stroke-width="1.6"/>'
+      +'<path d="M125 47 h24 M125 60 h20 M125 73 h22" stroke="#cbd5e1" stroke-width="2.4" stroke-linecap="round"/>'
+      +'<path d="M114.5 47 l2 2.2 l4 -4.6 M114.5 60 l2 2.2 l4 -4.6" fill="none" stroke="'+C+'" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
+      +(on?'<path class="tm-paint" d="M114.5 73 l2 2.2 l4 -4.6" fill="none" stroke="'+C+'" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" pathLength="1" stroke-dasharray="1"/>':'');
+    top='<g fill="#fff" fill-opacity=".35"'+S(1.8)+'><circle cx="72" cy="46" r="5.6"/><circle cx="88" cy="46" r="5.6"/></g><path d="M77.6 46 h4.8"'+S(1.8)+'/>';
+    var cb='<rect x="38" y="58" width="24" height="29" rx="2.5" fill="#fef3c7"'+S()+'/><rect x="45" y="55" width="10" height="5" rx="1.5" fill="#94a3b8"'+S(1.5)+'/>'
+      +'<path d="M42 66 l1.6 1.8 l3 -3.4 M42 73 l1.6 1.8 l3 -3.4 M42 80 l1.6 1.8 l3 -3.4" fill="none" stroke="'+C+'" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+      +'<path d="M49 66.5 h9 M49 73.5 h9 M49 80.5 h7" stroke="#64748b" stroke-width="1.6"/>'+tmHand(62,74);
+    front=(on?'<g class="tm-hold">'+cb+'</g>':cb)+tmHand(94,82);
   }
   var face='<ellipse cx="66.5" cy="52" rx="3.6" ry="2.3" fill="#fb7185" opacity=".5"/><ellipse cx="93.5" cy="52" rx="3.6" ry="2.3" fill="#fb7185" opacity=".5"/>'
     +(on?'<g class="tm-eye"><circle cx="72" cy="46" r="2.8" fill="'+K+'"/><circle cx="88" cy="46" r="2.8" fill="'+K+'"/><circle cx="73" cy="45" r=".9" fill="#fff"/><circle cx="89" cy="45" r=".9" fill="#fff"/></g>'
@@ -809,8 +853,20 @@ function tmSvg(a,on,mini){
     +'<g class="far">'+far+'</g>'+chr+tbl+'<g'+br+'>'+front+'</g>'+over+'</svg>';
 }
 /* 같은 상태면 만든 글을 다시 쓰고, --t 로 움직임 위치를 시계에 맞춘다(다시 그려도 처음부터 다시 시작하지 않음) */
+function tmPhoto(a,on,mini){
+  var s=el('span','tm tm-ph '+(mini?'tm-pm':'tm-pb')+' '+(on?'on':'off'));s.setAttribute('aria-hidden','true');
+  s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
+  var cl=el('span','tm-cl'),im=el('img');im.alt='';im.width=320;im.height=320;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);
+  var bd=el('span','tm-bd');
+  if(on){if(!mini)bd.appendChild(document.createTextNode('작업 중'));var dt=el('span','tm-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));bd.appendChild(dt);}
+  else bd.appendChild(document.createTextNode(mini?'Zz':'쉬는 중 Zzz'));
+  s.appendChild(bd);return s;
+}
 function tmPic(a,on,mini){
-  var k=a+'|'+(on?1:0)+'|'+(mini?1:0);if(!TM_CACHE[k])TM_CACHE[k]=tmSvg(COLORS[a]?a:'',on,mini);
+  var k=a+'|'+(on?1:0)+'|'+(mini?1:0);
+  /* 사진: 같은 상태면 만든 요소를 그대로 다시 붙인다(사진을 다시 읽지 않아 깜빡이지 않음) */
+  if(TEAM_PHOTOS[a]){var p=TM_EL[k]||(TM_EL[k]=tmPhoto(a,on,mini));var t0=((window.performance&&performance.now)?performance.now():0)/1000;p.style.setProperty('--t',(-t0).toFixed(2)+'s');return p;}
+  if(!TM_CACHE[k])TM_CACHE[k]=tmSvg(COLORS[a]?a:'',on,mini);
   var s=el(mini?'span':'div','tm '+(mini?'tm-mini':'tm-scn')+' '+(on?'on':'off'));s.innerHTML=TM_CACHE[k];
   var t=((window.performance&&performance.now)?performance.now():0)/1000;s.style.setProperty('--t',(-t).toFixed(2)+'s');
   if(on&&!mini)s.style.background=color(a)+'26';
@@ -911,7 +967,7 @@ function renderTodo(d){
   var ul=el('ul','todo-list');items.forEach(function(it){ul.appendChild(it.k==='i'?todoIb(it.x):dcTaskItem(it.x));});box.appendChild(ul);
 }
 /* 할 일 목록: 진행 중·대기는 눌러서 내용과 버튼, 끝난 일은 접힘 */
-var TK_OPEN={},TK_REQ=lsGet('tkReq'),DONE_OPEN=false;
+var TK_OPEN={},TK_REQ=lsGet('tkReq'),DONE_OPEN=false,TK_NOTE={},TK_MEMO={};
 var TK_ACTS={wait:[['지금 진행','지금 진행','go'],['나중에','나중에',''],['빼기','빼기','out']],doing:[['나중에로 멈춤','나중에',''],['빼기','빼기','out']]};
 function tkClean(d){
   var t=d.tasks||{},where={},st={},now=Date.now();
@@ -925,8 +981,9 @@ function tkSend(x,key,a,row){
   if(a[1]==='빼기'&&!confirm('['+n+'] '+(x.title||'')+'\n할 일 목록에서 뺄까요?'))return;
   var bs=row.querySelectorAll('button');[].forEach.call(bs,function(b){b.disabled=true;});
   var undo=function(){[].forEach.call(bs,function(b){b.disabled=false;});};
-  post({pw:PW,op:'send',text:('[작업목록] ['+n+'] '+(x.title||'')+' → '+a[1]).slice(0,500)}).then(function(r){
-    if(r&&r.ok){TK_REQ[n]={act:a[1],label:a[0],id:r.id,ts:Date.now(),col:key};lsSet('tkReq',TK_REQ);load();return;}
+  var note=String(TK_NOTE[n]||'').trim();
+  post({pw:PW,op:'send',text:('[작업목록] ['+n+'] '+(x.title||'')+' → '+a[1]+(note?' / 메모: '+note:'')).slice(0,500)}).then(function(r){
+    if(r&&r.ok){TK_REQ[n]={act:a[1],label:a[0],id:r.id,ts:Date.now(),col:key};lsSet('tkReq',TK_REQ);delete TK_NOTE[n];load();return;}
     undo();alert('보내지 못했습니다'+(r&&r.error?': '+r.error:''));
   }).catch(function(){undo();alert('서버에 연결하지 못했습니다');});
 }
@@ -948,7 +1005,23 @@ function taskItem(x,key){
     if(key==='wait'&&x.later&&a[1]==='나중에')return;
     var b=el('button','tk-btn'+(a[2]?' '+a[2]:''),a[0]);b.type='button';b.disabled=!!req;b.onclick=function(){tkSend(x,key,a,row);};row.appendChild(b);
   });
-  li.appendChild(row);return li;
+  li.appendChild(row);
+  /* 한 줄 메모: 위 버튼을 누르면 지시 끝에 붙고, [메모로 보내기]는 메모만 보낸다 */
+  var mm=el('div','tk-memo');
+  var nt=el('input','tk-note');nt.type='text';nt.maxLength=200;nt.placeholder='메모(선택) 예: 이번 주 안에, 글은 짧게';nt.setAttribute('aria-label','['+n+'] 메모');nt.value=TK_NOTE[n]||'';
+  var mb=el('button','tk-btn memo','메모로 보내기');mb.type='button';mb.disabled=!String(nt.value).trim();
+  nt.oninput=function(){TK_NOTE[n]=nt.value;mb.disabled=!nt.value.trim();};
+  nt.onkeydown=function(e){if(e.key==='Enter'&&!e.isComposing&&!mb.disabled)mb.click();};
+  mb.onclick=function(){
+    var v=String(TK_NOTE[n]||'').trim();if(!v)return;mb.disabled=true;nt.disabled=true;
+    post({pw:PW,op:'send',text:('[작업목록] ['+n+'] '+(x.title||'')+' → 메모: '+v).slice(0,500)}).then(function(r){
+      if(r&&r.ok){delete TK_NOTE[n];TK_MEMO[n]=r.id;nt.blur();load();return;}
+      mb.disabled=false;nt.disabled=false;alert('보내지 못했습니다'+(r&&r.error?': '+r.error:''));
+    }).catch(function(){mb.disabled=false;nt.disabled=false;alert('서버에 연결하지 못했습니다');});
+  };
+  mm.appendChild(nt);mm.appendChild(mb);li.appendChild(mm);
+  if(TK_MEMO[n])li.appendChild(el('div','tk-sent','메모를 보냈습니다 · 지시 #'+TK_MEMO[n]));
+  return li;
 }
 function col(key,name,arr,fold){
   arr=arr||[];var w=el('div','ag-col '+key);
@@ -1136,8 +1209,7 @@ function render(d){
   var now=Number(d.now)||Date.now();
   IB_LAST=d.inbox||[];renderChat(d.chat,!!CH_LAST);chatPoll();
   drawPcBar(d,now);
-  if(!typing()){renderTodo(d);renderInbox(d.inbox);}
-  drawCols(d);
+  if(!typing()){renderTodo(d);renderInbox(d.inbox);drawCols(d);}
   document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+ago(now-d.tasks_ts)+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
   drawTeam(d,now);
   renderLog(d.log);
