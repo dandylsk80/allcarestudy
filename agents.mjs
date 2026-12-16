@@ -268,7 +268,7 @@ export async function agentsData(env) {
     });
     if (mainCard.works.length && !mainCard.working) { mainCard.working = true; mainCard.since = mainCard.works[0].since; }
   }
-  return { ok: true, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
+  return { ok: true, ver: PAGE_VER, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
 }
 
 /* 라우터: 처리했으면 Response, 아니면 null */
@@ -353,7 +353,7 @@ export async function agentsRoute(request, env, path) {
     return new Response(bin, { headers: { 'Content-Type': 'image/png', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'public, max-age=604800' } });
   }
   if (path === '/dashboard' || path === '/dashboard/' || path === '/dashboard/company' || path === '/dashboard/company/') {
-    return new Response(AGENTS_PAGE_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' } });
+    return new Response(AGENTS_PAGE_HTML.replace('__PAGE_VER__', PAGE_VER), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'no-store' } });
   }
   return null;
 }
@@ -724,7 +724,7 @@ body{padding:10px}
   <section class="ag-sec" id="logsec"></section>
 </div>
 <script>
-var PW='';
+var PW='',PAGE_VER='__PAGE_VER__';
 var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e'};
 /* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 메인은 merge-settings.mjs — 바꾸면 여기도) */
 var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음'};
@@ -1256,7 +1256,9 @@ function load(){return post({pw:PW}).then(function(d){
   try{sessionStorage.setItem('dpw',PW);}catch(e){}document.getElementById('login').style.display='none';document.getElementById('main').style.display='block';
   if(!d.ok){msg('자료를 읽지 못했습니다('+d.error+'). 1분 뒤 다시 읽습니다.');sched(60000);return;}
   var open=(d.inbox||[]).some(ibOpen);
-  msg('');render(d);loadOwnPhotos();document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
+  /* 지시 #48: 열어 둔 화면이 옛 코드면(배포 뒤) 한 번 다시 연다 — 자동 새로고침은 자료만 받아서 새 기능이 안 보였다 */
+  if(d.ver&&PAGE_VER.indexOf('__')!==0&&d.ver!==PAGE_VER){try{if(sessionStorage.getItem('verReload')!==d.ver){sessionStorage.setItem('verReload',d.ver);location.reload();return;}}catch(e){}}
+  msg('');loadOwnPhotos();try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 메인팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
   sched(open?15000:60000);
 }).catch(function(){msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');sched(60000);});}
 document.getElementById('go').onclick=function(){PW=document.getElementById('pw').value;load();};
@@ -1288,3 +1290,5 @@ if(/Mac|iPhone|iPad/.test(navigator.platform||''))document.getElementById('ibKey
 ibSync();
 (function(){var s='';try{s=sessionStorage.getItem('dpw')||'';}catch(e){}if(s){PW=s;load();}else document.getElementById('login').style.display='block';})();
 </script></body></html>`;
+/* 화면 코드 버전(내용 해시) — 배포로 화면이 바뀌면 값이 바뀐다 */
+const PAGE_VER = (function () { let h = 5381; for (let i = 0; i < AGENTS_PAGE_HTML.length; i++) h = ((h << 5) + h + AGENTS_PAGE_HTML.charCodeAt(i)) | 0; return (h >>> 0).toString(36); })();
