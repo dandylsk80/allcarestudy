@@ -138,6 +138,17 @@ async function handleLog(request, env) {
     const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, ?2, ?3, ?4) RETURNING id').bind(now, iid, mime, data).first();
     return J({ ok: true, id: r && r.id });
   }
+  /* 팀 카드 사진 바꾸기(지시 #45) — 사장님이 준 사진은 공개 HTML 에 넣지 않고 D1 에만, 비밀번호 로그인 뒤에만 내려준다 */
+  if (b.ev === 'team-photo') {
+    const a = String(b.a || ''), mime = String(b.mime || ''), data = String(b.data || '');
+    if (!AGENT_LIST.some(function (x) { return x[0] === a; })) return J({ ok: false, error: 'a' }, 400);
+    if (!/^image\/(jpeg|png|webp)$/.test(mime) || !data || data.length > FILE_MAX_B64 || /[^A-Za-z0-9+\/=]/.test(data)) return J({ ok: false, error: 'data' }, 400);
+    const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, NULL, ?2, ?3) RETURNING id').bind(now, mime, data).first();
+    const old = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind('tphoto-' + a).first();
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind('tphoto-' + a, String(r.id), now, pc).run();
+    if (old && num(old.v)) await env.DB.prepare('DELETE FROM agent_file WHERE id = ?1').bind(num(old.v)).run();
+    return J({ ok: true, id: r.id });
+  }
   /* 결정 답 가져가기 — 이 컴퓨터가 맡았던 지시의 답 중 아직 안 넘긴 것 1건 */
   if (b.ev === 'answers-claim') {
     const r = await env.DB.prepare("UPDATE agent_inbox SET answer_sent = 1 WHERE id = (SELECT id FROM agent_inbox WHERE pc = ?1 AND status = 'answered' AND answer_sent = 0 ORDER BY answer_ts LIMIT 1) AND answer_sent = 0 RETURNING id, text, decide_json, answer, answer_note, result, test")
@@ -292,6 +303,12 @@ export async function agentsRoute(request, env, path) {
         return J({ ok: true, id: r.id });
       }
       if (b.op === 'chat') return J({ ok: true, chat: await chatRows(env, num(b.after)) });
+      /* 팀 카드 사진(로그인 뒤에만): 담당 → 사진 번호 */
+      if (b.op === 'tphotos') {
+        const r = await env.DB.prepare("SELECT k, v FROM agent_tasks WHERE k LIKE 'tphoto-%'").all();
+        const map = {}; ((r && r.results) || []).forEach(function (x) { const id = num(x.v); if (id) map[x.k.slice(7)] = id; });
+        return J({ ok: true, map: map });
+      }
       /* 결정 시안 사진 한 장(base64) */
       if (b.op === 'file') {
         const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1').bind(num(b.id)).first();
@@ -881,6 +898,9 @@ function foldBtn(open,title,sub,on,fn){
   b.appendChild(el('span','fold-t',title));if(sub)b.appendChild(el('span','fold-s'+(on?' on':''),sub));
   b.appendChild(el('span','fold-a',open?'▲ 접기':'▼ 펼치기'));b.onclick=fn;return b;
 }
+/* 사장님 사진(로그인 뒤 서버에서 받음, 지시 #45) — 있으면 기본 사진 대신 쓴다 */
+var TP_DONE=false;
+function loadOwnPhotos(){if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());});});}).catch(function(){TP_DONE=false;});}
 function drawTeam(d,now){
   var w=document.getElementById('team');w.textContent='';
   var cs=d.cards||[];var wk=cs.filter(function(c){return c.working;}).map(function(c){return short(c.label||c.agent);});
@@ -1235,7 +1255,7 @@ function load(){post({pw:PW}).then(function(d){
   try{sessionStorage.setItem('dpw',PW);}catch(e){}document.getElementById('login').style.display='none';document.getElementById('main').style.display='block';
   if(!d.ok){msg('자료를 읽지 못했습니다('+d.error+'). 1분 뒤 다시 읽습니다.');sched(60000);return;}
   var open=(d.inbox||[]).some(ibOpen);
-  msg('');render(d);document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
+  msg('');render(d);loadOwnPhotos();document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
   sched(open?15000:60000);
 }).catch(function(){msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');sched(60000);});}
 document.getElementById('go').onclick=function(){PW=document.getElementById('pw').value;load();};
