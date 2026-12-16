@@ -479,6 +479,7 @@ button,input,textarea{font-family:inherit}
 .ib-item.decide .ib-res b{background:#c2410c}
 .ib-go{margin-top:8px;font-size:15px;font-weight:800;color:#9a3412}
 .ib-empty{padding:16px 14px;font-size:16px;color:#334155;border-bottom:1px solid #cbd5e1}
+.ib-fold{background:#f1f5f9;border-bottom:2px solid #334155}.ib-fold-sub{display:block;width:100%;font-size:14px;font-weight:600;color:#475569;margin-top:2px}
 .ib-more{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;border:0;background:#fff;color:#0f172a;font-size:16px;font-weight:800;padding:12px 14px;min-height:52px;cursor:pointer;text-align:left}
 .ib-more:hover,.fold:hover{background:#f1f5f9}
 .ch-new-tag{color:#b91c1c;font-weight:900}
@@ -1057,6 +1058,7 @@ function logRow(r){
   w.appendChild(lr);return w;
 }
 var IB_LABEL={sent:'대기',taken:'받음',wait:'대기(앞 일 뒤)',answered:'답함',doing:'진행 중',done:'끝',decide:'결정 필요',cancel:'취소'};
+var IB_FOLD=(function(){try{return localStorage.getItem('ibFold')!=='0';}catch(e){return true;}})();
 var LOG_SHOW=5,IB_LAST=[],LOG_LAST=[],IB_MORE=false,LOG_MORE=false,LOG_OPEN=false;
 function moreBtn(open,hidden,word,fn){var b=el('button','ib-more ag-logmore',open?'▲ 접기':'▼ 지난 '+word+' '+hidden+'건 더 보기');b.type='button';b.setAttribute('aria-expanded',open?'true':'false');b.onclick=fn;return b;}
 function renderLog(log){
@@ -1189,6 +1191,15 @@ function dcBlock(x){
 function renderInbox(arr){
   IB_LAST=arr||[];var box=document.getElementById('inbox');box.textContent='';
   var list=IB_LAST.filter(vis);
+  /* 지시 #41: 지시와 보고 전체를 접기(기본 접힘, 상태는 이 기기에 기억) */
+  var opn=list.filter(ibOpen),dec=list.filter(function(x){return x.status==='decide';}).length;
+  var unseenAll=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me';}).length;
+  var fb=el('button','ib-more ib-fold',(IB_FOLD?'▼ 펼치기':'▲ 접기')+' · 진행 중 '+opn.length+'건'+(dec?' · 결정 필요 '+dec+'건':''));fb.type='button';fb.setAttribute('aria-expanded',IB_FOLD?'false':'true');
+  if(IB_FOLD&&unseenAll)fb.appendChild(el('span','ch-new-tag','새 보고 '+unseenAll+'건'));
+  if(IB_FOLD&&opn.length){var ln=el('span','ib-fold-sub',opn.slice(0,3).map(function(x){return '#'+x.id+' '+String(x.text||'').split('\n')[0].slice(0,24);}).join(' / '));fb.appendChild(ln);}
+  fb.onclick=function(){IB_FOLD=!IB_FOLD;try{localStorage.setItem('ibFold',IB_FOLD?'1':'0');}catch(e){}renderInbox(IB_LAST);};
+  box.appendChild(fb);
+  if(IB_FOLD)return;
   if(!list.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));return;}
   var open=list.filter(ibOpen),past=list.filter(function(x){return !ibOpen(x);});
   if(!open.length)box.appendChild(el('div','ib-empty','지금 진행 중인 지시가 없습니다.'));
