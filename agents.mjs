@@ -31,6 +31,7 @@ const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
 export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞 일 뒤)', answered: '답함', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
 const CHAT_MAX_TEXT = 500, CHAT_KEEP = 2000;
 const FILE_MAX_B64 = 1900000; /* 결정 시안 사진 한 장(base64) 최대 — D1 한 칸 2MB 아래 */
+const TPHOTO_MAX_B64 = 400000; /* 팀 사진 한 장(base64) 최대 — 지시 #67 화질. 원본 약 290KB 까지 */
 /* 결정 필요 내용 정리: { what:[3줄], options:[{key,title,desc,rec,files:[id]}] } — 글자만 남기고 길이 제한 */
 function cleanDecide(d) {
   if (!d || typeof d !== 'object') return null;
@@ -92,7 +93,7 @@ function cleanTasks(t) {
   const out = {};
   for (const k of ['wait', 'doing', 'decide', 'done']) {
     const arr = Array.isArray(t && t[k]) ? t[k] : [];
-    out[k] = arr.slice(0, k === 'done' ? 10 : 40).map(function (x) { const o = { n: clean(x && x.n, 12), title: clean(x && x.title, 100) }; if (x && x.d && k !== 'done') o.d = cleanLines(x.d, k === 'decide' ? 700 : 300); if (x && x.later) o.later = 1; return o; });
+    out[k] = arr.slice(0, k === 'done' ? 10 : 40).map(function (x) { const o = { n: clean(x && x.n, 12), title: clean(x && x.title, 100) }; if (x && x.d && k !== 'done') o.d = cleanLines(x.d, k === 'decide' ? 2400 : 300); if (x && x.later) o.later = 1; return o; });
   }
   return out;
 }
@@ -105,8 +106,9 @@ async function handleLog(request, env) {
   if (!pc) return J({ ok: false }, 403);
   if (!env.DB) return J({ ok: false, error: 'no DB' }, 500);
   const raw = await request.text();
-  if (raw.length > (raw.indexOf('"ev":"tasks"') >= 0 ? 60000 : 30000) && !(raw.length < FILE_MAX_B64 + 2000 && raw.indexOf('"ev":"file"') >= 0)) return J({ ok: false, error: 'too big' }, 413);
+  if (raw.length > (raw.indexOf('"ev":"tasks"') >= 0 ? 120000 : 30000) && !(raw.length < FILE_MAX_B64 + 2000 && raw.indexOf('"ev":"file"') >= 0) && !(raw.length < TPHOTO_MAX_B64 + 2000 && raw.indexOf('"ev":"team-photo"') >= 0)) return J({ ok: false, error: 'too big' }, 413);
   let b; try { b = JSON.parse(raw); } catch (e) { return J({ ok: false, error: 'json' }, 400); }
+  if (raw.length > (b.ev === 'tasks' ? 120000 : 30000) && b.ev !== 'file' && b.ev !== 'team-photo') return J({ ok: false, error: 'too big' }, 413);  /* 큰 한도는 작업목록·사진 두 종류만(글자 속 흉내 막기). 작업목록은 지시 #68 로 결정 설명 2,400자 × 여러 건이라 6만→12만 */
   const now = Date.now();
   const test = b.test ? 1 : 0;
   if (b.ev === 'tasks') {
@@ -142,7 +144,7 @@ async function handleLog(request, env) {
   if (b.ev === 'team-photo') {
     const a = String(b.a || ''), mime = String(b.mime || ''), data = String(b.data || '');
     if (!AGENT_LIST.some(function (x) { return x[0] === a; })) return J({ ok: false, error: 'a' }, 400);
-    if (!/^image\/(jpeg|png|webp)$/.test(mime) || !data || data.length > FILE_MAX_B64 || /[^A-Za-z0-9+\/=]/.test(data)) return J({ ok: false, error: 'data' }, 400);
+    if (!/^image\/(jpeg|png|webp)$/.test(mime) || !data || data.length > TPHOTO_MAX_B64 || /[^A-Za-z0-9+\/=]/.test(data)) return J({ ok: false, error: 'data' }, 400);
     const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, NULL, ?2, ?3) RETURNING id').bind(now, mime, data).first();
     const old = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind('tphoto-' + a).first();
     await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind('tphoto-' + a, String(r.id), now, pc).run();
@@ -417,8 +419,14 @@ button,input,textarea{font-family:inherit}
 .td-src{font-size:14px;font-weight:800;color:#fff;background:#9a3412;border-radius:6px;padding:1px 8px;white-space:nowrap}
 .td-t{font-size:17px;font-weight:800;color:#0f172a;overflow-wrap:anywhere;white-space:pre-line;min-width:0}
 .td-res{font-size:16px;color:#0f172a;border-left:5px solid #c2410c;padding:2px 0 2px 10px;overflow-wrap:anywhere}
-.dt-body{padding:10px 12px;background:#fff;border:1px solid #94a3b8;border-left:5px solid #c2410c;border-radius:8px;font-size:16px;line-height:1.6;white-space:pre-line;color:#0f172a;overflow-wrap:anywhere}
-.dt-more{align-self:flex-start;background:#fff;border:2px solid #9a3412;color:#9a3412;font-size:15px;font-weight:800;border-radius:10px;padding:8px 14px;min-height:44px;cursor:pointer}
+.dt-body{padding:10px 12px;background:#fff;border:1px solid #94a3b8;border-left:5px solid #c2410c;border-radius:8px;font-size:16px;line-height:1.6;white-space:pre-line;color:#0f172a;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:8px}
+/* 지시 #68: 결정 설명은 처음부터 전부. '무엇을 정하나:'·A/B/C·①②·'추천:' 줄은 따로 보이게 */
+.dt-ln{min-width:0}
+.dt-lb{font-weight:800;color:#9a3412;margin-right:6px}
+.dt-op{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px}
+.dt-k{flex:0 0 auto;min-width:28px;height:28px;margin-top:-1px;border-radius:50%;background:#9a3412;color:#fff;font-weight:800;font-size:15px;line-height:28px;text-align:center}
+.dt-ot{min-width:0;flex:1 1 auto}.dt-ot b{font-weight:800}
+.dt-rec{padding:8px 10px;background:#fff7ed;border:2px solid #c2410c;border-radius:8px}
 .dt-btns{display:flex;flex-wrap:wrap;gap:8px}
 .dt-btn{background:#fff;border:2px solid #c2410c;color:#9a3412;font-weight:800;font-size:16px;border-radius:10px;padding:10px 16px;min-height:48px;cursor:pointer}
 .dt-btn.dt-go{background:#c2410c;color:#fff}
@@ -596,7 +604,7 @@ button,input,textarea{font-family:inherit}
 .tm-row{display:grid;grid-template-columns:repeat(7,minmax(0,76px));justify-content:start;gap:2px;width:100%;margin-top:8px;padding:8px 6px 6px;background:#fff;border:2px solid #cbd5e1;border-radius:12px;cursor:pointer;min-height:48px}
 .tm-row:hover{border-color:#334155}
 .tm-m{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
-.tm-m svg{width:69px;max-width:100%;height:auto;aspect-ratio:1;border-radius:50%;background:#e2e8f0}  /* 지시 #64: 칸(76px)은 그대로, 사진만 46→69px(1.5배). 좁은 화면은 칸 폭까지만 */
+.tm-m svg{width:46px;height:46px;border-radius:50%;background:#e2e8f0}
 .tm-nm{font-size:14px;font-weight:800;line-height:20px;color:#fff;border-radius:999px;padding:0 4px;white-space:nowrap;max-width:100%;overflow:hidden}
 .tm-m.off .tm-nm{visibility:hidden}
 .tm-mini .far{display:none}
@@ -639,9 +647,13 @@ button,input,textarea{font-family:inherit}
 /* 팀 사진(실사, team-photos.mjs). 일하는 중: 컬러·팀 색 테두리 빛남·아주 느린 확대·작업 중 배지. 쉬는 중: 흑백·어둡게·Zzz. 사진 없는 팀은 위 SVG */
 .tm-ph{position:relative;display:block}
 .tm-cl{display:block;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:#cbd5e1}
-.tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 35%}
+.tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 30%}
+/* 지시 #64·#66: 카드 띠는 틀(높이 150·116px)은 그대로, 사진만 1.3배(휴대폰 1.35배) 키워 얼굴 쪽으로 자른다.
+   transform 이 아니라 크기로 키워서 아래 느린 확대(tmKb)와 겹치지 않는다. left·top = -(배율-1)×초점 → object-position 과 같은 초점 */
+.tm-pb .tm-cl{position:relative}
+.tm-pb .tm-cl img{position:absolute;--z:1.1;--fy:.05;width:calc(var(--z) * 100%);height:calc(var(--z) * 100%);left:calc((1 - var(--z)) * 50%);top:calc((1 - var(--z)) * var(--fy) * 100%);object-position:50% calc(var(--fy) * 100%)}
 .tm-ph.on .tm-cl img{animation:tmKb 26s ease-in-out var(--t,0s) infinite alternate}
-@keyframes tmKb{from{transform:scale(1)}to{transform:scale(1.15) translate(-2%,-1.5%)}}
+@keyframes tmKb{from{transform:scale(1)}to{transform:scale(1.06)}}  /* 지시 #66: 1.15→1.06, 옆으로 밀기 없앰(커진 사진에서 머리가 잘리지 않게) */
 .tm-ph.off .tm-cl img{filter:none}  /* 지시 #51: 쉬는 중에도 컬러 그대로(배지 Zzz 로만 구분) */
 .tm-ph.on{animation:tmGl 3.6s ease-in-out var(--t,0s) infinite}
 @keyframes tmGl{0%,100%{box-shadow:0 0 0 3px var(--c),0 0 3px 0 var(--cg)}50%{box-shadow:0 0 0 3px var(--c),0 0 18px 5px var(--cg)}}
@@ -653,7 +665,7 @@ button,input,textarea{font-family:inherit}
 .tm-dots{display:inline-flex;gap:3px}
 .tm-dots i{width:5px;height:5px;border-radius:50%;background:#fff;animation:tmDt 1.2s ease-in-out var(--t,0s) infinite}
 .tm-dots i:nth-child(2){animation-delay:calc(var(--t,0s) - 1s)}.tm-dots i:nth-child(3){animation-delay:calc(var(--t,0s) - .8s)}
-.tm-pm{width:69px;max-width:100%;height:auto;aspect-ratio:1;border-radius:50%;flex:0 0 auto}
+.tm-pm{width:46px;height:46px;border-radius:50%;flex:0 0 auto}  /* 지시 #64·#66: 동그라미·줄 크기는 그대로(46px). 사람을 1.5배로 보이게 하는 건 사진 자르기(3:2, 얼굴 가운데)로 */
 .tm-pm.off{box-shadow:0 0 0 1px #94a3b8}
 .tm-pm.on{box-shadow:0 0 0 2.5px var(--c)}
 .tm-pm .tm-bd{top:-6px;right:-4px;font-size:12px;line-height:14px;padding:1px 5px;background:#475569;box-shadow:0 0 0 2px #fff}
@@ -678,6 +690,7 @@ body{padding:10px}
 .ag-av{width:26px;height:26px}.ag-name{font-size:16px}.ag-head{gap:7px}
 .tm-scn{height:96px}
 .tm-pb{height:116px}
+.tm-pb .tm-cl img{--z:1.35;--fy:.1}
 .ag-title{font-size:15px}
 .ag-foot{flex-direction:column;gap:1px}
 .ag-row.hd{display:none}
@@ -919,7 +932,7 @@ function drawTeam(d,now){
 }
 /* 사장님이 할 일: 지시 결정 + 작업목록 결정을 한 목록으로(오래된 것부터). 답하면 메인팀에 지시로 가고 목록에서 사라짐 */
 var DT_HIDE=lsGet('dcHide'),DT_SEEN=lsGet('dtSeen'),IB_HIDE=lsGet('ibDcHide');
-var DT_OPEN={},DT_NOTE={};
+var DT_NOTE={};
 function dcSend(x,choice,note,li){
   var n=nn(x.n);
   var text='[결정] 작업목록 ['+n+'] '+(x.title||'')+' → '+choice+(note?' / 메모: '+note:'');
@@ -933,10 +946,19 @@ function dcTaskItem(x){
   var n=nn(x.n);
   var li=el('li','td-item');
   var hd=el('div','td-hd');hd.appendChild(el('span','td-src','작업목록 ['+n+']'));hd.appendChild(el('span','td-t',x.title||''));li.appendChild(hd);
-  var body=String(x.d||'').replace(/\s+$/,''),lines=body.split('\n'),long=lines.length>3||body.length>220,full=!!DT_OPEN[n];
-  var shown=(full||!long)?body:lines.slice(0,3).join('\n').slice(0,220)+' …';
-  li.appendChild(el('div','dt-body',shown||'(자세한 내용 없음, 메모로 알려 주세요)'));
-  if(long){var mb=el('button','dt-more',full?'▲ 줄이기':'▼ 더 보기');mb.type='button';mb.onclick=function(){DT_OPEN[n]=!full;renderTodo(LAST_D);};li.appendChild(mb);}
+  /* 지시 #68: 설명을 접지 않고 전부 보여 준다(줄바꿈 유지, 선택지·추천 줄은 구분) */
+  var body=String(x.d||'').replace(/\s+$/,'');
+  var bx=el('div','dt-body');
+  if(!body)bx.textContent='(자세한 내용 없음, 메모로 알려 주세요)';
+  body.split('\n').forEach(function(t){
+    t=t.trim();if(!t)return;var m,d;
+    if((m=t.match(/^(무엇을 정하나|추천)\s*[:：]\s*/))){d=el('div','dt-ln'+(m[1]==='추천'?' dt-rec':''));d.appendChild(el('span','dt-lb',m[1]));d.appendChild(document.createTextNode(t.slice(m[0].length)));}
+    else if((m=t.match(/^([A-E]|[①-⑨])(?:\s+|[.)]\s*)/))){d=el('div','dt-ln dt-op');d.appendChild(el('span','dt-k',m[1]));var ot=el('div','dt-ot'),r=t.slice(m[0].length),c=r.search(/ [—–] /);if(!(c>0&&c<80))c=r.indexOf(': ');
+      if(c>0&&c<80){ot.appendChild(el('b','',r.slice(0,c)));ot.appendChild(document.createTextNode(r.slice(c)));}else ot.textContent=r;d.appendChild(ot);}
+    else d=el('div','dt-ln',t);
+    bx.appendChild(d);
+  });
+  li.appendChild(bx);
   var nt=el('input','dt-note');nt.type='text';nt.placeholder='다른 선택이나 메모 (예: B안으로)';nt.maxLength=200;nt.value=DT_NOTE[n]||'';nt.oninput=function(){DT_NOTE[n]=nt.value;};
   var row=el('div','dt-btns');
   [['추천대로 진행','추천대로 진행'],['하지 않음','하지 않음(목록에서 빼기)'],['보류','보류']].forEach(function(b){var bt=el('button','dt-btn'+(b[0]==='추천대로 진행'?' dt-go':''),b[0]);bt.type='button';bt.onclick=function(){dcSend(x,b[1],nt.value.trim(),li);};row.appendChild(bt);});
