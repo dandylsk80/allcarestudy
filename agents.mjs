@@ -54,6 +54,7 @@ async function chatAdd(env, who, inboxId, text, pc, test) {
 }
 const INBOX_MAX_TEXT = 500, INBOX_MAX_OPEN = 20;
 const KEEP_ROWS = 3000;
+const BUSY_MS = 3 * 60 * 1000; // 도구 신호가 3분 안에 있었으면 '일하는 중'
 const ONLINE_MS = 60 * 1000; // 채널 세션이 1분 안에 왔으면 '켜짐'
 const WORKING_MAX_MS = 3 * 3600 * 1000; // 시작 기록만 있고 3시간 넘게 끝 기록이 없으면 '쉬는 중'으로 본다
 
@@ -113,6 +114,11 @@ async function handleLog(request, env) {
     return J({ ok: true });
   }
   /* 지시함 — 가장 오래된 '보냄' 1건을 한 문장으로 가져간다(두 컴퓨터가 동시에 와도 한쪽만 성공) */
+  /* 일하는 중 신호(지시 #30): 도구를 쓰는 동안 30초마다 on=1, 응답이 끝나면 on=0 */
+  if (b.ev === 'busy') {
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind('busy-' + pc, b.on ? '1' : '0', now, pc).run();
+    return J({ ok: true });
+  }
   if (b.ev === 'inbox-claim') {
     /* 켜짐 표시(지시 #29): 채널 세션이 15초마다 가져가러 오므로 그 시각을 컴퓨터별로 남긴다 */
     await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, '', ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts, pc = excluded.pc").bind('hb-' + pc, now, pc).run();
@@ -235,10 +241,20 @@ export async function agentsData(env) {
     return { decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
   });
   const chat = await chatRows(env, null);
-  const hr = await env.DB.prepare("SELECT k, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%'").all();
-  const online = ((hr && hr.results) || []).map(function (r) { return { pc: PC_LABEL[r.pc] || r.pc, ts: r.ts, on: now - r.ts < ONLINE_MS }; });
+  const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'busy-%'").all();
+  const hrs = (hr && hr.results) || [];
+  const busyPc = {}; hrs.forEach(function (r) { if (r.k.indexOf('busy-') === 0 && r.v === '1' && now - r.ts < BUSY_MS) busyPc[r.pc] = r.ts; });
+  const online = hrs.filter(function (r) { return r.k.indexOf('hb-') === 0; }).map(function (r) { return { pc: PC_LABEL[r.pc] || r.pc, ts: r.ts, on: now - r.ts < ONLINE_MS || !!busyPc[r.pc] }; });
   const mainCard = cards.find(function (c) { return c.agent === 'main'; });
-  if (mainCard) mainCard.online = online.some(function (o) { return o.on; });
+  if (mainCard) {
+    mainCard.online = online.some(function (o) { return o.on; });
+    /* 기록상 끝났어도 도구를 쓰고 있으면 일하는 중 */
+    Object.keys(busyPc).forEach(function (p) {
+      const lab = PC_LABEL[p] || p;
+      if (!mainCard.works.some(function (x) { return x.pc === lab; })) mainCard.works.push({ title: mainCard.title || '작업 중', since: busyPc[p], pc: lab });
+    });
+    if (mainCard.works.length && !mainCard.working) { mainCard.working = true; mainCard.since = mainCard.works[0].since; }
+  }
   return { ok: true, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
 }
 
@@ -603,7 +619,7 @@ function drawPcBar(d,now){
   (d.online||[]).forEach(function(o){
     var bl=busy[o.pc]||[],n=bl.length,cls=o.on?(n?'work':'wait'):'off';
     var r=el('div','pc-row '+cls,o.pc+' — '+(o.on?(n?'일하는 중 — '+bl.join('·')+' (코드 창 끄지 마세요)':'켜짐 · 지시 기다리는 중'):'꺼짐 (마지막 '+ago(now-o.ts)+')'));
-    r.appendChild(el('small',null,o.on?(n?'끄면 하던 일이 멈춥니다':'지금 꺼도 하던 일은 없음. 끄면 새 지시를 못 받습니다'):'지시를 보내도 켜질 때까지 대기합니다'));
+    r.appendChild(el('small',null,o.on?(n?'끄면 하던 일이 멈춥니다':'지금 하던 일 없음. 끄면 새 지시를 못 받으니 켜 두세요'):'지시를 보내도 켜질 때까지 대기합니다'));
     w.appendChild(r);
   });
 }
