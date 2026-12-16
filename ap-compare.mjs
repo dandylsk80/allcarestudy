@@ -8,16 +8,28 @@ const Q2 = "SELECT SUM(CASE WHEN e.type = 'tel' THEN 1 ELSE 0 END) AS tel_clicks
 const Q3 = "SELECT SUM(CASE WHEN prev LIKE '%올페이스토어%' THEN 1 ELSE 0 END) AS calls8282_allpaystore, COUNT(*) AS calls8282_all, MIN(ts) AS first_call_in_range FROM calls WHERE ts >= strftime('%Y-%m-%dT%H:%M:%fZ', ?1 / 1000.0, 'unixepoch') AND ts < strftime('%Y-%m-%dT%H:%M:%fZ', ?2 / 1000.0, 'unixepoch') AND COALESCE(test,0) = 0 AND COALESCE(dup,0) = 0";
 const Q4 = "SELECT eng, SUM(impr) AS impr, SUM(clicks) AS clicks, COUNT(*) AS days_with_data, MIN(day) AS first_day, MAX(day) AS last_day FROM search_daily WHERE site = 'allpaystore' AND eng IN ('g','b') AND day >= date(?1 / 1000, 'unixepoch', '+9 hours') AND day < date(?2 / 1000, 'unixepoch', '+9 hours') GROUP BY eng";
 const Q5 = "SELECT eng, COUNT(*) AS days, SUM(hit) AS hit_sum, SUM(n) AS n_sum, (SELECT s.hit || '/' || s.n || ' (' || s.day || ')' FROM search_idx s WHERE s.site = 'allpaystore' AND s.eng = x.eng AND s.day >= date(?1 / 1000, 'unixepoch', '+9 hours') AND s.day < date(?2 / 1000, 'unixepoch', '+9 hours') ORDER BY s.day DESC LIMIT 1) AS latest, MAX(sitemap) AS sitemap_urls FROM search_idx x WHERE site = 'allpaystore' AND eng IN ('d','n') AND day >= date(?1 / 1000, 'unixepoch', '+9 hours') AND day < date(?2 / 1000, 'unixepoch', '+9 hours') GROUP BY eng";
+/* 프라임페이 2주 자동 비교(작업목록 [99], 2026-12-16) — 올페이 SQL 을 사이트만 바꿔 쓴다. 차이 3가지: 사무실 컴 IP 211.54.64.179 추가 제외,
+   UA 에 Collector 가 든 수집기(12-04 BizFinderCollector) 제외, 페이지 종류별 방문(Q6). 원본·기준값 sites-tools/search/pp-baseline/README.md */
+const PP_SITE = (s) => s.replace(/'allpaystore'/g, "'primepaykorea'").replace(/올페이스토어/g, '프라임페이코리아')
+  .replace("'121.140.73.245')", "'121.140.73.245','211.54.64.179')")
+  .replace(/COALESCE\((e\.)?page,''\) NOT LIKE '%cctest%'/, (m, p) => m + " AND COALESCE(" + (p || '') + "ua,'') NOT LIKE '%Collector%'");
+const PP_N = "(length(page) - length(replace(page,'/','')))";
+const PP_Q1 = PP_SITE(Q1);
+const PP_Q6 = "SELECT SUM(CASE WHEN COALESCE(page,'') IN ('/','') THEN 1 ELSE 0 END) AS pv_home, SUM(CASE WHEN page NOT LIKE '/post/%' AND " + PP_N + " = 2 AND page LIKE '%/' THEN 1 ELSE 0 END) AS pv_equip, SUM(CASE WHEN page NOT LIKE '/post/%' AND " + PP_N + " >= 3 THEN 1 ELSE 0 END) AS pv_area, SUM(CASE WHEN page LIKE '/post/%' THEN 1 ELSE 0 END) AS pv_post" + PP_Q1.slice(PP_Q1.indexOf(' FROM events WHERE'));
+const AP = { name: '올페이스토어', base: '12/2~12/15', q: [Q1, Q2, Q3, Q4, Q5] };
+const PP = { name: '프라임페이코리아', base: '12/2~12/15', q: [PP_Q1, PP_SITE(Q2), PP_SITE(Q3), PP_SITE(Q4), PP_SITE(Q5), PP_Q6] };
 
-async function measure(env, s, e) {
+async function measure(env, s, e, S) {
+  S = S || AP;
   const one = async (sql) => { const r = await env.DB.prepare(sql).bind(s, e).all(); return (r && r.results) || []; };
-  const [a, b, c, d, f] = await Promise.all([one(Q1), one(Q2), one(Q3), one(Q4), one(Q5)]);
-  const v = a[0] || {}, k = b[0] || {}, t = c[0] || {};
+  const [a, b, c, d, f, h] = await Promise.all(S.q.map(one).concat(S.q[5] ? [] : [Promise.resolve([])]));
+  const v = a[0] || {}, k = b[0] || {}, t = c[0] || {}, pg = (h && h[0]) || {};
   const g = d.find(x => x.eng === 'g') || {}, bi = d.find(x => x.eng === 'b') || {}, dm = f.find(x => x.eng === 'd') || {};
   return {
     visitors: v.visitors_all || 0, ai: v.visitors_ai || 0, naver: v.visitors_naver || 0, daum: v.visitors_daum || 0,
     google: v.visitors_google || 0, bing: v.visitors_bing || 0,
     tel: k.tel_clicks || 0, sms: k.sms_clicks || 0, inq: k.inquiries_30m || 0, call: t.calls8282_allpaystore || 0,
+    home: pg.pv_home || 0, equip: pg.pv_equip || 0, area: pg.pv_area || 0, post: pg.pv_post || 0,
     gImpr: g.impr || 0, bImpr: bi.impr || 0, clicks: (g.clicks || 0) + (bi.clicks || 0),
     daumIdx: (dm.hit_sum || 0) + '/' + (dm.n_sum || 0)
   };
@@ -28,15 +40,18 @@ export function apCompareDue(nowMs) {
   const n = Math.round((kstMid - BASE_END) / DAY);
   return n >= 14 && n % 14 === 0 ? kstMid : 0;
 }
-export async function apCompare(env, nowMs, force) {
+export async function apCompare(env, nowMs, force, S) {
+  S = S || AP;
   const end = force ? Math.floor((nowMs + 9 * 3600000) / DAY) * DAY - 9 * 3600000 : apCompareDue(nowMs);
   if (!end) return null;
   const start = end - 14 * DAY;
-  const [b, n] = await Promise.all([measure(env, BASE_START, BASE_END), measure(env, start, end)]);
+  const [b, n] = await Promise.all([measure(env, BASE_START, BASE_END, S), measure(env, start, end, S)]);
   const md = (ms) => { const d = new Date(ms + 9 * 3600000); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); };
-  const text = '[자동 비교] 올페이스토어 2주(' + md(start) + '~' + md(end - DAY) + ') vs 기준(12/2~12/15)\n' +
+  const text = '[자동 비교] ' + S.name + ' 2주(' + md(start) + '~' + md(end - DAY) + ') vs 기준(' + S.base + ')\n' +
     '- 사람 방문자 ' + arrow(b.visitors, n.visitors) + ' (AI ' + arrow(b.ai, n.ai) + ', 네이버 ' + arrow(b.naver, n.naver) + ', 다음 ' + arrow(b.daum, n.daum) + ', 구글 ' + arrow(b.google, n.google) + ', 빙 ' + arrow(b.bing, n.bing) + ')\n' +
     '- 연락: 문의 ' + arrow(b.inq, n.inq) + '건 (전화 버튼 ' + arrow(b.tel, n.tel) + ', 문자 ' + arrow(b.sms, n.sms) + '), 8282 연결 ' + arrow(b.call, n.call) + '\n' +
-    '- 검색 노출: 구글 ' + arrow(b.gImpr, n.gImpr) + ', 빙 ' + arrow(b.bImpr, n.bImpr) + ', 클릭 ' + arrow(b.clicks, n.clicks) + ' · 다음 색인 표본 ' + b.daumIdx + '→' + n.daumIdx + '(참고)';
+    '- 검색 노출: 구글 ' + arrow(b.gImpr, n.gImpr) + ', 빙 ' + arrow(b.bImpr, n.bImpr) + ', 클릭 ' + arrow(b.clicks, n.clicks) + ' · 다음 색인 표본 ' + b.daumIdx + '→' + n.daumIdx + '(참고)' +
+    (S.q[5] ? '\n- 본 쪽(조회 수): 홈 ' + arrow(b.home, n.home) + ', 장비 안내 ' + arrow(b.equip, n.equip) + ', 동네 ' + arrow(b.area, n.area) + ', 글 ' + arrow(b.post, n.post) : '');
   return { text: text, base: b, now: n };
 }
+export function ppCompare(env, nowMs, force) { return apCompare(env, nowMs, force, PP); }
