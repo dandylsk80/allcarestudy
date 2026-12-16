@@ -596,7 +596,7 @@ button,input,textarea{font-family:inherit}
 .tm-row{display:grid;grid-template-columns:repeat(7,minmax(0,76px));justify-content:start;gap:2px;width:100%;margin-top:8px;padding:8px 6px 6px;background:#fff;border:2px solid #cbd5e1;border-radius:12px;cursor:pointer;min-height:48px}
 .tm-row:hover{border-color:#334155}
 .tm-m{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
-.tm-m svg{width:46px;height:46px;border-radius:50%;background:#e2e8f0}
+.tm-m svg{width:69px;max-width:100%;height:auto;aspect-ratio:1;border-radius:50%;background:#e2e8f0}  /* 지시 #64: 칸(76px)은 그대로, 사진만 46→69px(1.5배). 좁은 화면은 칸 폭까지만 */
 .tm-nm{font-size:14px;font-weight:800;line-height:20px;color:#fff;border-radius:999px;padding:0 4px;white-space:nowrap;max-width:100%;overflow:hidden}
 .tm-m.off .tm-nm{visibility:hidden}
 .tm-mini .far{display:none}
@@ -653,7 +653,7 @@ button,input,textarea{font-family:inherit}
 .tm-dots{display:inline-flex;gap:3px}
 .tm-dots i{width:5px;height:5px;border-radius:50%;background:#fff;animation:tmDt 1.2s ease-in-out var(--t,0s) infinite}
 .tm-dots i:nth-child(2){animation-delay:calc(var(--t,0s) - 1s)}.tm-dots i:nth-child(3){animation-delay:calc(var(--t,0s) - .8s)}
-.tm-pm{width:46px;height:46px;border-radius:50%;flex:0 0 auto}
+.tm-pm{width:69px;max-width:100%;height:auto;aspect-ratio:1;border-radius:50%;flex:0 0 auto}
 .tm-pm.off{box-shadow:0 0 0 1px #94a3b8}
 .tm-pm.on{box-shadow:0 0 0 2.5px var(--c)}
 .tm-pm .tm-bd{top:-6px;right:-4px;font-size:12px;line-height:14px;padding:1px 5px;background:#475569;box-shadow:0 0 0 2px #fff}
