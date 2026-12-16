@@ -183,7 +183,7 @@ async function chatRows(env, after) {
   try {
     const r = after
       ? await env.DB.prepare('SELECT id, ts, who, inbox_id, text, pc, test FROM agent_chat WHERE id > ?1 ORDER BY id LIMIT 100').bind(after).all()
-      : await env.DB.prepare('SELECT * FROM (SELECT id, ts, who, inbox_id, text, pc, test FROM agent_chat ORDER BY id DESC LIMIT 60) ORDER BY id').all();
+      : await env.DB.prepare('SELECT * FROM (SELECT id, ts, who, inbox_id, text, pc, test FROM agent_chat ORDER BY id DESC LIMIT 200) ORDER BY id').all();
     return ((r && r.results) || []).map(function (x) { return { id: x.id, ts: x.ts, who: x.who, inbox_id: x.inbox_id, text: x.text || '', pc: x.pc ? (PC_LABEL[x.pc] || x.pc) : '', test: !!x.test }; });
   } catch (e) { return []; }
 }
@@ -468,6 +468,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 /* 메인팀 보고(채팅) */
 .ch-box{background:#f1f5f9;border-top:1px solid #cbd5e1;padding:12px;display:flex;flex-direction:column;gap:10px}
 .ch-new-tag{color:#b91c1c}
+.rp{margin-top:10px;border-left:4px solid #334155;background:#f8fafc;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:8px}
+.rp-row{font-size:14px;line-height:1.6;color:#0f172a;white-space:pre-line;overflow-wrap:anywhere}
+.rp-row .rp-t{display:block;font-size:12px;font-weight:700;color:#475569;margin-bottom:2px}
+.rp-row+.rp-row{border-top:1px dashed #cbd5e1;padding-top:8px}
+.rp-row.new{background:#fef9c3;border-radius:6px;padding:4px 6px}
+.rp-tg{align-self:flex-start;background:#fff;border:1px solid #94a3b8;color:#1e293b;font-size:13px;font-weight:700;border-radius:8px;padding:6px 12px;min-height:34px;cursor:pointer}
 .ch-empty{margin:auto;font-size:14px;color:#475569;text-align:center}
 .ch-row{display:flex;flex-direction:column;max-width:82%}
 .ch-row.main{align-self:flex-start}.ch-row.me{align-self:flex-end;align-items:flex-end}
@@ -555,8 +561,7 @@ body{padding:10px}
       <p id="ibErr" class="ib-err" style="display:none"></p>
     </div>
   </section>
-  <section class="ag-sec"><h2>보낸 지시 <small>눌러서 펼치고 접습니다(20건까지, 새 것이 위). 다른 사이트 일은 동시에(최대 3건), 같은 사이트이거나 앞 일 결과가 필요하면 "대기(앞 일 뒤)"로 두었다가 차례로 처리합니다</small></h2><div id="inbox" class="ib-list"></div></section>
-  <section class="ag-sec"><h2>메인팀 보고 <small>눌러서 펼치고 접습니다(새 보고가 위). 5초마다 새로 읽음</small></h2><div id="chat" class="ib-list"></div></section>
+  <section class="ag-sec"><h2>지시와 보고 <small>지시마다 메인팀 보고가 아래에 붙습니다. 눌러서 펼치고 접습니다(새 것이 위, 보고는 5초마다 새로 읽음)</small></h2><div id="inbox" class="ib-list"></div></section>
   <section class="ag-sec"><h2>팀 <small>지금 어느 팀이 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
   <section class="ag-sec"><h2>작업목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec"><h2>최근 기록 <small>최근 5줄이 보이고, 아래 "더 보기"를 누르면 50줄까지 펼쳐집니다. 새 기록이 위</small></h2><div id="log" class="ag-log"></div></section>
@@ -637,25 +642,22 @@ var CH_ALL=[],CH_OPEN=false,CH_SEEN=-1;
 /* 메인팀 보고: 기본은 접힘(스크롤 없음). 펼치면 새 보고가 위 */
 function renderChat(arr,append){
   arr=arr||[];if(!append){CH_ALL=[];CH_LAST=0;}
-  var fresh={};
-  arr.forEach(function(m){if(m.id<=CH_LAST)return;CH_ALL.push(m);CH_LAST=m.id;if(append)fresh[m.id]=1;});
-  if(CH_ALL.length>60)CH_ALL=CH_ALL.slice(-60);
+  var got=0;
+  arr.forEach(function(m){if(m.id<=CH_LAST)return;CH_ALL.push(m);CH_LAST=m.id;got++;});
+  if(CH_ALL.length>200)CH_ALL=CH_ALL.slice(-200);
   if(CH_SEEN<0)CH_SEEN=CH_LAST;
-  drawChat(fresh);
+  if(append&&got){var ae=document.activeElement;if(!(ae&&ae.className==='dc-note'))renderInbox(IB_LAST);}
 }
-function drawChat(fresh){
-  var w=document.getElementById('chat');if(!w)return;w.textContent='';
-  if(!CH_ALL.length){w.appendChild(el('div','ib-empty','아직 보고가 없습니다. 지시를 보내면 메인팀이 여기로 진행 상황을 알려 드립니다.'));return;}
-  if(CH_OPEN)CH_SEEN=CH_LAST;
-  var last=CH_ALL[CH_ALL.length-1],unseen=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me';}).length;
-  var tog=function(){CH_OPEN=!CH_OPEN;drawChat({});if(!CH_OPEN)w.scrollIntoView({block:'nearest'});};
-  var b=el('button','ib-more ib-tog',CH_OPEN?'▲ 메인팀 보고 접기':'▼ 메인팀 보고 '+CH_ALL.length+'건 펼치기 · 마지막 '+kst(last.ts));
-  if(!CH_OPEN&&unseen)b.appendChild(el('span','ch-new-tag',' · 새 보고 '+unseen+'건'));
-  b.type='button';b.setAttribute('aria-expanded',CH_OPEN?'true':'false');b.onclick=tog;w.appendChild(b);
-  if(!CH_OPEN)return;
-  var box=el('div','ch-box');
-  CH_ALL.slice().reverse().forEach(function(m){box.appendChild(chRow(m,fresh&&fresh[m.id]));});
-  w.appendChild(box);w.appendChild(moreBtn(true,0,'보고',tog));
+/* 지시별 보고(메인팀) — 마지막 1건만 보이고 나머지는 펼침 */
+var RP_OPEN={};
+function rpFor(id){return CH_ALL.filter(function(m){return m.inbox_id==id&&m.who!=='me';});}
+function rpBlock(x){
+  var rs=rpFor(x.id);if(!rs.length)return null;
+  var b=el('div','rp'),open=!!RP_OPEN[x.id];
+  var shown=open?rs.slice().reverse():[rs[rs.length-1]];
+  shown.forEach(function(m){var r=el('div','rp-row'+(m.id>CH_SEEN?' new':''));r.appendChild(el('span','rp-t','메인팀 보고 · '+kst(m.ts)+(m.pc?' · '+m.pc:'')));r.appendChild(document.createTextNode(m.text||''));b.appendChild(r);});
+  if(rs.length>1){var t=el('button','rp-tg',open?'▲ 보고 접기':'▼ 보고 '+rs.length+'건 모두 보기');t.type='button';t.onclick=function(){RP_OPEN[x.id]=!RP_OPEN[x.id];renderInbox(IB_LAST);};b.appendChild(t);}
+  return b;
 }
 function chatPoll(){clearTimeout(CH_T);CH_T=setTimeout(function(){
   if(!PW||document.hidden){chatPoll();return;}
@@ -688,6 +690,7 @@ function ibItem(x){
     m.appendChild(r);
   }
   if(x.decide&&(st==='decide'||x.answer))m.appendChild(dcBlock(x));
+  var rpb=rpBlock(x);if(rpb)m.appendChild(rpb);
   w.appendChild(m);return w;
 }
 /* 결정 필요 펼침: 정할 것·선택지(시안 사진)·추천·선택 버튼+메모. 펼침·메모·사진은 새로고침해도 유지 */
@@ -742,17 +745,19 @@ function renderInbox(arr){
   if(!IB_LAST.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));return;}
   /* 기본은 통째로 접힘. 접힌 버튼에 건수와 진행 중·결정 필요 수를 보여 준다 */
   var nDo=IB_LAST.filter(ibOpen).length,nDc=IB_LAST.filter(function(x){return x.status==='decide';}).length;
-  var lab=(IB_MORE?'▲ 보낸 지시 접기':'▼ 보낸 지시 '+IB_LAST.length+'건 펼치기')+(nDo?' · 진행 중 '+nDo:'')+(nDc?' · 결정 필요 '+nDc:'');
+  if(IB_MORE)CH_SEEN=CH_LAST;
+  var unseen=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me';}).length;
+  var lab=(IB_MORE?'▲ 지시와 보고 접기':'▼ 지시 '+IB_LAST.length+'건과 보고 펼치기')+(nDo?' · 진행 중 '+nDo:'')+(nDc?' · 결정 필요 '+nDc:'');
   var tog=function(){IB_MORE=!IB_MORE;renderInbox(IB_LAST);if(!IB_MORE)box.scrollIntoView({block:'nearest'});};
-  var b=el('button','ib-more ib-tog',lab);b.type='button';b.setAttribute('aria-expanded',IB_MORE?'true':'false');b.onclick=tog;box.appendChild(b);
+  var b=el('button','ib-more ib-tog',lab);if(!IB_MORE&&unseen)b.appendChild(el('span','ch-new-tag',' · 새 보고 '+unseen+'건'));b.type='button';b.setAttribute('aria-expanded',IB_MORE?'true':'false');b.onclick=tog;box.appendChild(b);
   if(!IB_MORE)return;
   IB_LAST.forEach(function(x){box.appendChild(ibItem(x));});
   box.appendChild(moreBtn(true,0,'지시',tog));
 }
 function render(d){
   var now=Number(d.now)||Date.now();
+  if(!CH_LAST)renderChat(d.chat,false);else{var a0=IB_LAST;IB_LAST=d.inbox||[];renderChat(d.chat,true);IB_LAST=a0;}chatPoll();
   var ae=document.activeElement;if(ae&&ae.className==='dc-note'){IB_LAST=d.inbox||[];}else renderInbox(d.inbox);
-  if(!CH_LAST)renderChat(d.chat,false);else renderChat(d.chat,true);chatPoll();
   var cs=document.getElementById('cards');cs.textContent='';(d.cards||[]).forEach(function(c){cs.appendChild(card(c,now));});
   var t=d.tasks||{};var cl=document.getElementById('cols');cl.textContent='';
   cl.appendChild(col('wait','대기',t.wait));cl.appendChild(col('doing','진행 중',t.doing));cl.appendChild(col('done','완료 (최근 10)',t.done));cl.appendChild(col('decide','결정 필요',t.decide));
