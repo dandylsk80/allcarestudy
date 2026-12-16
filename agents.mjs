@@ -25,7 +25,7 @@ export function dashTabs(active) {
 
 export const AGENT_LIST = [
   ['main', '메인팀'], ['planner', '기획팀'], ['analyst', '분석팀'],
-  ['design', '디자인팀'], ['marketing', '마케팅팀'], ['scout', '스킬팀'], ['qa', '검수팀']
+  ['design', '디자인팀'], ['marketing', '마케팅팀'], ['scout', '스킬팀'], ['qa', '검수팀'], ['secretary', '비서실장']
 ];
 const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
 export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞 일 뒤)', answered: '답함', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소' };
@@ -93,10 +93,19 @@ function cleanTasks(t) {
   const out = {};
   for (const k of ['wait', 'doing', 'decide', 'done']) {
     const arr = Array.isArray(t && t[k]) ? t[k] : [];
-    out[k] = arr.slice(0, k === 'done' ? 10 : 40).map(function (x) { const o = { n: clean(x && x.n, 12), title: clean(x && x.title, 100) }; if (x && x.d && k !== 'done') o.d = cleanLines(x.d, k === 'decide' ? 2400 : 300); if (x && x.later) o.later = 1; return o; });
+    out[k] = arr.slice(0, k === 'done' ? 10 : 40).map(function (x) { const o = { n: clean(x && x.n, 12), title: clean(x && x.title, 100) }; if (x && x.d && k !== 'done') o.d = cleanLines(x.d, k === 'decide' ? 2400 : 300); if (x && x.later) o.later = 1; if (x && x.blocked) o.blocked = 1; if (x && DAY_RE.test(x.doneDay || '')) o.doneDay = x.doneDay; return o; });
   }
+  /* 지시 #86 [113]: 일정 칸·끝난 날짜가 있는 완료 항목(비서실장 브리핑 재료). 없으면 빈 배열 — 옛 훅이 보내도 그대로 동작 */
+  out.sched = (Array.isArray(t && t.sched) ? t.sched : []).slice(0, 40).map(function (x) {
+    if (!x || !DAY_RE.test(x.from || '')) return null;
+    const to = DAY_RE.test(x.to || '') && x.to >= x.from ? x.to : x.from;
+    return { from: x.from, to: to, time: /^\d{2}:\d{2}$/.test(x.time || '') ? x.time : '', text: clean(x.text, 120), ref: clean(x.ref, 30) };
+  }).filter(function (x) { return x && x.text; });
+  out.recent = (Array.isArray(t && t.recent) ? t.recent : []).slice(0, 100).filter(function (x) { return x && DAY_RE.test(x.doneDay || ''); })
+    .map(function (x) { return { n: clean(x.n, 12), title: clean(x.title, 100), doneDay: x.doneDay }; });
   return out;
 }
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 async function handleLog(request, env) {
   const key = request.headers.get('X-Agentlog-Key') || '';
@@ -212,6 +221,108 @@ async function chatRows(env, after) {
   } catch (e) { return []; }
 }
 
+/* ===================== 비서실장 브리핑 (2026-12-17 지시 #86 [114]) =====================
+   재료: 저장된 작업목록(agent_tasks 'list')·지시함(agent_inbox)·보고(agent_chat). 유료 인공지능 없음, 서버가 규칙대로 짠다.
+   순서: ① 대표님 결정 ② 오늘 일정 ③ 막힌 일 ④ 진행 중 ⑤ 어제 끝난 일. 칸마다 5줄까지, 넘치면 "외 n건".
+   날짜는 한국 시각(UTC+9) 기준. 문구 규칙은 sites-tools/skills/secretary-briefing·daepyo-plain(파일 이름·영어 약어 금지). */
+const BRIEF_MAX = 5, BRIEF_STALE_MS = 12 * 3600 * 1000;
+const WEEK_KO = ['일', '월', '화', '수', '목', '금', '토'];
+function kstDay(ms) { return new Date(Number(ms) + 9 * 3600000).toISOString().slice(0, 10); }
+function dayMs(day) { return Date.parse(day + 'T00:00:00Z'); }
+function dayKo(day) { const d = new Date(dayMs(day)); return (d.getUTCMonth() + 1) + '월 ' + d.getUTCDate() + '일 ' + WEEK_KO[d.getUTCDay()] + '요일'; }
+function mdKo(day) { const d = new Date(dayMs(day)); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); }
+function cut(s, n) { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function first(s) { return String(s || '').split('\n')[0].replace(/^\s*\[(작업목록|결정)\]\s*/, ''); }
+/* 작업목록 결정 본문에서 "추천:" 줄 */
+function recLine(d) { const m = String(d || '').match(/(?:^|\n)\s*추천\s*[:：]\s*([^\n]+)/); return m ? cut(m[1], 60) : ''; }
+
+export async function buildBrief(env, now) {
+  now = Number(now) || Date.now();
+  const today = kstDay(now), yday = kstDay(now - 86400000);
+  let tasks = {}, tasksTs = null;
+  const tr = await env.DB.prepare('SELECT v, ts FROM agent_tasks WHERE k = ?1').bind('list').first();
+  if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} tasksTs = tr.ts; }
+  /* 지시함: 열린 것 + 어제(한국 날짜)부터 끝난 것. 시험 지시는 뺀다 */
+  const since = dayMs(yday) - 9 * 3600000;
+  const ir = await env.DB.prepare("SELECT id, text, status, done_ts, result, decide_json, answer FROM agent_inbox WHERE test = 0 AND (status IN ('decide', 'doing', 'taken', 'wait') OR (status = 'done' AND done_ts >= ?1)) ORDER BY id DESC LIMIT 80").bind(since).all();
+  const inbox = (ir && ir.results) || [];
+  const chat = await chatRows(env, null);
+  const lastRep = {}; chat.forEach(function (m) { if (m.inbox_id && m.who !== 'me' && !m.test) lastRep[m.inbox_id] = m.text; });
+  const sec = function (key, title) { return { key: key, title: title, items: [], more: 0 }; };
+  const add = function (s, it) { if (s.items.length < BRIEF_MAX) s.items.push(it); else s.more++; };
+  const S = { decide: sec('decide', '대표님이 정하실 것'), today: sec('today', '오늘 일정'), blocked: sec('blocked', '막힌 일'), doing: sec('doing', '진행 중인 일'), done: sec('done', '어제 끝난 일') };
+
+  /* ① 결정: 지시함 결정(답 안 한 것) 먼저, 그다음 작업목록 결정(지시 결정과 같은 번호면 한 번만) */
+  const linked = {};
+  inbox.filter(function (x) { return x.status === 'decide' && !x.answer; }).reverse().forEach(function (x) {
+    let dj = null; if (x.decide_json) { try { dj = JSON.parse(x.decide_json); } catch (e) {} }
+    if (dj && dj.task) linked[String(dj.task)] = 1;
+    const rec = dj && (dj.options || []).find(function (o) { return o.rec; });
+    add(S.decide, { text: cut(first(x.result) || first(x.text), 70), sub: rec ? '추천: ' + rec.key + '안 ' + cut(rec.title, 40) : '', go: { k: 'i', id: x.id } });
+  });
+  (tasks.decide || []).forEach(function (x) {
+    if (linked[String(x.n).replace(/^\[|\]$/g, '')]) return;
+    const r = recLine(x.d);
+    add(S.decide, { text: cut(x.title, 70), sub: r ? '추천: ' + r : '', go: { k: 't', n: x.n } });
+  });
+  /* ② 오늘 일정: 한국 날짜가 [시작, 끝] 안. 여러 날짜면 며칠째인지 */
+  (tasks.sched || []).filter(function (x) { return x.from <= today && today <= x.to; })
+    .sort(function (a, b) { return (a.time || '99:99').localeCompare(b.time || '99:99'); })
+    .forEach(function (x) {
+      const n = Math.round((dayMs(x.to) - dayMs(x.from)) / 86400000) + 1, i = Math.round((dayMs(today) - dayMs(x.from)) / 86400000) + 1;
+      add(S.today, { text: (x.time ? x.time + ' ' : '') + cut(x.text, 70), sub: n > 1 ? mdKo(x.from) + '~' + mdKo(x.to) + ', ' + n + '일 중 ' + i + '일째' : '' });
+    });
+  /* ③ 막힌 일 ④ 진행 중: 작업목록 먼저, 그다음 지시함 진행 중(마지막 보고 한 줄) */
+  ['doing', 'wait'].forEach(function (k) { (tasks[k] || []).forEach(function (x) { if (x.blocked) add(S.blocked, { text: cut(x.title, 70), sub: cut(first(x.d).replace(/^(하는 일|왜|무엇을 정하나)\s*[:：]\s*/, ''), 60) }); }); });
+  (tasks.doing || []).forEach(function (x) { if (!x.blocked) add(S.doing, { text: cut(x.title, 70), sub: '' }); });
+  inbox.filter(function (x) { return x.status === 'doing' || x.status === 'taken'; }).reverse().forEach(function (x) {
+    add(S.doing, { text: '지시 #' + x.id + ' ' + cut(first(x.text), 60), sub: lastRep[x.id] ? '최근 보고: ' + cut(first(lastRep[x.id]), 50) : '' });
+  });
+  /* ⑤ 어제 끝난 일: 작업목록 완료 날짜가 어제 + 지시함에서 어제 끝난 것 */
+  const seen = {};
+  (tasks.recent || []).concat(tasks.done || []).forEach(function (x) {
+    if (x.doneDay !== yday || seen[x.n]) return; seen[x.n] = 1;
+    add(S.done, { text: cut(x.title, 70), sub: '' });
+  });
+  inbox.filter(function (x) { return x.status === 'done' && x.done_ts && kstDay(x.done_ts) === yday; }).reverse().forEach(function (x) {
+    add(S.done, { text: '지시 #' + x.id + ' ' + cut(first(x.text), 50), sub: x.result ? cut(x.result, 60) : '' });
+  });
+
+  const sections = [S.decide, S.today, S.blocked, S.doing, S.done];
+  const notes = [];
+  if (!tasksTs) notes.push('작업목록을 아직 받지 못했습니다. 컴퓨터가 켜지면 채워집니다.');
+  else if (now - tasksTs > BRIEF_STALE_MS) notes.push('작업목록이 ' + Math.floor((now - tasksTs) / 3600000) + '시간째 새로 오지 않았습니다. 컴퓨터가 꺼져 있었다면 아래 내용이 조금 늦을 수 있습니다.');
+  const empty = !sections.some(function (s) { return s.items.length; });
+  return { day: today, day_ko: dayKo(today), at: now, notes: notes, sections: sections, empty: empty, tasks_ts: tasksTs };
+}
+/* 메인팀 보고에 올릴 글(줄글). 빈 칸은 빼고, 다 비면 "오늘 급한 건 없습니다" */
+export function briefText(br) {
+  const L = ['비서실장 아침 브리핑, ' + br.day_ko];
+  (br.notes || []).forEach(function (t) { L.push(t); });
+  if (br.empty) L.push('오늘 급한 건 없습니다.');
+  else br.sections.forEach(function (s) {
+    if (!s.items.length) return;
+    L.push('', s.title + ' ' + (s.items.length + s.more) + '건');
+    s.items.forEach(function (it) { L.push('- ' + it.text + (it.sub ? ' (' + it.sub + ')' : '')); });
+    if (s.more) L.push('- 외 ' + s.more + '건');
+  });
+  return L.join('\n').slice(0, 2000);
+}
+/* 아침 9시 자동 작업 끝에서 부른다. 같은 한국 날짜에 두 번 올리지 않는다(agent_tasks 'brief-날짜' 한 줄 먼저 차지) */
+export async function postMorningBrief(env, now) {
+  if (!env || !env.DB) return null;
+  now = Number(now) || Date.now();
+  const k = 'brief-' + kstDay(now);
+  const got = await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, '', ?2, '', 0) ON CONFLICT(k) DO NOTHING RETURNING k").bind(k, Date.now()).first();
+  if (!got) return { skip: k };
+  const br = await buildBrief(env, now);
+  const text = briefText(br);
+  await env.DB.prepare('INSERT INTO agent_chat (ts, pc, who, inbox_id, text, test) VALUES (?1, ?2, ?3, ?4, ?5, 0)').bind(Date.now(), '', 'secretary', null, text).run();
+  await env.DB.prepare("UPDATE agent_tasks SET v = ?1 WHERE k = ?2").bind(String(text.length), k).run();
+  try { await env.DB.prepare("DELETE FROM agent_tasks WHERE k LIKE 'brief-%' AND ts < ?1").bind(Date.now() - 40 * 86400000).run(); } catch (e) {}
+  return { k: k, len: text.length };
+}
+
 export async function agentsData(env) {
   const now = Date.now();
   const rs = await env.DB.prepare('SELECT id, ts, pc, agent, ev, aid, title, result, start_ts, dur_ms, test FROM agent_log ORDER BY ts DESC, id DESC LIMIT 400').all();
@@ -307,6 +418,11 @@ export async function agentsRoute(request, env, path) {
         return J({ ok: true, id: r.id });
       }
       if (b.op === 'chat') return J({ ok: true, chat: await chatRows(env, num(b.after)) });
+      /* 비서실장 브리핑(지시 #86): 누를 때마다 새로 만든다. day(YYYY-MM-DD)를 주면 그날 아침 9시 기준으로 미리 보기(검수용) */
+      if (b.op === 'brief') {
+        const at = DAY_RE.test(String(b.day || '')) ? Date.parse(b.day + 'T09:00:00+09:00') : Date.now();
+        return J({ ok: true, brief: await buildBrief(env, at) });
+      }
       /* 팀 카드 사진(로그인 뒤에만): 담당 → 사진 번호 */
       if (b.op === 'tphotos') {
         const r = await env.DB.prepare("SELECT k, v FROM agent_tasks WHERE k LIKE 'tphoto-%'").all();
@@ -601,7 +717,7 @@ button,input,textarea{font-family:inherit}
 .tm svg{display:block;overflow:visible}
 .tm-scn{display:block;height:116px;margin:-2px -2px 2px;border-radius:9px;background:#e2e8f0;box-shadow:inset 0 -6px 0 rgba(15,23,42,.08)}
 .tm-scn svg{width:100%;height:100%}
-.tm-row{display:grid;grid-template-columns:repeat(7,minmax(0,76px));justify-content:start;gap:2px;width:100%;margin-top:8px;padding:8px 6px 6px;background:#fff;border:2px solid #cbd5e1;border-radius:12px;cursor:pointer;min-height:48px}
+.tm-row{display:grid;grid-template-columns:repeat(8,minmax(0,76px));justify-content:start;gap:2px;width:100%;margin-top:8px;padding:8px 6px 6px;background:#fff;border:2px solid #cbd5e1;border-radius:12px;cursor:pointer;min-height:48px}
 .tm-row:hover{border-color:#334155}
 .tm-m{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
 .tm-m svg{width:46px;height:46px;border-radius:50%;background:#e2e8f0}
@@ -672,6 +788,43 @@ button,input,textarea{font-family:inherit}
 .tm-pm .tm-dots{gap:2px}.tm-pm .tm-dots i{width:4px;height:4px}
 .tm-pm.on{animation-name:tmGm}
 @keyframes tmGm{0%,100%{box-shadow:0 0 0 2.5px var(--c),0 0 2px 0 var(--cg)}50%{box-shadow:0 0 0 2.5px var(--c),0 0 10px 3px var(--cg)}}
+/* 비서실장(지시 #86 [116]): 오른쪽 아래 둥근 버튼 + 브리핑 창. 층: 버튼 40 < 뒤 가림 44 < 창 45 < 사진 크게 보기 .lb 50 */
+.ag-wrap{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
+.sec-fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:40;width:56px;height:56px;padding:0;border-radius:50%;border:3px solid #fff;background:#854d0e;box-shadow:0 0 0 2px #854d0e,0 6px 16px rgba(15,23,42,.3);cursor:pointer}
+.sec-fab:active{transform:scale(.95)}
+.sec-fab .tm-pm,.sec-hd .tm-pm{display:block}
+.sec-fab .tm-pm{width:100%;height:100%}
+.sec-cnt{position:absolute;top:-7px;right:-7px;min-width:24px;height:24px;padding:0 6px;border-radius:12px;background:#b91c1c;color:#fff;font-size:14px;font-weight:900;line-height:24px;text-align:center;box-shadow:0 0 0 2px #fff}
+.sec-bg{display:none}
+.sec-pn{position:fixed;z-index:45;right:16px;bottom:calc(84px + env(safe-area-inset-bottom,0px));width:360px;max-width:calc(100vw - 32px);max-height:calc(100vh - 110px);display:flex;flex-direction:column;background:#fff;color:#0f172a;border:2px solid #854d0e;border-radius:16px;box-shadow:0 14px 40px rgba(15,23,42,.35);overflow:hidden}
+.sec-pn[hidden]{display:none}
+.sec-hd{display:flex;align-items:center;gap:10px;padding:12px 12px 12px 14px;background:#fdf6e3;border-bottom:2px solid #ecd9ad}
+.sec-hd .tm-pm{width:42px;height:42px;box-shadow:0 0 0 2px #854d0e}
+.sec-ht{flex:1 1 auto;min-width:0}
+.sec-ht b{display:block;font-size:17px;font-weight:900;line-height:1.3}
+.sec-ht span{display:block;font-size:14px;font-weight:700;color:#334155}
+.sec-x{flex:0 0 auto;min-height:44px;padding:8px 14px;border-radius:10px;border:2px solid #334155;background:#fff;color:#0f172a;font-size:15px;font-weight:800;cursor:pointer}
+.sec-in{flex:1 1 auto;overflow:auto;overscroll-behavior:contain;padding:12px 14px 16px;display:flex;flex-direction:column;gap:16px}
+.sec-note{font-size:15px;line-height:1.5;background:#fef3c7;border:2px solid #b45309;border-radius:10px;padding:8px 10px}
+.sec-s h3{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:900;margin-bottom:6px}
+.sec-s h3 i{flex:0 0 auto;width:10px;height:10px;border-radius:3px;background:var(--c)}
+.sec-s h3 small{font-size:14px;font-weight:800;color:#334155}
+.sec-l{list-style:none;display:flex;flex-direction:column;gap:6px}
+.sec-it{font-size:16px;line-height:1.5;padding:7px 10px;border-left:4px solid var(--c);background:#f8fafc;border-radius:0 8px 8px 0;overflow-wrap:anywhere}
+.sec-it small,.sec-go small{display:block;font-size:14px;font-weight:600;color:#334155;margin-top:2px}
+.sec-go{display:block;width:100%;min-height:48px;text-align:left;font-size:16px;font-weight:800;line-height:1.5;color:#0f172a;background:#fff7ed;border:2px solid #c2410c;border-left-width:6px;border-radius:10px;padding:9px 12px;cursor:pointer;overflow-wrap:anywhere}
+.sec-go:hover{background:#ffedd5}
+.sec-go .sec-gt{display:block;margin-top:4px;font-size:14px;font-weight:800;color:#9a3412}
+.sec-more{font-size:14px;font-weight:700;color:#334155;padding-left:14px}
+.sec-empty{font-size:17px;font-weight:800;text-align:center;padding:22px 6px}
+.sec-ft{flex:0 0 auto;font-size:14px;color:#334155;border-top:1px solid #e2e8f0;padding:9px 14px}
+.sec-flash{box-shadow:inset 0 0 0 4px #c2410c!important;background:#fff7ed}
+@media(max-width:600px){
+.sec-bg{display:block;position:fixed;inset:0;z-index:44;background:rgba(15,23,42,.5)}
+.sec-bg[hidden]{display:none}
+.sec-pn{left:0;right:0;bottom:0;width:auto;max-width:none;max-height:84vh;border:0;border-top:4px solid #854d0e;border-radius:18px 18px 0 0;padding-bottom:env(safe-area-inset-bottom,0px)}
+}
+@media(max-width:420px){.tm-row{grid-template-columns:repeat(8,minmax(0,1fr));padding:8px 3px 6px}.tm-pm,.tm-m svg{width:38px;height:38px}.sec-fab .tm-pm{width:100%;height:100%}}
 @media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}.tm *{animation:none!important}.tm.tm-ph{animation:none!important}}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){
@@ -735,12 +888,19 @@ body{padding:10px}
   <section class="ag-sec"><h2>할 일 목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec" id="team"></section>
   <section class="ag-sec" id="logsec"></section>
+  <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="비서실장 오늘 브리핑 열기" title="비서실장 오늘 브리핑"></button>
+  <div id="secBg" class="sec-bg" hidden></div>
+  <div id="secPanel" class="sec-pn" role="dialog" aria-labelledby="secTitle" hidden>
+    <div class="sec-hd"><span id="secFace"></span><div class="sec-ht"><b id="secTitle">비서실장 브리핑</b><span id="secDay"></span></div><button id="secX" class="sec-x" type="button">닫기</button></div>
+    <div id="secIn" class="sec-in"></div>
+    <div id="secFt" class="sec-ft"></div>
+  </div>
 </div>
 <script>
 var PW='',PAGE_VER='__PAGE_VER__';
-var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e'};
+var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e',secretary:'#854d0e'};
 /* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 메인은 merge-settings.mjs — 바꾸면 여기도) */
-var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음'};
+var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Haiku · 낮음'};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
 function kst(ts){if(!ts)return '';var d=new Date(Number(ts)+9*3600000);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());}
@@ -750,7 +910,7 @@ function dur(ms){ms=Number(ms);if(!(ms>0))return '';var s=Math.round(ms/1000);if
 function color(a){return COLORS[a]||'#64748b';}
 function testTag(){return el('span','ag-test','시험');}
 function nn(v){return String(v==null?'':v).replace(/^\[|\]$/g,'');}
-function short(l){return String(l||'').replace(/팀$/,'');}
+function short(l){l=String(l||'');return l==='비서실장'?'비서':l.replace(/팀$/,'');}  /* 작은 줄(8명)에 넉 자는 잘려서 비서실장은 '비서' */
 function post(b){return fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json();});}
 function lsGet(k){try{return JSON.parse(localStorage.getItem(k)||'{}')||{};}catch(e){return {};}}
 function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
@@ -887,10 +1047,14 @@ function tmSvg(a,on,mini){
 /* 같은 상태면 만든 글을 다시 쓰고, --t 로 움직임 위치를 시계에 맞춘다(다시 그려도 처음부터 다시 시작하지 않음) */
 /* 지시 #71: 4:3 사진(1104×828)에서 얼굴 가운데 위치(가로·세로 비율). 접힌 줄 동그라미만 이 값으로 맞춘다 */
 var TM_FACE={main:[.58,.29],planner:[.5,.26,2],design:[.58,.29],analyst:[.545,.3],marketing:[.62,.29],scout:[.53,.23,2.2],qa:[.61,.155,3.75]};  /* [가로,세로,배율(없으면 1.5)]. 검수팀은 전신 사진이라 2.5배 더(3.75), 기획·스킬은 머리가 사진 위 끝에 붙어 1.5배로는 얼굴이 위로 쏠려서 2·2.2 */
+/* 비서실장(지시 #86 [115]): 사진이 오기 전까지 수첩+시계 그림 얼굴. 사장님 사진을 올리면 loadOwnPhotos 가 덮어쓴다(그때 TM_FACE.secretary 에 얼굴 위치를 넣는다) */
+var SEC_ICON='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" fill="#fbe7b5"/><g transform="translate(76 56) scale(1.32)"><rect x="-22" y="-30" width="44" height="58" rx="6" fill="#854d0e"/><rect x="-16" y="-24" width="34" height="46" rx="3" fill="#fff"/><path d="M-10 -13h20M-10 -3h20M-10 7h11" stroke="#854d0e" stroke-width="3.4" stroke-linecap="round"/><path d="M7 -30v15l4.5-3.5 4.5 3.5v-15z" fill="#dc2626"/><circle cx="19" cy="20" r="13" fill="#fff" stroke="#854d0e" stroke-width="4"/><path d="M19 12.5v8l5.5 3.5" fill="none" stroke="#854d0e" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>');
+if(!TEAM_PHOTOS.secretary)TEAM_PHOTOS.secretary=SEC_ICON;
+function faceOf(a){return TEAM_PHOTOS[a]===SEC_ICON?[.5,.5,1]:TM_FACE[a];}
 function tmPhoto(a,on,mini){
   var s=el('span','tm tm-ph '+(mini?'tm-pm':'tm-pb')+' '+(on?'on':'off'));s.setAttribute('aria-hidden','true');
   s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
-  if(mini&&TM_FACE[a]){s.style.setProperty('--fx',TM_FACE[a][0]);s.style.setProperty('--fy',TM_FACE[a][1]);if(TM_FACE[a][2])s.style.setProperty('--z',TM_FACE[a][2]);}
+  var F=faceOf(a);if(mini&&F){s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);if(F[2])s.style.setProperty('--z',F[2]);}
   var cl=el('span','tm-cl'),im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);
   var bd=el('span','tm-bd');
   if(on){if(!mini)bd.appendChild(document.createTextNode('작업 중'));var dt=el('span','tm-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));bd.appendChild(dt);}
@@ -917,7 +1081,7 @@ function foldBtn(open,title,sub,on,fn){
 }
 /* 사장님 사진(로그인 뒤 서버에서 받음, 지시 #45) — 있으면 기본 사진 대신 쓴다 */
 var TP_DONE=false,TP_SEEN=null;
-function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());});});}).catch(function(){TP_DONE=false;});}
+function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());if(a==='secretary')drawFab(SEC_N);});});}).catch(function(){TP_DONE=false;});}
 function drawTeam(d,now){
   var w=document.getElementById('team');w.textContent='';
   var cs=d.cards||[];var wk=cs.filter(function(c){return c.working;}).map(function(c){return short(c.label||c.agent);});
@@ -945,7 +1109,7 @@ function dcSend(x,choice,note,li){
 }
 function dcTaskItem(x){
   var n=nn(x.n);
-  var li=el('li','td-item');
+  var li=el('li','td-item');li.id='td-t-'+n;
   var hd=el('div','td-hd');hd.appendChild(el('span','td-src','작업목록 ['+n+']'));hd.appendChild(el('span','td-t',x.title||''));li.appendChild(hd);
   /* 지시 #68: 설명을 접지 않고 전부 보여 준다(줄바꿈 유지, 선택지·추천 줄은 구분) */
   var body=String(x.d||'').replace(/\s+$/,'');
@@ -970,7 +1134,7 @@ function dcTaskItem(x){
   return li;
 }
 function todoIb(x){
-  var li=el('li','td-item');
+  var li=el('li','td-item');li.id='td-i-'+x.id;
   var hd=el('div','td-hd');hd.appendChild(el('span','td-src','지시 #'+x.id));hd.appendChild(el('span','td-t',x.text||''));li.appendChild(hd);
   if(x.result)li.appendChild(el('div','td-res',x.result));
   if(x.decide){li.appendChild(dcBlock(x));return li;}
@@ -1010,6 +1174,7 @@ function renderTodo(d){
   box.className='todo'+(items.length?'':' none');
   var h=el('div','todo-h');h.appendChild(el('span',null,'다니엘 대표님 업무처리'+(items.length?' ('+items.length+'건)':'')));
   h.appendChild(el('b',null,items.length?'답을 기다리는 중':'지금 답할 것 없음'));box.appendChild(h);
+  SEC_N=items.length;drawFab(SEC_N);
   if(!items.length)return;
   var ul=el('ul','todo-list');items.forEach(function(it){ul.appendChild(it.k==='i'?todoIb(it.x):dcTaskItem(it.x));});box.appendChild(ul);
 }
@@ -1239,7 +1404,7 @@ function renderInbox(arr){
   var list=IB_LAST.filter(vis);
   /* 지시 #41: 지시와 보고 전체를 접기(기본 접힘, 상태는 이 기기에 기억) */
   var opn=list.filter(ibOpen),dec=list.filter(function(x){return x.status==='decide';}).length;
-  var unseenAll=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me';}).length;
+  var unseenAll=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me'&&m.who!=='secretary';}).length;
   var fb=el('button','ib-more ib-fold',(IB_FOLD?'▼ 펼치기':'▲ 접기')+' · 진행 중 '+opn.length+'건'+(dec?' · 결정 필요 '+dec+'건':''));fb.type='button';fb.setAttribute('aria-expanded',IB_FOLD?'false':'true');
   if(IB_FOLD&&unseenAll)fb.appendChild(el('span','ch-new-tag','새 보고 '+unseenAll+'건'));
   if(IB_FOLD&&opn.length){var ln=el('span','ib-fold-sub',opn.slice(0,3).map(function(x){return '#'+x.id+' '+String(x.text||'').split('\n')[0].slice(0,24);}).join(' / '));fb.appendChild(ln);}
@@ -1292,6 +1457,70 @@ document.getElementById('pw').onkeydown=function(e){if(e.key==='Enter'){PW=this.
 document.getElementById('refBtn').onclick=function(){var b=this;if(!PW||b.disabled)return;b.disabled=true;b.textContent='새로고침 중…';
   var t=new Date(),hms=('0'+t.getHours()).slice(-2)+':'+('0'+t.getMinutes()).slice(-2)+':'+('0'+t.getSeconds()).slice(-2);
   Promise.resolve(load()).then(function(){b.textContent='✓ 새로 받음 '+hms;},function(){b.textContent='다시 눌러 주세요';}).then(function(){setTimeout(function(){b.disabled=false;b.textContent='지금 새로고침';},2000);});};
+/* 비서실장 버튼·브리핑 창(지시 #86 [116]): 누를 때마다 서버가 새로 짠 브리핑(op brief)을 받아 보여 준다 */
+var SEC_N=0,SEC_OPEN=false,SEC_REQ=0;
+var SEC_COL={decide:'#c2410c',today:'#854d0e',blocked:'#b91c1c',doing:'#1d4ed8',done:'#15803d'};
+function secFace(){
+  var a='secretary',F=faceOf(a)||[.5,.3],s=el('span','tm tm-pm');s.setAttribute('aria-hidden','true');
+  s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);s.style.setProperty('--z',F[2]||1.5);
+  var cl=el('span','tm-cl'),im=el('img');im.alt='';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);return s;
+}
+function drawFab(n){
+  var b=document.getElementById('secFab');if(!b)return;var key=n+'|'+String(TEAM_PHOTOS.secretary).length;if(b.getAttribute('data-k')===key)return;b.setAttribute('data-k',key);b.textContent='';b.appendChild(secFace());
+  if(n)b.appendChild(el('span','sec-cnt',n>9?'9+':String(n)));
+  b.setAttribute('aria-label','비서실장 오늘 브리핑 열기'+(n?', 정하실 것 '+n+'건':''));
+  var f=document.getElementById('secFace');if(f){f.textContent='';f.appendChild(secFace());}
+}
+function secGo(go){
+  secClose(false);
+  var id;
+  if(go.k==='i'){DC_OPEN[go.id]=true;redrawDc();id='td-i-'+go.id;}else id='td-t-'+nn(go.n);
+  var t=document.getElementById(id)||document.getElementById('todo');if(!t)return;
+  var rm=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  t.scrollIntoView({behavior:rm?'auto':'smooth',block:'start'});
+  t.classList.add('sec-flash');setTimeout(function(){t.classList.remove('sec-flash');},1800);
+}
+function secRender(br){
+  var box=document.getElementById('secIn');box.textContent='';
+  document.getElementById('secDay').textContent=(br.day_ko||'')+' 브리핑';
+  (br.notes||[]).forEach(function(t){box.appendChild(el('div','sec-note',t));});
+  if(br.empty){box.appendChild(el('div','sec-empty','오늘 급한 건 없습니다'));}
+  (br.sections||[]).forEach(function(s){
+    if(!s.items||!s.items.length)return;
+    var w=el('section','sec-s');w.style.setProperty('--c',SEC_COL[s.key]||'#334155');
+    var h=el('h3');h.appendChild(el('i'));h.appendChild(document.createTextNode(s.title));h.appendChild(el('small',null,(s.items.length+(s.more||0))+'건'));w.appendChild(h);
+    var ul=el('ul','sec-l');
+    s.items.forEach(function(it){
+      var li=el('li');
+      if(it.go){var b=el('button','sec-go');b.type='button';b.appendChild(document.createTextNode(it.text||''));if(it.sub)b.appendChild(el('small',null,it.sub));b.appendChild(el('span','sec-gt','눌러서 결정하러 가기'));b.onclick=function(){secGo(it.go);};li.appendChild(b);}
+      else{li.className='sec-it';li.appendChild(document.createTextNode(it.text||''));if(it.sub)li.appendChild(el('small',null,it.sub));}
+      ul.appendChild(li);
+    });
+    w.appendChild(ul);
+    if(s.more)w.appendChild(el('div','sec-more','외 '+s.more+'건'));
+    box.appendChild(w);
+  });
+  document.getElementById('secFt').textContent='만든 시각 '+kst(br.at)+', 버튼을 누를 때마다 새로 만듭니다';
+}
+function secOpen(){
+  SEC_OPEN=true;var p=document.getElementById('secPanel'),fb=document.getElementById('secFab');
+  p.hidden=false;document.getElementById('secBg').hidden=false;fb.setAttribute('aria-expanded','true');
+  var box=document.getElementById('secIn');box.textContent='';box.appendChild(el('div','sec-empty','브리핑을 만드는 중입니다'));
+  document.getElementById('secFt').textContent='';document.getElementById('secX').focus();
+  var my=++SEC_REQ;
+  post({pw:PW,op:'brief'}).then(function(d){if(my!==SEC_REQ||!SEC_OPEN)return;if(d&&d.ok&&d.brief)secRender(d.brief);else{box.textContent='';box.appendChild(el('div','sec-note','브리핑을 만들지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));}})
+    .catch(function(){if(my!==SEC_REQ)return;box.textContent='';box.appendChild(el('div','sec-note','서버에 연결하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));});
+}
+function secClose(back){
+  if(!SEC_OPEN)return;SEC_OPEN=false;
+  document.getElementById('secPanel').hidden=true;document.getElementById('secBg').hidden=true;
+  var fb=document.getElementById('secFab');fb.setAttribute('aria-expanded','false');if(back!==false)fb.focus();
+}
+document.getElementById('secFab').onclick=function(){if(SEC_OPEN)secClose();else secOpen();};
+document.getElementById('secX').onclick=function(){secClose();};
+document.getElementById('secBg').onclick=function(){secClose();};
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&SEC_OPEN&&!document.querySelector('.lb'))secClose();});
+drawFab(0);
 /* 지시 보내기 */
 var IB_MAX=500,IB_BUSY=false;
 var ibT=document.getElementById('ibText'),ibB=document.getElementById('ibSend'),ibC=document.getElementById('ibCount'),ibE=document.getElementById('ibErr');

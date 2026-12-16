@@ -1,4 +1,4 @@
-import { agentsRoute, dashTabs } from './agents.mjs';
+import { agentsRoute, dashTabs, postMorningBrief } from './agents.mjs';
 import { apCompare, ppCompare } from './ap-compare.mjs';  /* 올페이스토어 2주 자동 비교 [64] */  /* 담당 기록·/dashboard/agents (2026-12-15 [34]) */
 /* 2026-10-30 IndexNow 중지 — 재개는 사용자 지시가 있을 때만(날짜로 자동 재개하지 않는다).
    이 워커가 25곳 IndexNow 관문이다(indexnowGate · /api/indexnow-gate). 다른 워커는 IndexNow 요청을 여기로 보내고,
@@ -13939,6 +13939,8 @@ ${HEADER}<div class="wrap" style="text-align:center;padding-top:80px">
         const r = await ppCompare(env, event.scheduledTime);
         if (r) await env.DB.prepare('INSERT INTO agent_chat (ts, pc, who, inbox_id, text, test) VALUES (?1, ?2, ?3, ?4, ?5, 0)').bind(Date.now() + 1, '', 'analyst', 60, r.text).run();
       } catch (e) { console.log('프라임페이 비교 실패: ' + (e && e.message)); }
+      /* 비서실장 아침 브리핑(지시 #86 [114]) — 맨 끝에 한 번, 같은 날 두 번 올리지 않음(agent_tasks brief-날짜) */
+      try { const r = await postMorningBrief(env, event.scheduledTime); console.log('비서실장 브리핑 ' + JSON.stringify(r)); } catch (e) { console.log('비서실장 브리핑 실패: ' + (e && e.message)); }
       return;
     }
     /* 예약 글 발행을 먼저 끝낸다 — 방금 발행된 글을 이번 IndexNow 배치에 실어야 한다 */
