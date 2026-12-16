@@ -648,16 +648,16 @@ button,input,textarea{font-family:inherit}
 .tm-ph{position:relative;display:block}
 .tm-cl{display:block;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:#cbd5e1}
 .tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 30%}
-/* 지시 #64·#66: 카드 띠는 틀(높이 150·116px)은 그대로, 사진만 1.3배(휴대폰 1.35배) 키워 얼굴 쪽으로 자른다.
-   transform 이 아니라 크기로 키워서 아래 느린 확대(tmKb)와 겹치지 않는다. left·top = -(배율-1)×초점 → object-position 과 같은 초점 */
-.tm-pb .tm-cl{position:relative}
-.tm-pb .tm-cl img{position:absolute;--z:1.1;--fy:.05;width:calc(var(--z) * 100%);height:calc(var(--z) * 100%);left:calc((1 - var(--z)) * 50%);top:calc((1 - var(--z)) * var(--fy) * 100%);object-position:50% calc(var(--fy) * 100%)}
+/* 지시 #71: 카드 띠는 사진 원본 비율 4:3 그대로(확대·자르기 없음). 사진도 4:3(1104×828)으로 올린다 */
+/* 접힌 줄 동그라미: 4:3 사진을 --z 배(높이 기준)로 놓고 얼굴(--fx·--fy, 팀별 TM_FACE)이 가운데 오게. clamp 로 가장자리 빈칸 없음 */
+.tm-pm .tm-cl{position:relative}
+.tm-pm .tm-cl img{position:absolute;--z:1.5;width:calc(var(--z) * 133.333%);height:calc(var(--z) * 100%);left:clamp(calc(100% - var(--z) * 133.333%),calc(50% - var(--fx,.5) * var(--z) * 133.333%),0%);top:clamp(calc(100% - var(--z) * 100%),calc(50% - var(--fy,.3) * var(--z) * 100%),0%);transform-origin:50% 50%}
 .tm-ph.on .tm-cl img{animation:tmKb 26s ease-in-out var(--t,0s) infinite alternate}
-@keyframes tmKb{from{transform:scale(1)}to{transform:scale(1.06)}}  /* 지시 #66: 1.15→1.06, 옆으로 밀기 없앰(커진 사진에서 머리가 잘리지 않게) */
+@keyframes tmKb{from{transform:scale(1)}to{transform:scale(1.03)}}  /* 지시 #71: 1.06→1.03(4:3 원본이 거의 다 보이게). 지시 #66: 1.15→1.06, 옆으로 밀기 없앰(커진 사진에서 머리가 잘리지 않게) */
 .tm-ph.off .tm-cl img{filter:none}  /* 지시 #51: 쉬는 중에도 컬러 그대로(배지 Zzz 로만 구분) */
 .tm-ph.on{animation:tmGl 3.6s ease-in-out var(--t,0s) infinite}
 @keyframes tmGl{0%,100%{box-shadow:0 0 0 3px var(--c),0 0 3px 0 var(--cg)}50%{box-shadow:0 0 0 3px var(--c),0 0 18px 5px var(--cg)}}
-.tm-pb{height:150px;margin:-2px -2px 4px;border-radius:9px}
+.tm-pb{aspect-ratio:4/3;margin:-2px -2px 4px;border-radius:9px}
 .tm-pb.off{box-shadow:0 0 0 1px #94a3b8}
 .tm-bd{position:absolute;display:inline-flex;align-items:center;gap:6px;color:#fff;font-weight:800;border-radius:999px;white-space:nowrap}
 .tm-pb .tm-bd{left:8px;bottom:8px;font-size:14px;line-height:20px;padding:2px 10px;background:rgba(15,23,42,.8)}
@@ -665,7 +665,7 @@ button,input,textarea{font-family:inherit}
 .tm-dots{display:inline-flex;gap:3px}
 .tm-dots i{width:5px;height:5px;border-radius:50%;background:#fff;animation:tmDt 1.2s ease-in-out var(--t,0s) infinite}
 .tm-dots i:nth-child(2){animation-delay:calc(var(--t,0s) - 1s)}.tm-dots i:nth-child(3){animation-delay:calc(var(--t,0s) - .8s)}
-.tm-pm{width:46px;height:46px;border-radius:50%;flex:0 0 auto}  /* 지시 #64·#66: 동그라미·줄 크기는 그대로(46px). 사람을 1.5배로 보이게 하는 건 사진 자르기(3:2, 얼굴 가운데)로 */
+.tm-pm{width:46px;height:46px;border-radius:50%;flex:0 0 auto}  /* 지시 #64·#66: 동그라미·줄 크기는 그대로(46px). 사람을 1.5배로 보이게 하는 건 위 --z(1.5)로 */
 .tm-pm.off{box-shadow:0 0 0 1px #94a3b8}
 .tm-pm.on{box-shadow:0 0 0 2.5px var(--c)}
 .tm-pm .tm-bd{top:-6px;right:-4px;font-size:12px;line-height:14px;padding:1px 5px;background:#475569;box-shadow:0 0 0 2px #fff}
@@ -689,8 +689,6 @@ body{padding:10px}
 .ag-card{padding:11px 10px 10px;gap:7px}
 .ag-av{width:26px;height:26px}.ag-name{font-size:16px}.ag-head{gap:7px}
 .tm-scn{height:96px}
-.tm-pb{height:116px}
-.tm-pb .tm-cl img{--z:1.35;--fy:.1}
 .ag-title{font-size:15px}
 .ag-foot{flex-direction:column;gap:1px}
 .ag-row.hd{display:none}
@@ -887,10 +885,13 @@ function tmSvg(a,on,mini){
     +'<g class="far">'+far+'</g>'+chr+tbl+'<g'+br+'>'+front+'</g>'+over+'</svg>';
 }
 /* 같은 상태면 만든 글을 다시 쓰고, --t 로 움직임 위치를 시계에 맞춘다(다시 그려도 처음부터 다시 시작하지 않음) */
+/* 지시 #71: 4:3 사진(1104×828)에서 얼굴 가운데 위치(가로·세로 비율). 접힌 줄 동그라미만 이 값으로 맞춘다 */
+var TM_FACE={main:[.66,.24],planner:[.5,.25],design:[.65,.24],analyst:[.59,.27],marketing:[.62,.25],scout:[.5,.22],qa:[.63,.14]};
 function tmPhoto(a,on,mini){
   var s=el('span','tm tm-ph '+(mini?'tm-pm':'tm-pb')+' '+(on?'on':'off'));s.setAttribute('aria-hidden','true');
   s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
-  var cl=el('span','tm-cl'),im=el('img');im.alt='';im.width=320;im.height=320;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);
+  if(mini&&TM_FACE[a]){s.style.setProperty('--fx',TM_FACE[a][0]);s.style.setProperty('--fy',TM_FACE[a][1]);}
+  var cl=el('span','tm-cl'),im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);
   var bd=el('span','tm-bd');
   if(on){if(!mini)bd.appendChild(document.createTextNode('작업 중'));var dt=el('span','tm-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));bd.appendChild(dt);}
   else bd.appendChild(document.createTextNode(mini?'Zz':'쉬는 중 Zzz'));
