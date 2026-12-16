@@ -642,7 +642,7 @@ button,input,textarea{font-family:inherit}
 .tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 35%}
 .tm-ph.on .tm-cl img{animation:tmKb 26s ease-in-out var(--t,0s) infinite alternate}
 @keyframes tmKb{from{transform:scale(1)}to{transform:scale(1.15) translate(-2%,-1.5%)}}
-.tm-ph.off .tm-cl img{filter:grayscale(1) brightness(.72)}
+.tm-ph.off .tm-cl img{filter:none}  /* 지시 #51: 쉬는 중에도 컬러 그대로(배지 Zzz 로만 구분) */
 .tm-ph.on{animation:tmGl 3.6s ease-in-out var(--t,0s) infinite}
 @keyframes tmGl{0%,100%{box-shadow:0 0 0 3px var(--c),0 0 3px 0 var(--cg)}50%{box-shadow:0 0 0 3px var(--c),0 0 18px 5px var(--cg)}}
 .tm-pb{height:150px;margin:-2px -2px 4px;border-radius:9px}
