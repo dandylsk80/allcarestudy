@@ -499,6 +499,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ib-item.decide .ib-res b{background:#c2410c;color:#fff}
 .ib-empty{padding:16px 14px;font-size:14px;color:#475569}
 .ib-more{display:block;width:100%;border:0;border-top:1px solid #cbd5e1;background:#eef2ff;color:#312e81;font-size:14px;font-weight:800;padding:11px;min-height:44px;cursor:pointer}
+.ib-tog{border-top:0;text-align:left;padding:13px 14px}
 .ib-more:hover{background:#e0e7ff}
 @media(prefers-reduced-motion:reduce){.ib-st.doing .ag-dot{animation:none}}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -552,7 +553,7 @@ body{padding:10px}
       <p id="ibErr" class="ib-err" style="display:none"></p>
     </div>
   </section>
-  <section class="ag-sec"><h2>보낸 지시 <small>최근 5건이 보이고, 아래 "더 보기"를 누르면 20건까지 펼쳐집니다. 새 것이 위. 다른 사이트 일은 동시에(최대 3건), 같은 사이트이거나 앞 일 결과가 필요하면 "대기(앞 일 뒤)"로 두었다가 차례로 처리합니다</small></h2><div id="inbox" class="ib-list"></div></section>
+  <section class="ag-sec"><h2>보낸 지시 <small>눌러서 펼치고 접습니다(20건까지, 새 것이 위). 다른 사이트 일은 동시에(최대 3건), 같은 사이트이거나 앞 일 결과가 필요하면 "대기(앞 일 뒤)"로 두었다가 차례로 처리합니다</small></h2><div id="inbox" class="ib-list"></div></section>
   <section class="ag-sec"><h2>메인팀 보고 <small>메인팀이 진행 상황을 바로바로 알려 드립니다. 5초마다 새로 읽음</small></h2><div id="chat" class="ch-box" aria-live="polite"></div></section>
   <section class="ag-sec"><h2>팀 <small>지금 어느 팀이 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
   <section class="ag-sec"><h2>작업목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
@@ -719,10 +720,14 @@ function dcBlock(x){
 function renderInbox(arr){
   IB_LAST=arr||[];var box=document.getElementById('inbox');box.textContent='';
   if(!IB_LAST.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));return;}
-  /* 접혀 있어도 끝나지 않은 지시·결정 필요·펼친 결정은 항상 보인다 */
-  var hidden=0;
-  IB_LAST.forEach(function(x,i){if(IB_MORE||i<IB_SHOW||ibOpen(x)||x.status==='decide'||DC_OPEN[x.id])box.appendChild(ibItem(x));else hidden++;});
-  if(hidden||IB_MORE&&IB_LAST.length>IB_SHOW)box.appendChild(moreBtn(IB_MORE,hidden,'지시',function(){IB_MORE=!IB_MORE;renderInbox(IB_LAST);if(!IB_MORE)box.scrollIntoView({block:'nearest'});}));
+  /* 기본은 통째로 접힘. 접힌 버튼에 건수와 진행 중·결정 필요 수를 보여 준다 */
+  var nDo=IB_LAST.filter(ibOpen).length,nDc=IB_LAST.filter(function(x){return x.status==='decide';}).length;
+  var lab=(IB_MORE?'▲ 보낸 지시 접기':'▼ 보낸 지시 '+IB_LAST.length+'건 펼치기')+(nDo?' · 진행 중 '+nDo:'')+(nDc?' · 결정 필요 '+nDc:'');
+  var tog=function(){IB_MORE=!IB_MORE;renderInbox(IB_LAST);if(!IB_MORE)box.scrollIntoView({block:'nearest'});};
+  var b=el('button','ib-more ib-tog',lab);b.type='button';b.setAttribute('aria-expanded',IB_MORE?'true':'false');b.onclick=tog;box.appendChild(b);
+  if(!IB_MORE)return;
+  IB_LAST.forEach(function(x){box.appendChild(ibItem(x));});
+  box.appendChild(moreBtn(true,0,'지시',tog));
 }
 function render(d){
   var now=Number(d.now)||Date.now();
