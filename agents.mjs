@@ -465,7 +465,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .lb{position:fixed;inset:0;background:rgba(15,23,42,.85);z-index:50;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:16px;cursor:zoom-out}
 .lb img{max-width:100%;height:auto;border-radius:8px}
 /* 메인팀 보고(채팅) */
-.ch-box{background:#f1f5f9;border:1px solid #cbd5e1;border-radius:14px;padding:12px;height:340px;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:10px}
+.ch-box{background:#f1f5f9;border-top:1px solid #cbd5e1;padding:12px;display:flex;flex-direction:column;gap:10px}
+.ch-new-tag{color:#b91c1c}
 .ch-empty{margin:auto;font-size:14px;color:#475569;text-align:center}
 .ch-row{display:flex;flex-direction:column;max-width:82%}
 .ch-row.main{align-self:flex-start}.ch-row.me{align-self:flex-end;align-items:flex-end}
@@ -554,7 +555,7 @@ body{padding:10px}
     </div>
   </section>
   <section class="ag-sec"><h2>보낸 지시 <small>눌러서 펼치고 접습니다(20건까지, 새 것이 위). 다른 사이트 일은 동시에(최대 3건), 같은 사이트이거나 앞 일 결과가 필요하면 "대기(앞 일 뒤)"로 두었다가 차례로 처리합니다</small></h2><div id="inbox" class="ib-list"></div></section>
-  <section class="ag-sec"><h2>메인팀 보고 <small>메인팀이 진행 상황을 바로바로 알려 드립니다. 5초마다 새로 읽음</small></h2><div id="chat" class="ch-box" aria-live="polite"></div></section>
+  <section class="ag-sec"><h2>메인팀 보고 <small>눌러서 펼치고 접습니다(새 보고가 위). 5초마다 새로 읽음</small></h2><div id="chat" class="ib-list"></div></section>
   <section class="ag-sec"><h2>팀 <small>지금 어느 팀이 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
   <section class="ag-sec"><h2>작업목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec"><h2>최근 기록 <small>최근 5줄이 보이고, 아래 "더 보기"를 누르면 50줄까지 펼쳐집니다. 새 기록이 위</small></h2><div id="log" class="ag-log"></div></section>
@@ -628,14 +629,29 @@ function chRow(m,isNew){
   var b=el('div','ch-b');if(m.inbox_id&&m.who==='me')b.appendChild(el('span','ch-id','#'+m.inbox_id));b.appendChild(document.createTextNode(m.text||''));r.appendChild(b);
   r.appendChild(el('div','ch-t',kst(m.ts)+(m.test?' · 시험':'')));return r;
 }
+var CH_ALL=[],CH_OPEN=false,CH_SEEN=-1;
+/* 메인팀 보고: 기본은 접힘(스크롤 없음). 펼치면 새 보고가 위 */
 function renderChat(arr,append){
-  var box=document.getElementById('chat');if(!box)return;arr=arr||[];
-  var near=box.scrollHeight-box.scrollTop-box.clientHeight<60;
-  if(!append){box.textContent='';CH_LAST=0;}
-  if(!append&&!arr.length){box.appendChild(el('div','ch-empty','아직 보고가 없습니다. 지시를 보내면 메인팀이 여기로 진행 상황을 알려 드립니다.'));return;}
-  if(append&&arr.length){var e=box.querySelector('.ch-empty');if(e)box.removeChild(e);}
-  arr.forEach(function(m){if(m.id<=CH_LAST)return;box.appendChild(chRow(m,append));CH_LAST=m.id;});
-  if(!append||near||arr.length&&arr[arr.length-1].who==='me')box.scrollTop=box.scrollHeight;
+  arr=arr||[];if(!append){CH_ALL=[];CH_LAST=0;}
+  var fresh={};
+  arr.forEach(function(m){if(m.id<=CH_LAST)return;CH_ALL.push(m);CH_LAST=m.id;if(append)fresh[m.id]=1;});
+  if(CH_ALL.length>60)CH_ALL=CH_ALL.slice(-60);
+  if(CH_SEEN<0)CH_SEEN=CH_LAST;
+  drawChat(fresh);
+}
+function drawChat(fresh){
+  var w=document.getElementById('chat');if(!w)return;w.textContent='';
+  if(!CH_ALL.length){w.appendChild(el('div','ib-empty','아직 보고가 없습니다. 지시를 보내면 메인팀이 여기로 진행 상황을 알려 드립니다.'));return;}
+  if(CH_OPEN)CH_SEEN=CH_LAST;
+  var last=CH_ALL[CH_ALL.length-1],unseen=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me';}).length;
+  var tog=function(){CH_OPEN=!CH_OPEN;drawChat({});if(!CH_OPEN)w.scrollIntoView({block:'nearest'});};
+  var b=el('button','ib-more ib-tog',CH_OPEN?'▲ 메인팀 보고 접기':'▼ 메인팀 보고 '+CH_ALL.length+'건 펼치기 · 마지막 '+kst(last.ts));
+  if(!CH_OPEN&&unseen)b.appendChild(el('span','ch-new-tag',' · 새 보고 '+unseen+'건'));
+  b.type='button';b.setAttribute('aria-expanded',CH_OPEN?'true':'false');b.onclick=tog;w.appendChild(b);
+  if(!CH_OPEN)return;
+  var box=el('div','ch-box');
+  CH_ALL.slice().reverse().forEach(function(m){box.appendChild(chRow(m,fresh&&fresh[m.id]));});
+  w.appendChild(box);w.appendChild(moreBtn(true,0,'보고',tog));
 }
 function chatPoll(){clearTimeout(CH_T);CH_T=setTimeout(function(){
   if(!PW||document.hidden){chatPoll();return;}
