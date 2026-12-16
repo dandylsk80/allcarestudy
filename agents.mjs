@@ -54,6 +54,7 @@ async function chatAdd(env, who, inboxId, text, pc, test) {
 }
 const INBOX_MAX_TEXT = 500, INBOX_MAX_OPEN = 20;
 const KEEP_ROWS = 3000;
+const ONLINE_MS = 60 * 1000; // 채널 세션이 1분 안에 왔으면 '켜짐'
 const WORKING_MAX_MS = 3 * 3600 * 1000; // 시작 기록만 있고 3시간 넘게 끝 기록이 없으면 '쉬는 중'으로 본다
 
 function J(o, st) {
@@ -113,6 +114,8 @@ async function handleLog(request, env) {
   }
   /* 지시함 — 가장 오래된 '보냄' 1건을 한 문장으로 가져간다(두 컴퓨터가 동시에 와도 한쪽만 성공) */
   if (b.ev === 'inbox-claim') {
+    /* 켜짐 표시(지시 #29): 채널 세션이 15초마다 가져가러 오므로 그 시각을 컴퓨터별로 남긴다 */
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, '', ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts, pc = excluded.pc").bind('hb-' + pc, now, pc).run();
     const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'taken', pc = ?1, taken_ts = ?2 WHERE id = (SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id LIMIT 1) AND status = 'sent' RETURNING id, text, ts, test")
       .bind(pc, now).first();
     return J({ ok: true, item: r || null, pc: pc });
@@ -201,7 +204,7 @@ export async function agentsData(env) {
     for (const r of mine) {
       const id = r.aid || ('#' + r.id);
       if (r.ev === 'end') { ended[id] = 1; continue; }
-      if (r.ev === 'start' && !ended[id] && now - r.ts < WORKING_MAX_MS) { ended[id] = 1; works.push({ title: r.title || '', since: r.ts, pc: PC_LABEL[r.pc] || r.pc }); }
+      if (r.ev === 'start' && !ended[id] && now - r.ts < WORKING_MAX_MS) { ended[id] = 1; if (/^<channel/.test(r.title || '')) continue; /* 지시함 일은 inbox-번호 기록이 따로 있음 */ works.push({ title: r.title || '', since: r.ts, pc: PC_LABEL[r.pc] || r.pc }); }
     }
     if (works.length) { working = true; doing = { title: works[0].title, ts: works[works.length - 1].since }; }
     let lastTitle = '';
@@ -232,7 +235,11 @@ export async function agentsData(env) {
     return { decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
   });
   const chat = await chatRows(env, null);
-  return { ok: true, now: now, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
+  const hr = await env.DB.prepare("SELECT k, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%'").all();
+  const online = ((hr && hr.results) || []).map(function (r) { return { pc: PC_LABEL[r.pc] || r.pc, ts: r.ts, on: now - r.ts < ONLINE_MS }; });
+  const mainCard = cards.find(function (c) { return c.agent === 'main'; });
+  if (mainCard) mainCard.online = online.some(function (o) { return o.on; });
+  return { ok: true, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
 }
 
 /* 라우터: 처리했으면 Response, 아니면 null */
@@ -358,6 +365,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;bac
 .ag-badge{display:inline-flex;align-items:center;gap:5px;font-weight:700;border-radius:999px;padding:2px 9px;line-height:18px}
 .ag-badge.on{background:#15803d;color:#fff}
 .ag-badge.off{background:#475569;color:#fff}
+.ag-badge.wait{background:#1d4ed8;color:#fff}
+.pc-bar{display:flex;flex-direction:column;gap:6px;margin:0 0 12px}
+.pc-row{border-radius:10px;padding:10px 12px;font-size:14px;font-weight:700;line-height:1.5;border:2px solid}
+.pc-row small{display:block;font-weight:500;font-size:13px}
+.pc-row.work{background:#dcfce7;border-color:#15803d;color:#14532d}
+.pc-row.wait{background:#dbeafe;border-color:#1d4ed8;color:#1e3a8a}
+.pc-row.off{background:#f1f5f9;border-color:#94a3b8;color:#334155}
 .ag-dot{width:7px;height:7px;border-radius:50%;background:currentColor}
 .ag-badge.on .ag-dot{animation:agp 1.6s ease-in-out infinite}
 @keyframes agp{0%,100%{opacity:1}50%{opacity:.25}}
@@ -562,7 +576,7 @@ body{padding:10px}
     </div>
   </section>
   <section class="ag-sec"><h2>지시와 보고 <small>지시마다 메인팀 보고가 아래에 붙습니다. 눌러서 펼치고 접습니다(새 것이 위, 보고는 5초마다 새로 읽음)</small></h2><div id="inbox" class="ib-list"></div></section>
-  <section class="ag-sec"><h2>팀 <small>지금 어느 팀이 무엇을 하고 있는지</small></h2><div id="cards" class="ag-cards"></div></section>
+  <section class="ag-sec"><h2>팀 <small>지금 어느 팀이 무엇을 하고 있는지</small></h2><div id="pcbar" class="pc-bar"></div><div id="cards" class="ag-cards"></div></section>
   <section class="ag-sec"><h2>작업목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec"><h2>최근 기록 <small>최근 5줄이 보이고, 아래 "더 보기"를 누르면 50줄까지 펼쳐집니다. 새 기록이 위</small></h2><div id="log" class="ag-log"></div></section>
 </div>
@@ -581,13 +595,25 @@ function span(ms){var m=Math.floor(ms/60000);if(m<1)return '';var h=Math.floor(m
 function dur(ms){ms=Number(ms);if(!(ms>0))return '';var s=Math.round(ms/1000);if(s<60)return s+'초';var m=Math.floor(s/60);s=s%60;if(m<60)return m+'분'+(s?' '+s+'초':'');var h=Math.floor(m/60);m=m%60;return h+'시간'+(m?' '+m+'분':'');}
 function color(a){return COLORS[a]||'#64748b';}
 function testTag(){return el('span','ag-test','시험');}
+/* 컴퓨터별 켜짐·일하는 중(지시 #29): 코드 창 상태와 같게 */
+function drawPcBar(d,now){
+  var w=document.getElementById('pcbar');if(!w)return;w.textContent='';
+  var mc=(d.cards||[]).find(function(c){return c.agent==='main';})||{};
+  var busy={};(d.cards||[]).forEach(function(c){var seen={};(c.working?(c.works||[]):[]).forEach(function(x){if(x.pc&&!seen[x.pc]){seen[x.pc]=1;(busy[x.pc]=busy[x.pc]||[]).push(c.label||c.agent);}});});
+  (d.online||[]).forEach(function(o){
+    var bl=busy[o.pc]||[],n=bl.length,cls=o.on?(n?'work':'wait'):'off';
+    var r=el('div','pc-row '+cls,o.pc+' — '+(o.on?(n?'일하는 중 — '+bl.join('·')+' (코드 창 끄지 마세요)':'켜짐 · 지시 기다리는 중'):'꺼짐 (마지막 '+ago(now-o.ts)+')'));
+    r.appendChild(el('small',null,o.on?(n?'끄면 하던 일이 멈춥니다':'지금 꺼도 하던 일은 없음. 끄면 새 지시를 못 받습니다'):'지시를 보내도 켜질 때까지 대기합니다'));
+    w.appendChild(r);
+  });
+}
 function card(c,now){
   var w=el('div','ag-card '+(c.working?'on':'off'));
   var pc=PASTEL[c.agent];if(pc){w.style.background=pc[0];w.style.borderColor=pc[1];w.style.borderLeftColor=color(c.agent);}
   var h=el('div','ag-head');var av=el('span','ag-av',(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
   if(MODEL[c.agent])w.appendChild(el('div','ag-model',MODEL[c.agent]));
-  var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':'off'));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':'쉬는 중'));st.appendChild(b);
+  var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':'off'));b.appendChild(el('i','ag-dot'));if(!c.working&&c.online)b.className='ag-badge wait';b.appendChild(document.createTextNode(c.working?'일하는 중':(c.online?'켜짐 · 지시 기다리는 중':(c.agent==='main'?'꺼짐':'쉬는 중'))));st.appendChild(b);
   if(c.working&&c.since){var sp=span(now-c.since);st.appendChild(el('span','ag-el',sp?sp+'째':'방금 시작'));}
   var wk=c.works||[];if(wk.length>1)st.appendChild(el('span','ag-multi','동시에 '+wk.length+'건'));
   w.appendChild(st);
@@ -758,6 +784,7 @@ function render(d){
   var now=Number(d.now)||Date.now();
   if(!CH_LAST)renderChat(d.chat,false);else{var a0=IB_LAST;IB_LAST=d.inbox||[];renderChat(d.chat,true);IB_LAST=a0;}chatPoll();
   var ae=document.activeElement;if(ae&&ae.className==='dc-note'){IB_LAST=d.inbox||[];}else renderInbox(d.inbox);
+  drawPcBar(d,now);
   var cs=document.getElementById('cards');cs.textContent='';(d.cards||[]).forEach(function(c){cs.appendChild(card(c,now));});
   var t=d.tasks||{};var cl=document.getElementById('cols');cl.textContent='';
   cl.appendChild(col('wait','대기',t.wait));cl.appendChild(col('doing','진행 중',t.doing));cl.appendChild(col('done','완료 (최근 10)',t.done));cl.appendChild(col('decide','결정 필요',t.decide));
