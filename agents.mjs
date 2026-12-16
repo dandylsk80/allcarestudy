@@ -886,7 +886,7 @@ function tmSvg(a,on,mini){
 }
 /* 같은 상태면 만든 글을 다시 쓰고, --t 로 움직임 위치를 시계에 맞춘다(다시 그려도 처음부터 다시 시작하지 않음) */
 /* 지시 #71: 4:3 사진(1104×828)에서 얼굴 가운데 위치(가로·세로 비율). 접힌 줄 동그라미만 이 값으로 맞춘다 */
-var TM_FACE={main:[.58,.29],planner:[.5,.26],design:[.58,.29],analyst:[.545,.3],marketing:[.62,.29],scout:[.53,.23],qa:[.61,.155,3.75]};  /* [가로,세로,배율(없으면 1.5)]. 검수팀은 전신 사진이라 2.5배 더(3.75) */
+var TM_FACE={main:[.58,.29],planner:[.5,.26,2],design:[.58,.29],analyst:[.545,.3],marketing:[.62,.29],scout:[.53,.23,2.2],qa:[.61,.155,3.75]};  /* [가로,세로,배율(없으면 1.5)]. 검수팀은 전신 사진이라 2.5배 더(3.75), 기획·스킬은 머리가 사진 위 끝에 붙어 1.5배로는 얼굴이 위로 쏠려서 2·2.2 */
 function tmPhoto(a,on,mini){
   var s=el('span','tm tm-ph '+(mini?'tm-pm':'tm-pb')+' '+(on?'on':'off'));s.setAttribute('aria-hidden','true');
   s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
