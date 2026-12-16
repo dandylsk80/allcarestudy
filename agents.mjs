@@ -985,7 +985,7 @@ function renderTodo(d){
   var box=document.getElementById('todo');box.textContent='';
   var items=todoList(d);
   box.className='todo'+(items.length?'':' none');
-  var h=el('div','todo-h');h.appendChild(el('span',null,'사장님이 할 일'+(items.length?' ('+items.length+'건)':'')));
+  var h=el('div','todo-h');h.appendChild(el('span',null,'다니엘 대표님 업무처리'+(items.length?' ('+items.length+'건)':'')));
   h.appendChild(el('b',null,items.length?'답을 기다리는 중':'지금 답할 것 없음'));box.appendChild(h);
   if(!items.length)return;
   var ul=el('ul','todo-list');items.forEach(function(it){ul.appendChild(it.k==='i'?todoIb(it.x):dcTaskItem(it.x));});box.appendChild(ul);
@@ -1158,7 +1158,7 @@ function ibItem(x){
     m.appendChild(r);
   }
   if(x.decide&&x.answer)m.appendChild(dcBlock(x));
-  else if(st==='decide'&&!x.answer)m.appendChild(el('div','ib-go',IB_HIDE[x.id]?'답을 보냈습니다. 메인팀이 이어서 합니다.':'↑ 맨 위 "사장님이 할 일"에서 답해 주세요'));
+  else if(st==='decide'&&!x.answer)m.appendChild(el('div','ib-go',IB_HIDE[x.id]?'답을 보냈습니다. 메인팀이 이어서 합니다.':'↑ 맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'));
   var rpb=rpBlock(x);if(rpb)m.appendChild(rpb);
   w.appendChild(m);return w;
 }
