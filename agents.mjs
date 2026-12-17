@@ -262,8 +262,9 @@ function first(s) { return String(s || '').split('\n')[0].replace(/^\s*\[(작업
 /* 작업목록 결정 본문에서 "추천:" 줄 */
 function recLine(d) { const m = String(d || '').match(/(?:^|\n)\s*추천\s*[:：]\s*([^\n]+)/); return m ? cut(m[1], 60) : ''; }
 
-export async function buildBrief(env, now) {
+export async function buildBrief(env, now, max) {
   now = Number(now) || Date.now();
+  const MAX = num(max) || BRIEF_MAX;
   const today = kstDay(now), yday = kstDay(now - 86400000);
   let tasks = {}, tasksTs = null;
   const tr = await env.DB.prepare('SELECT v, ts FROM agent_tasks WHERE k = ?1').bind('list').first();
@@ -275,7 +276,7 @@ export async function buildBrief(env, now) {
   const chat = await chatRows(env, null);
   const lastRep = {}; chat.forEach(function (m) { if (m.inbox_id && m.who !== 'me' && !m.test) lastRep[m.inbox_id] = m.text; });
   const sec = function (key, title) { return { key: key, title: title, items: [], more: 0 }; };
-  const add = function (s, it) { if (s.items.length < BRIEF_MAX) s.items.push(it); else s.more++; };
+  const add = function (s, it) { if (s.items.length < MAX) s.items.push(it); else s.more++; };
   const S = { decide: sec('decide', '대표님이 정하실 것'), today: sec('today', '오늘 일정'), blocked: sec('blocked', '막힌 일'), doing: sec('doing', '진행 중인 일'), done: sec('done', '어제 끝난 일') };
 
   /* ① 결정: 지시함 결정(답 안 한 것) 먼저, 그다음 작업목록 결정(지시 결정과 같은 번호면 한 번만) */
@@ -320,6 +321,108 @@ export async function buildBrief(env, now) {
   else if (now - tasksTs > BRIEF_STALE_MS) notes.push('작업목록이 ' + Math.floor((now - tasksTs) / 3600000) + '시간째 새로 오지 않았습니다. 컴퓨터가 꺼져 있었다면 아래 내용이 조금 늦을 수 있습니다.');
   const empty = !sections.some(function (s) { return s.items.length; });
   return { day: today, day_ko: dayKo(today), at: now, notes: notes, sections: sections, empty: empty, tasks_ts: tasksTs };
+}
+/* ===================== 비서실장에게 묻기 (2026-12-17 지시 #94 [123], 결정 C 의 앞 절반) =====================
+   서버가 작업목록·지시 기록(브리핑과 같은 재료)만 보고 바로 답한다. 유료 인공지능 없음, 아무것도 저장하지 않는다(메인팀 보고에도 안 씀).
+   답 모양: { head: 첫 줄, groups: [{ key, title, items:[{text, sub, go}], more }], notes: [], unknown: 모르는 질문이면 true([124] 넘기기 버튼 자리) }
+   글자는 화면에서 textContent 로만 넣는다(HTML 로 넣지 않음). */
+const ASK_MAX = 200, ASK_LIST = 10;
+const TASK_ST = { wait: '대기 중', doing: '진행 중', decide: '대표님 결정을 기다리는 중', done: '완료', recent: '완료' };
+const INBOX_ASK = { sent: '컴퓨터가 가져가길 기다리는 중', taken: '컴퓨터가 받아 둔 상태', wait: '앞 일이 끝나길 기다리는 중', answered: '답을 받은 상태', doing: '진행 중', decide: '대표님 결정을 기다리는 중' };
+/* 작업목록 본문 줄 중 대표님이 읽을 줄(담당 메모는 뺀다) */
+function taskLines(d) {
+  return String(d || '').split('\n').map(function (t) { return t.trim(); })
+    .filter(function (t) { return t && !/^담당\s*메모/.test(t); }).slice(0, 2).map(function (t) { return cut(t, 110); });
+}
+function askNorm(q) { return String(q == null ? '' : q).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(); }
+/* 질문 → 무엇을 묻는지. 번호가 제일 구체적이라 먼저 본다 */
+export function askIntent(q) {
+  const t = askNorm(q);
+  let m = t.match(/(?:지시|#)\s*(?:#\s*)?(\d{1,6})/) || t.match(/(\d{1,6})\s*번?\s*지시/);
+  if (m) return { k: 'inbox', id: Number(m[1]) };
+  m = t.match(/\[\s*(\d{1,4}(?:-\d{1,2})?)\s*\]/) || t.match(/(?:^|[^\d/.:~-])(\d{1,4}(?:-\d{1,2})?)\s*번/) || t.match(/^(?:작업\s*)?(?:번호\s*)?(\d{1,4}(?:-\d{1,2})?)\s*(?:은|는|이|가)?\s*[?？]?$/);
+  if (m) return { k: 'task', n: m[1] };
+  if (/정할|정하실|결정|골라|고를/.test(t)) return { k: 'decide' };
+  if (/막힌|막힘|막혔|막혀|멈춘/.test(t)) return { k: 'blocked' };
+  if (/어제/.test(t)) return { k: 'done' };
+  if (/진행\s*중|하고\s*있는|하는\s*중/.test(t)) return { k: 'doing' };
+  if (/오늘|일정|할\s*일|뭐\s*해|스케줄/.test(t)) return { k: 'today' };
+  if (/끝난|끝낸|완료/.test(t)) return { k: 'done' };
+  if (/브리핑|요약|정리해/.test(t)) return { k: 'brief' };
+  m = t.match(/(?:^|[^\d/.:~-])(\d{1,4})(?![\d/.:~-])/);
+  if (m && t.length <= 30 && /어떻게|됐|되었|상태|상황|진행|뭐야|알려|봐 ?줘|확인/.test(t)) return { k: 'task', n: m[1] };
+  return { k: 'unknown' };
+}
+function nKey(n) { return String(n || '').replace(/^\[|\]$/g, '').trim(); }
+async function askTask(env, n) {
+  let tasks = {};
+  const tr = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind('list').first();
+  if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} }
+  const want = nKey(n);
+  let hit = null, where = '', maxN = 0;
+  ['decide', 'doing', 'wait', 'done', 'recent'].forEach(function (k) {
+    (tasks[k] || []).forEach(function (x) {
+      const xn = nKey(x.n), v = parseInt(xn, 10);
+      if (v > maxN) maxN = v;
+      if (!hit && xn === want) { hit = x; where = k; }
+    });
+  });
+  if (!hit) {
+    const old = parseInt(want, 10) < maxN;
+    return { head: '그 번호가 없습니다.', groups: [], notes: old ? ['오래전에 끝난 일은 작업목록에서 빠져 여기서는 찾을 수 없습니다.'] : [] };
+  }
+  let st = TASK_ST[where] || '';
+  if (where === 'wait' && hit.later) st = '나중에 하기로 미뤄 둔 상태';
+  if (where === 'doing' && hit.blocked) st = '막혀 있는 상태';
+  let head = want + '번은 지금 ' + st + '입니다.';
+  if (where === 'done' || where === 'recent') head = want + '번은 ' + (hit.doneDay ? dayKo(hit.doneDay) + '에 ' : '') + '끝났습니다.';
+  const it = { text: '[' + want + '] ' + cut(hit.title, 90), sub: '' };
+  if (where === 'decide') { const r = recLine(hit.d); it.sub = r ? '추천: ' + r : ''; it.go = { k: 't', n: hit.n }; }
+  const items = [it];
+  if (where !== 'decide') taskLines(hit.d).forEach(function (t) { items.push({ text: t, sub: '' }); });
+  return { head: head, groups: [{ key: where === 'recent' ? 'done' : where, title: '', items: items, more: 0 }], notes: [] };
+}
+async function askInbox(env, id) {
+  const x = await env.DB.prepare('SELECT id, ts, text, status, done_ts, result, test, decide_json, answer FROM agent_inbox WHERE id = ?1').bind(id).first();
+  if (!x) return { head: '그 번호가 없습니다.', groups: [], notes: [] };
+  const nm = '지시 ' + x.id + '번은 ';
+  let head = nm + '지금 ' + (INBOX_ASK[x.status] || INBOX_STATUS[x.status] || x.status) + '입니다.';
+  if (x.status === 'done') head = nm + (x.done_ts ? dayKo(kstDay(x.done_ts)) + '에 ' : '') + '끝났습니다.';
+  else if (x.status === 'cancel') head = nm + '취소했습니다.';
+  else if (x.answer && (x.status === 'answered' || x.status === 'decide')) head = nm + (x.answer === '보류' ? '대표님이 보류로 두셨습니다.' : '대표님이 ' + cut(x.answer, 10) + '안으로 정하셨고, 컴퓨터가 이어서 진행합니다.');
+  const items = [{ text: '지시: ' + cut(first(x.text), 90), sub: kstDay(x.ts) ? '보낸 날 ' + dayKo(kstDay(x.ts)) : '' }];
+  if (x.result) items.push({ text: '결과: ' + cut(x.result, 110), sub: '' });
+  const rep = await env.DB.prepare("SELECT text, ts FROM agent_chat WHERE inbox_id = ?1 AND who != 'me' AND test = 0 ORDER BY id DESC LIMIT 1").bind(x.id).first();
+  if (rep && rep.text && (!x.result || first(rep.text).indexOf(x.result.slice(0, 20)) < 0)) items.push({ text: '최근 보고: ' + cut(first(rep.text), 110), sub: '' });
+  if (x.status === 'decide' && !x.answer) items[0].go = { k: 'i', id: x.id };
+  const notes = x.test ? ['시험으로 보낸 지시입니다.'] : [];
+  return { head: head, groups: [{ key: x.status === 'decide' ? 'decide' : x.status === 'done' ? 'done' : 'doing', title: '', items: items, more: 0 }], notes: notes };
+}
+export async function askAnswer(env, q, now) {
+  const it = askIntent(q);
+  if (it.k === 'task') return await askTask(env, it.n);
+  if (it.k === 'inbox') return await askInbox(env, it.id);
+  if (it.k === 'unknown') return { head: '아직 이 질문은 바로 답을 못 해요.', groups: [], notes: [], unknown: true };
+  const br = await buildBrief(env, now, ASK_LIST);
+  const S = {}; br.sections.forEach(function (s) { S[s.key] = s; });
+  const cnt = function (s) { return s.items.length + s.more; };
+  const g = function (s, title) { return { key: s.key, title: title || '', items: s.items, more: s.more }; };
+  const yday = dayKo(kstDay(Number(now) - 86400000));
+  let head = '', groups = [];
+  if (it.k === 'decide') { head = cnt(S.decide) ? '정하실 것이 ' + cnt(S.decide) + '건 있습니다.' : '지금 정하실 것은 없습니다.'; if (cnt(S.decide)) groups = [g(S.decide)]; }
+  else if (it.k === 'blocked') { head = cnt(S.blocked) ? '막힌 일이 ' + cnt(S.blocked) + '건 있습니다.' : '막힌 일은 없습니다.'; if (cnt(S.blocked)) groups = [g(S.blocked)]; }
+  else if (it.k === 'done') { head = cnt(S.done) ? '어제(' + yday + ') 끝난 일은 ' + cnt(S.done) + '건입니다.' : '어제(' + yday + ') 끝난 일은 없습니다.'; if (cnt(S.done)) groups = [g(S.done)]; }
+  else if (it.k === 'doing') { head = cnt(S.doing) ? '진행 중인 일이 ' + cnt(S.doing) + '건 있습니다.' : '지금 진행 중인 일은 없습니다.'; if (cnt(S.doing)) groups = [g(S.doing)]; }
+  else if (it.k === 'today') {
+    const a = cnt(S.today), b = cnt(S.doing);
+    head = a || b ? '오늘(' + br.day_ko + ') 일정 ' + a + '건, 진행 중인 일 ' + b + '건입니다.' : '오늘(' + br.day_ko + ')은 일정도, 진행 중인 일도 없습니다.';
+    if (a) groups.push(g(S.today, '오늘 일정'));
+    if (b) groups.push(g(S.doing, '진행 중인 일'));
+  } else {
+    head = br.day_ko + ' 요약입니다.';
+    groups = [{ key: 'brief', title: '', items: br.sections.map(function (s) { return { text: s.title + ' ' + cnt(s) + '건', sub: '' }; }), more: 0 }];
+  }
+  return { head: head, groups: groups, notes: br.notes || [] };
 }
 /* 메인팀 보고에 올릴 글(줄글). 빈 칸은 빼고, 다 비면 "오늘 급한 건 없습니다" */
 export function briefText(br) {
@@ -458,6 +561,13 @@ export async function agentsRoute(request, env, path) {
       if (b.op === 'brief') {
         const at = DAY_RE.test(String(b.day || '')) ? Date.parse(b.day + 'T09:00:00+09:00') : Date.now();
         return J({ ok: true, brief: await buildBrief(env, at) });
+      }
+      /* 비서실장에게 묻기(지시 #94 [123]): 200자까지, 읽기만 하고 아무것도 저장하지 않는다 */
+      if (b.op === 'ask') {
+        const q = askNorm(b.q);
+        if (!q) return J({ ok: false, error: '물을 말을 적어 주세요' });
+        if (q.length > ASK_MAX) return J({ ok: false, error: ASK_MAX + '자까지 물을 수 있습니다' });
+        return J({ ok: true, q: q, a: await askAnswer(env, q, Date.now()) });
       }
       /* 팀 카드 사진(로그인 뒤에만): 담당 → 사진 번호 */
       if (b.op === 'tphotos') {
@@ -850,7 +960,7 @@ button,input,textarea{font-family:inherit}
 .sec-ht b{display:block;font-size:17px;font-weight:900;line-height:1.3}
 .sec-ht span{display:block;font-size:14px;font-weight:700;color:#334155}
 .sec-x{flex:0 0 auto;min-height:44px;padding:8px 14px;border-radius:10px;border:2px solid #334155;background:#fff;color:#0f172a;font-size:15px;font-weight:800;cursor:pointer}
-.sec-in{flex:1 1 auto;overflow:auto;overscroll-behavior:contain;padding:12px 14px 16px;display:flex;flex-direction:column;gap:16px}
+.sec-in{position:relative;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;padding:12px 14px 16px;display:flex;flex-direction:column;gap:16px}
 .sec-note{font-size:15px;line-height:1.5;background:#fef3c7;border:2px solid #b45309;border-radius:10px;padding:8px 10px}
 .sec-s h3{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:900;margin-bottom:6px}
 .sec-s h3 i{flex:0 0 auto;width:10px;height:10px;border-radius:3px;background:var(--c)}
@@ -863,7 +973,38 @@ button,input,textarea{font-family:inherit}
 .sec-go .sec-gt{display:block;margin-top:4px;font-size:14px;font-weight:800;color:#9a3412}
 .sec-more{font-size:14px;font-weight:700;color:#334155;padding-left:14px}
 .sec-empty{font-size:17px;font-weight:800;text-align:center;padding:22px 6px}
-.sec-ft{flex:0 0 auto;font-size:14px;color:#334155;border-top:1px solid #e2e8f0;padding:9px 14px}
+.sec-ft{font-size:14px;color:#334155;border-top:1px solid #e2e8f0;padding-top:9px}
+.sec-ft:empty{display:none}
+.sec-br{display:flex;flex-direction:column;gap:16px}
+/* 비서실장에게 묻기(지시 #94 [123]): 창 안 대화. 비서실장 답은 왼쪽(사진·이름), 대표님 질문은 오른쪽 */
+.sec-qa{display:flex;flex-direction:column;gap:12px}
+.sec-qa:empty{display:none}
+.sec-qa::before{content:"묻고 답하기";align-self:center;font-size:14px;font-weight:800;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 12px}
+.sq{display:flex;gap:8px;align-items:flex-start;min-width:0}
+.sq-me{justify-content:flex-end}
+.sq-me .sq-b{max-width:85%;background:#334155;color:#fff;border-radius:14px 14px 4px 14px;padding:8px 12px;font-size:16px;font-weight:700;line-height:1.5;overflow-wrap:anywhere}
+.sq-hd{display:flex;align-items:center;gap:8px}
+.sq-face .tm-pm{display:block;width:34px;height:34px;box-shadow:0 0 0 2px #854d0e}
+.sq-sec .sq-b{flex:1 1 auto;min-width:0;max-width:100%;background:#fdf6e3;border:2px solid #ecd9ad;border-radius:14px 14px 14px 4px;padding:8px 11px 10px;display:flex;flex-direction:column;gap:6px}
+.sq-who{font-size:15px;font-weight:900;color:#854d0e}
+.sq-h{font-size:16px;font-weight:800;line-height:1.5;overflow-wrap:anywhere}
+.sq-sec .sec-l{gap:5px}
+.sq-sec .sec-it{background:#fff}
+.sq-gt{font-size:14px;font-weight:900;color:#334155;margin-top:2px}
+.sq-note{font-size:14px;line-height:1.5;color:#334155}
+.sq-wait{font-size:15px;color:#334155}
+.sec-ask{flex:0 0 auto;border-top:2px solid #ecd9ad;background:#fffdf7;padding:10px 12px 12px;display:flex;flex-direction:column;gap:8px}
+.sec-chips{display:flex;flex-wrap:wrap;gap:6px}
+.sec-chip{min-height:40px;padding:6px 12px;border-radius:999px;border:2px solid #854d0e;background:#fff;color:#713f12;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
+.sec-chip:hover{background:#fdf6e3}
+.sec-chip-n{border-style:dashed}
+.sec-chip:disabled,.sec-send:disabled{opacity:.55;cursor:default}
+.sec-row{display:flex;gap:8px}
+.sec-q{flex:1 1 auto;min-width:0;min-height:46px;padding:10px 12px;border-radius:10px;border:2px solid #64748b;background:#fff;color:#0f172a;font-size:16px}
+.sec-q:focus{border-color:#854d0e}
+.sec-send{flex:0 0 auto;min-height:46px;min-width:64px;padding:8px 14px;border-radius:10px;border:0;background:#854d0e;color:#fff;font-size:16px;font-weight:900;cursor:pointer}
+/* PC: 비서실장 버튼이 내용(지시 취소 단추 등) 위에 겹치지 않게 오른쪽에 버튼 폭만큼 여백을 둔다 */
+@media(min-width:601px){.ag-wrap{max-width:min(1180px,calc(100vw - 184px))}.sec-pn{width:400px}}
 .sec-flash{box-shadow:inset 0 0 0 4px #c2410c!important;background:#fff7ed}
 @media(max-width:600px){
 .sec-bg{display:block;position:fixed;inset:0;z-index:44;background:rgba(15,23,42,.5)}
@@ -938,8 +1079,11 @@ body{padding:10px}
   <div id="secBg" class="sec-bg" hidden></div>
   <div id="secPanel" class="sec-pn" role="dialog" aria-labelledby="secTitle" hidden>
     <div class="sec-hd"><span id="secFace"></span><div class="sec-ht"><b id="secTitle">비서실장 브리핑</b><span id="secDay"></span></div><button id="secX" class="sec-x" type="button">닫기</button></div>
-    <div id="secIn" class="sec-in"></div>
-    <div id="secFt" class="sec-ft"></div>
+    <div id="secIn" class="sec-in"><div id="secBr" class="sec-br"></div><div id="secFt" class="sec-ft"></div><div id="secQa" class="sec-qa" aria-live="polite"></div></div>
+    <form id="secForm" class="sec-ask" autocomplete="off">
+      <div class="sec-chips" role="group" aria-label="자주 묻는 질문"><button class="sec-chip" type="button" data-q="오늘 할 일">오늘 할 일</button><button class="sec-chip" type="button" data-q="정할 것">정할 것</button><button class="sec-chip" type="button" data-q="막힌 일">막힌 일</button><button class="sec-chip" type="button" data-q="어제 끝난 일">어제 끝난 일</button><button class="sec-chip sec-chip-n" type="button" data-n="1">번호로 묻기</button></div>
+      <div class="sec-row"><input id="secQ" class="sec-q" type="text" maxlength="200" enterkeyhint="send" aria-label="비서실장에게 물을 말" placeholder="예: 121번 어떻게 됐어?"><button id="secAsk" class="sec-send" type="submit">묻기</button></div>
+    </form>
   </div>
 </div>
 <script>
@@ -1584,7 +1728,7 @@ function secGo(go){
   t.classList.add('sec-flash');setTimeout(function(){t.classList.remove('sec-flash');},1800);
 }
 function secRender(br){
-  var box=document.getElementById('secIn');box.textContent='';
+  var box=document.getElementById('secBr');box.textContent='';
   document.getElementById('secDay').textContent=(br.day_ko||'')+' 브리핑';
   (br.notes||[]).forEach(function(t){box.appendChild(el('div','sec-note',t));});
   if(br.empty){box.appendChild(el('div','sec-empty','오늘 급한 건 없습니다'));}
@@ -1610,8 +1754,8 @@ function secOpen(){
   var su=secUr().map(function(m){return m.id;});if(su.length){urSend(su);drawFab(SEC_N);}
   SEC_OPEN=true;var p=document.getElementById('secPanel'),fb=document.getElementById('secFab');
   p.hidden=false;document.getElementById('secBg').hidden=false;fb.setAttribute('aria-expanded','true');
-  var box=document.getElementById('secIn');box.textContent='';box.appendChild(el('div','sec-empty','브리핑을 만드는 중입니다'));
-  document.getElementById('secFt').textContent='';document.getElementById('secX').focus();
+  var box=document.getElementById('secBr');box.textContent='';box.appendChild(el('div','sec-empty','브리핑을 만드는 중입니다'));
+  document.getElementById('secFt').textContent='';document.getElementById('secIn').scrollTop=0;document.getElementById('secX').focus();
   var my=++SEC_REQ;
   post({pw:PW,op:'brief'}).then(function(d){if(my!==SEC_REQ||!SEC_OPEN)return;if(d&&d.ok&&d.brief)secRender(d.brief);else{box.textContent='';box.appendChild(el('div','sec-note','브리핑을 만들지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));}})
     .catch(function(){if(my!==SEC_REQ)return;box.textContent='';box.appendChild(el('div','sec-note','서버에 연결하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));});
@@ -1621,6 +1765,50 @@ function secClose(back){
   document.getElementById('secPanel').hidden=true;document.getElementById('secBg').hidden=true;
   var fb=document.getElementById('secFab');fb.setAttribute('aria-expanded','false');if(back!==false)fb.focus();
 }
+/* 비서실장에게 묻기(지시 #94 [123]): 서버(op ask)가 작업목록·지시 기록으로 바로 답한다. 대화는 이 창 안에만(메인팀 보고에 안 씀).
+   글자는 전부 textContent 로 넣는다. 모르는 질문이면 말풍선에 data-unknown — [124] "비서실장에게 넘기기" 버튼 자리 */
+var SQ_BUSY=false,SQ_MAX=200;
+function sqScroll(n){var box=document.getElementById('secIn');if(!n||!box)return;box.scrollTop=Math.max(0,n.offsetTop-8);}
+function sqKeep(){var qa=document.getElementById('secQa');while(qa.children.length>30)qa.removeChild(qa.firstChild);}
+function sqSec(){var w=el('div','sq sq-sec'),b=el('div','sq-b'),h=el('div','sq-hd'),f=el('span','sq-face');f.appendChild(secFace());h.appendChild(f);h.appendChild(el('b','sq-who','비서실장'));b.appendChild(h);w.appendChild(b);return {w:w,b:b};}
+function sqMe(t){var w=el('div','sq sq-me');w.appendChild(el('div','sq-b',t));return w;}
+function sqItems(b,g){
+  if(g.title)b.appendChild(el('div','sq-gt',g.title));
+  var ul=el('ul','sec-l');ul.style.setProperty('--c',SEC_COL[g.key]||'#854d0e');
+  (g.items||[]).forEach(function(it){
+    var li=el('li');
+    if(it.go){var bt=el('button','sec-go');bt.type='button';bt.appendChild(document.createTextNode(it.text||''));if(it.sub)bt.appendChild(el('small',null,it.sub));bt.appendChild(el('span','sec-gt','눌러서 결정하러 가기'));bt.onclick=function(){secGo(it.go);};li.appendChild(bt);}
+    else{li.className='sec-it';li.appendChild(document.createTextNode(it.text||''));if(it.sub)li.appendChild(el('small',null,it.sub));}
+    ul.appendChild(li);
+  });
+  b.appendChild(ul);
+  if(g.more)b.appendChild(el('div','sec-more','외 '+g.more+'건'));
+}
+function sqFill(s,a){
+  s.b.appendChild(el('p','sq-h',a.head||''));
+  (a.groups||[]).forEach(function(g){if(g.items&&g.items.length)sqItems(s.b,g);});
+  (a.notes||[]).forEach(function(t){s.b.appendChild(el('p','sq-note',t));});
+  if(a.unknown){s.w.setAttribute('data-unknown','1');s.b.appendChild(el('p','sq-note','아래 버튼이나 번호(예: 121번, 지시 94)로 물어봐 주세요.'));}
+}
+function sqBusy(on){SQ_BUSY=on;document.getElementById('secAsk').disabled=on;document.querySelectorAll('.sec-chip').forEach(function(c){c.disabled=on;});}
+function sqAsk(q){
+  q=String(q||'').trim();if(!q||SQ_BUSY||!PW)return;
+  if(q.length>SQ_MAX)q=q.slice(0,SQ_MAX);
+  var qa=document.getElementById('secQa'),me=sqMe(q);qa.appendChild(me);
+  var s=sqSec();s.b.appendChild(el('p','sq-wait','찾아보는 중입니다'));qa.appendChild(s.w);sqKeep();sqScroll(me);sqBusy(true);
+  var fin=function(a){s.b.removeChild(s.b.lastChild);sqFill(s,a);sqBusy(false);sqScroll(me);};
+  post({pw:PW,op:'ask',q:q}).then(function(d){
+    if(d&&d.ok&&d.a)fin(d.a);
+    else if(d&&d.error)fin({head:d.error});
+    else fin({head:'답을 가져오지 못했습니다. 다시 로그인해 주세요.'});
+  }).catch(function(){fin({head:'서버에 연결하지 못했습니다. 잠시 뒤 다시 물어봐 주세요.'});});
+}
+document.getElementById('secForm').onsubmit=function(e){e.preventDefault();var i=document.getElementById('secQ'),q=i.value;if(!q.trim()||SQ_BUSY)return;i.value='';sqAsk(q);};
+document.querySelectorAll('.sec-chip').forEach(function(c){c.onclick=function(){
+  if(c.getAttribute('data-n')){var i=document.getElementById('secQ');i.placeholder='예: 121번 또는 지시 94';
+    var s=sqSec();s.b.appendChild(el('p','sq-h','몇 번을 볼까요?'));s.b.appendChild(el('p','sq-note','작업목록 번호(예: 121번)나 지시 번호(예: 지시 94)를 아래 칸에 적고 묻기를 눌러 주세요.'));
+    var qa=document.getElementById('secQa');qa.appendChild(s.w);sqKeep();sqScroll(s.w);i.focus();return;}
+  sqAsk(c.getAttribute('data-q'));};});
 document.getElementById('secFab').onclick=function(){if(SEC_OPEN)secClose();else secOpen();};
 document.getElementById('secX').onclick=function(){secClose();};
 document.getElementById('secBg').onclick=function(){secClose();};
