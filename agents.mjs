@@ -103,6 +103,8 @@ function cleanTasks(t) {
   }).filter(function (x) { return x && x.text; });
   out.recent = (Array.isArray(t && t.recent) ? t.recent : []).slice(0, 100).filter(function (x) { return x && DAY_RE.test(x.doneDay || ''); })
     .map(function (x) { return { n: clean(x.n, 12), title: clean(x.title, 100), doneDay: x.doneDay }; });
+  /* [123] 검수: 모든 번호의 상태 원문(보류·뺌·대기(나중에)·진행 중(…)·"제목 완료…" 등). 비서실장 번호 묻기 전용, 브리핑 집계에는 안 씀. 옛 훅이면 빈 배열 */
+  out.all = (Array.isArray(t && t.all) ? t.all : []).slice(0, 400).map(function (x) { return x && x.n ? { n: clean(x.n, 12), title: clean(x.title, 100), st: clean(x.st, 80) } : null; }).filter(Boolean);
   return out;
 }
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -271,8 +273,11 @@ export async function buildBrief(env, now, max) {
   if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} tasksTs = tr.ts; }
   /* 지시함: 열린 것 + 어제(한국 날짜)부터 끝난 것. 시험 지시는 뺀다 */
   const since = dayMs(yday) - 9 * 3600000;
-  const ir = await env.DB.prepare("SELECT id, text, status, done_ts, result, decide_json, answer FROM agent_inbox WHERE test = 0 AND (status IN ('decide', 'doing', 'taken', 'wait') OR (status = 'done' AND done_ts >= ?1)) ORDER BY id DESC LIMIT 80").bind(since).all();
-  const inbox = (ir && ir.results) || [];
+  /* [123] 검수: 열린 것과 어제 끝난 것을 한 조회(LIMIT 80)로 받아 끝난 지시가 많은 날(어제 120건 중 114건) 빠졌음 → 따로 센다.
+     어제 끝난 것은 한국 날짜 하루 범위 [since, since+24h) 로 전부(LIMIT 1000, 개수는 add() 가 more 로 셈) */
+  const ir = await env.DB.prepare("SELECT id, text, status, done_ts, result, decide_json, answer FROM agent_inbox WHERE test = 0 AND status IN ('decide', 'doing', 'taken', 'wait') ORDER BY id DESC LIMIT 80").all();
+  const dr = await env.DB.prepare("SELECT id, text, status, done_ts, result FROM agent_inbox WHERE test = 0 AND status = 'done' AND done_ts >= ?1 AND done_ts < ?2 ORDER BY id DESC LIMIT 1000").bind(since, since + 86400000).all();
+  const inbox = ((ir && ir.results) || []).concat((dr && dr.results) || []);
   const chat = await chatRows(env, null);
   const lastRep = {}; chat.forEach(function (m) { if (m.inbox_id && m.who !== 'me' && !m.test) lastRep[m.inbox_id] = m.text; });
   const sec = function (key, title) { return { key: key, title: title, items: [], more: 0 }; };
@@ -367,6 +372,22 @@ async function askTask(env, n) {
       if (!hit && xn === want) { hit = x; where = k; }
     });
   });
+  /* [123] 검수: 작업목록의 상태 원문(끝 컴퓨터 표시 뗀 것). 네 칸·완료 날짜 목록에 없으면(보류·뺌·"제목 완료…" 같은 부분 남음·앞 10개 밖 완료) 여기서 찾는다 */
+  const all = Array.isArray(tasks.all) ? tasks.all : [];
+  all.forEach(function (x) { const v = parseInt(nKey(x.n), 10); if (v > maxN) maxN = v; });
+  const raw = all.find(function (x) { return nKey(x.n) === want; });
+  const stLine = raw && raw.st ? '작업목록 상태: ' + cut(raw.st, 80) : '';
+  if (!hit && raw) {
+    const s0 = String(raw.st || '');
+    let head = want + '번은 작업목록에 "' + cut(s0, 40) + '"(으)로 적혀 있습니다.';
+    if (/하지\s*않/.test(s0)) head = want + '번은 하지 않기로 정하고 닫은 일입니다.';
+    else if (/^보류/.test(s0)) head = want + '번은 보류해 둔 일입니다.';
+    else if (/^뺌/.test(s0)) head = want + '번은 하지 않기로 목록에서 뺀 일입니다.';
+    else if (/^완료/.test(s0)) head = want + '번은 끝났습니다.';
+    else if (/완료/.test(s0)) head = want + '번은 일부만 끝나고 남은 것이 있습니다.';
+    const key = /^보류|^뺌|하지\s*않/.test(s0) ? 'hold' : /^완료/.test(s0) ? 'done' : 'doing';
+    return { head: head, groups: [{ key: key, title: '', items: [{ text: '[' + want + '] ' + cut(raw.title, 90), sub: stLine }], more: 0 }], notes: [] };
+  }
   if (!hit) {
     const old = parseInt(want, 10) < maxN;
     return { head: '그 번호가 없습니다.', groups: [], notes: old ? ['오래전에 끝난 일은 작업목록에서 빠져 여기서는 찾을 수 없습니다.'] : [] };
@@ -375,9 +396,9 @@ async function askTask(env, n) {
   if (where === 'wait' && hit.later) st = '나중에 하기로 미뤄 둔 상태';
   if (where === 'doing' && hit.blocked) st = '막혀 있는 상태';
   let head = want + '번은 지금 ' + st + '입니다.';
-  if (where === 'done' || where === 'recent') head = want + '번은 ' + (hit.doneDay ? dayKo(hit.doneDay) + '에 ' : '') + '끝났습니다.';
-  const it = { text: '[' + want + '] ' + cut(hit.title, 90), sub: '' };
-  if (where === 'decide') { const r = recLine(hit.d); it.sub = r ? '추천: ' + r : ''; it.go = { k: 't', n: hit.n }; }
+  if (where === 'done' || where === 'recent') head = want + '번은 ' + (hit.doneDay ? dayKo(hit.doneDay) + '에 ' : '') + (raw && /하지\s*않/.test(raw.st || '') ? '하지 않기로 정하고 닫았습니다.' : '끝났습니다.');
+  const it = { text: '[' + want + '] ' + cut(hit.title, 90), sub: stLine };
+  if (where === 'decide') { const r = recLine(hit.d); it.sub = r ? '추천: ' + r : stLine; it.go = { k: 't', n: hit.n }; }
   const items = [it];
   if (where !== 'decide') taskLines(hit.d).forEach(function (t) { items.push({ text: t, sub: '' }); });
   return { head: head, groups: [{ key: where === 'recent' ? 'done' : where, title: '', items: items, more: 0 }], notes: [] };
@@ -1705,7 +1726,7 @@ document.getElementById('refBtn').onclick=function(){var b=this;if(!PW||b.disabl
   Promise.resolve(load()).then(function(){b.textContent='✓ 새로 받음 '+hms;},function(){b.textContent='다시 눌러 주세요';}).then(function(){setTimeout(function(){b.disabled=false;b.textContent='지금 새로고침';},2000);});};
 /* 비서실장 버튼·브리핑 창(지시 #86 [116]): 누를 때마다 서버가 새로 짠 브리핑(op brief)을 받아 보여 준다 */
 var SEC_N=0,SEC_OPEN=false,SEC_REQ=0;
-var SEC_COL={decide:'#c2410c',today:'#854d0e',blocked:'#b91c1c',doing:'#1d4ed8',done:'#15803d'};
+var SEC_COL={decide:'#c2410c',today:'#854d0e',blocked:'#b91c1c',doing:'#1d4ed8',done:'#15803d',hold:'#6b7280'};
 function secFace(){
   var a='secretary',F=faceOf(a)||[.5,.3],s=el('span','tm tm-pm');s.setAttribute('aria-hidden','true');
   s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);s.style.setProperty('--z',F[2]||1.5);
