@@ -212,12 +212,38 @@ async function handleLog(request, env) {
   return J({ ok: true });
 }
 
+/* 안 본 보고(2026-12-17 지시 #93): 대표님이 화면에서 본 보고 번호를 서버 agent_seen 에 둔다(휴대폰·PC 같이 쓰려고).
+   처음 한 번 표를 만들고, 그때까지의 보고는 본 것으로 친다(agent_tasks 'seen-base' = 그때 마지막 보고 번호). 실패하면 null → 빨간 표시 없이 예전처럼 */
+let SEEN_BASE = null;
+async function seenBase(env) {
+  if (SEEN_BASE != null) return SEEN_BASE;
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS agent_seen (chat_id INTEGER PRIMARY KEY, ts INTEGER NOT NULL)').run();
+    const mx = await env.DB.prepare('SELECT COALESCE(MAX(id), 0) n FROM agent_chat').first();
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('seen-base', ?1, ?2, '', 0) ON CONFLICT(k) DO NOTHING").bind(String((mx && mx.n) || 0), Date.now()).run();
+    const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'seen-base'").first();
+    SEEN_BASE = num(r && r.v) || 0;
+    return SEEN_BASE;
+  } catch (e) { return null; }
+}
 async function chatRows(env, after) {
   try {
     const r = after
       ? await env.DB.prepare('SELECT id, ts, who, inbox_id, text, pc, test FROM agent_chat WHERE id > ?1 ORDER BY id LIMIT 100').bind(after).all()
       : await env.DB.prepare('SELECT * FROM (SELECT id, ts, who, inbox_id, text, pc, test FROM agent_chat ORDER BY id DESC LIMIT 200) ORDER BY id').all();
-    return ((r && r.results) || []).map(function (x) { return { id: x.id, ts: x.ts, who: x.who, inbox_id: x.inbox_id, text: x.text || '', pc: x.pc ? (PC_LABEL[x.pc] || x.pc) : '', test: !!x.test }; });
+    const rows = (r && r.results) || [];
+    /* u = 안 본 보고(내가 보낸 글 'me' 는 제외) */
+    const base = rows.length ? await seenBase(env) : null, seen = {};
+    if (base != null) {
+      const lo = Math.max(base + 1, rows[0].id), hi = rows[rows.length - 1].id;
+      if (hi >= lo) {
+        try {
+          const s = await env.DB.prepare('SELECT chat_id FROM agent_seen WHERE chat_id BETWEEN ?1 AND ?2').bind(lo, hi).all();
+          ((s && s.results) || []).forEach(function (x) { seen[x.chat_id] = 1; });
+        } catch (e) {}
+      }
+    }
+    return rows.map(function (x) { return { id: x.id, ts: x.ts, who: x.who, inbox_id: x.inbox_id, text: x.text || '', pc: x.pc ? (PC_LABEL[x.pc] || x.pc) : '', test: !!x.test, u: base != null && x.who !== 'me' && x.id > base && !seen[x.id] }; });
   } catch (e) { return []; }
 }
 
@@ -418,6 +444,16 @@ export async function agentsRoute(request, env, path) {
         return J({ ok: true, id: r.id });
       }
       if (b.op === 'chat') return J({ ok: true, chat: await chatRows(env, num(b.after)) });
+      /* 안 본 보고 → 봄(지시 #93): 화면에 보였거나 누른 보고 번호들. 지워진 보고의 기록은 가끔 같이 정리 */
+      if (b.op === 'seen') {
+        const ids = (Array.isArray(b.ids) ? b.ids : []).map(num).filter(Boolean).slice(0, 200);
+        if (!ids.length) return J({ ok: true, n: 0 });
+        if ((await seenBase(env)) == null) return J({ ok: false, error: '본 기록을 저장하지 못했습니다' });
+        const now = Date.now();
+        await env.DB.batch(ids.map(function (id) { return env.DB.prepare('INSERT OR IGNORE INTO agent_seen (chat_id, ts) VALUES (?1, ?2)').bind(id, now); }));
+        if (Math.random() < 0.02) await env.DB.prepare('DELETE FROM agent_seen WHERE chat_id < (SELECT COALESCE(MIN(id), 0) FROM agent_chat)').run();
+        return J({ ok: true, n: ids.length });
+      }
       /* 비서실장 브리핑(지시 #86): 누를 때마다 새로 만든다. day(YYYY-MM-DD)를 주면 그날 아침 9시 기준으로 미리 보기(검수용) */
       if (b.op === 'brief') {
         const at = DAY_RE.test(String(b.day || '')) ? Date.parse(b.day + 'T09:00:00+09:00') : Date.now();
@@ -626,13 +662,23 @@ button,input,textarea{font-family:inherit}
 .ib-fold{background:#f1f5f9;border-bottom:2px solid #334155}.ib-fold-sub{display:block;width:100%;font-size:14px;font-weight:600;color:#475569;margin-top:2px}
 .ib-more{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;border:0;background:#fff;color:#0f172a;font-size:16px;font-weight:800;padding:12px 14px;min-height:52px;cursor:pointer;text-align:left}
 .ib-more:hover,.fold:hover{background:#f1f5f9}
-.ch-new-tag{color:#b91c1c;font-weight:900}
 .rp{margin-top:10px;border:1px solid #cbd5e1;border-left:5px solid #334155;background:#fff;border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:8px}
 .rp-row{font-size:16px;line-height:1.6;color:#0f172a;white-space:pre-line;overflow-wrap:anywhere}
 .rp-row .rp-t{display:block;font-size:14px;font-weight:700;color:#334155;margin-bottom:2px}
 .rp-row+.rp-row{border-top:1px dashed #94a3b8;padding-top:8px}
-.rp-row.new{border-left:4px solid #b91c1c;padding-left:8px}
 .rp-tg{align-self:flex-start;background:#fff;border:2px solid #334155;color:#0f172a;font-size:15px;font-weight:800;border-radius:10px;padding:8px 14px;min-height:44px;cursor:pointer}
+/* 안 본 보고(지시 #93): 왼쪽 빨간 띠 + 옅은 빨간 바탕 + 빨간 점. 보면(화면에 1.5초 보이거나 누르면) 보통 색으로.
+   .ib-item.open(파란 띠)·.test 보다 뒤에 둬서 띠를 덮는다 */
+.ib-item{transition:background-color .5s,box-shadow .5s}
+.ib-item.ur{box-shadow:inset 6px 0 0 #dc2626;background:#fef2f2}
+.ur-pill{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:900;color:#b91c1c;white-space:nowrap}
+.ur-dot{flex:0 0 auto;display:inline-block;width:10px;height:10px;border-radius:50%;background:#dc2626;box-shadow:0 0 0 2px #fecaca}
+.rp-row.ur{border-left:4px solid #dc2626;padding-left:8px}
+.rp-row.ur .rp-t{color:#b91c1c}
+.rp-row.ur .rp-t .ur-dot{margin-right:6px;vertical-align:1px}
+.ur-n{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;padding:0 7px;border-radius:12px;background:#dc2626;color:#fff;font-size:14px;font-weight:900;line-height:1;white-space:nowrap;font-variant-numeric:tabular-nums;align-self:center}
+.ur-n[hidden]{display:none}
+.sec-ur{position:absolute;top:-4px;left:-4px;width:16px;height:16px;border-radius:50%;background:#dc2626;box-shadow:0 0 0 2px #fff}
 .ch-new{animation:chin .35s ease-out}
 @keyframes chin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 /* 할 일 목록 */
@@ -825,7 +871,7 @@ button,input,textarea{font-family:inherit}
 .sec-pn{left:0;right:0;bottom:0;width:auto;max-width:none;max-height:84vh;border:0;border-top:4px solid #854d0e;border-radius:18px 18px 0 0;padding-bottom:env(safe-area-inset-bottom,0px)}
 }
 @media(max-width:420px){.tm-row{grid-template-columns:repeat(8,minmax(0,1fr));padding:8px 3px 6px}.tm-pm,.tm-m svg{width:38px;height:38px}.sec-fab .tm-pm{width:100%;height:100%}}
-@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}.tm *{animation:none!important}.tm.tm-ph{animation:none!important}}
+@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}.ib-item{transition:none}.tm *{animation:none!important}.tm.tm-ph{animation:none!important}}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){
 body{padding:10px}
@@ -884,7 +930,7 @@ body{padding:10px}
       <p id="ibErr" class="ib-err" style="display:none"></p>
     </div>
   </section>
-  <section class="ag-sec"><h2>지시와 보고</h2><div id="inbox" class="ib-list"></div></section>
+  <section class="ag-sec"><h2>지시와 보고<span id="urH2" class="ur-n" hidden></span></h2><div id="inbox" class="ib-list"></div></section>
   <section class="ag-sec"><h2>할 일 목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec" id="team"></section>
   <section class="ag-sec" id="logsec"></section>
@@ -1296,23 +1342,75 @@ function ibCancel(id,btn){
   }).catch(function(){alert('서버에 연결하지 못했습니다');btn.disabled=false;});
 }
 /* 메인팀 보고: 5초마다 새 것만 받아 지시 아래에 붙인다 */
-var CH_LAST=0,CH_T=null,CH_ALL=[],CH_SEEN=-1;
+var CH_LAST=0,CH_T=null,CH_ALL=[],CH_BY={};
 function renderChat(arr,append){
-  arr=arr||[];if(!append){CH_ALL=[];CH_LAST=0;}
+  arr=arr||[];if(!append){CH_ALL=[];CH_LAST=0;CH_BY={};}
   var got=0;
-  arr.forEach(function(m){if(m.id<=CH_LAST)return;CH_ALL.push(m);CH_LAST=m.id;got++;});
+  /* 이미 받은 보고는 '안 봄(u)' 표시만 새로 받는다 — 다른 기기에서 본 것도 여기서 꺼진다 */
+  arr.forEach(function(m){if(m.id<=CH_LAST){var o=CH_BY[m.id];if(o)o.u=m.u;return;}CH_ALL.push(m);CH_BY[m.id]=m;CH_LAST=m.id;got++;});
   if(CH_ALL.length>200)CH_ALL=CH_ALL.slice(-200);
-  if(CH_SEEN<0)CH_SEEN=CH_LAST;
   if(append&&got&&!typing())renderInbox(IB_LAST);
 }
+/* 안 본 보고(지시 #93): 서버가 준 u + 이 화면에서 방금 본 것(UR_MARK). 본 기록은 서버(agent_seen)에 둬서 휴대폰·PC 가 같이 쓴다.
+   UR_KEEP: 이번에 빨갛게 보였던 보고·지시는 새로고침 전까지 자리를 지킨다(보는 중에 목록이 접혀 사라지지 않게) */
+var UR_MARK={},UR_KEEP={},UR_KEEPI={},UR_TM={},UR_IO=null;
+function isUr(m){return !!(m&&m.u)&&m.who!=='me'&&!UR_MARK[m.id];}
+function urRows(id){return rpFor(id).filter(isUr);}
+function urMap(){var mp={},tot=0;IB_LAST.filter(vis).forEach(function(x){var n=urRows(x.id).length;if(n){mp[x.id]=n;tot+=n;}});return {by:mp,tot:tot};}
+function secUr(){return CH_ALL.filter(function(m){return m.who==='secretary'&&!m.inbox_id&&!m.test&&isUr(m);});}
+function urSend(ids){
+  if(!ids.length||!PW)return;
+  ids.forEach(function(i){UR_MARK[i]=1;});
+  post({pw:PW,op:'seen',ids:ids}).then(function(d){if(!d||!d.ok)ids.forEach(function(i){delete UR_MARK[i];});}).catch(function(){ids.forEach(function(i){delete UR_MARK[i];});});
+}
+function urSeen(id){
+  var ids=urRows(id).map(function(m){return m.id;});if(!ids.length)return;
+  urSend(ids);
+  var w=document.querySelector('.ib-item[data-ur="'+id+'"]');
+  if(w){w.classList.remove('ur');[].forEach.call(w.querySelectorAll('.rp-row.ur'),function(r){r.classList.remove('ur');var d=r.querySelector('.ur-dot');if(d)d.remove();});var p=w.querySelector('.ur-pill');if(p)p.remove();}
+  urTotals();
+}
+function urClear(){if(UR_IO)UR_IO.disconnect();Object.keys(UR_TM).forEach(function(k){clearTimeout(UR_TM[k]);});UR_TM={};}
+function urWatch(w,id){
+  w.setAttribute('data-ur',id);
+  w.addEventListener('click',function(){urSeen(id);});
+  if(typeof IntersectionObserver!=='function')return;
+  if(!UR_IO)UR_IO=new IntersectionObserver(function(es){es.forEach(function(e){
+    var k=e.target.getAttribute('data-ur');
+    var big=e.isIntersecting&&(e.intersectionRatio>=0.5||e.intersectionRect.height>=window.innerHeight*0.4);
+    if(big&&!UR_TM[k])UR_TM[k]=setTimeout(function(){delete UR_TM[k];if(document.hidden||SEC_OPEN||document.querySelector('.lb'))return;urSeen(k);},1500);
+    else if(!big&&UR_TM[k]){clearTimeout(UR_TM[k]);delete UR_TM[k];}
+  });},{threshold:[0,0.25,0.5,0.75,1]});
+  UR_IO.observe(w);
+}
+/* 개수: 제목 옆·위 탭·브라우저 탭 이름·접힌 단추·비서실장 버튼 */
+function urTotals(){
+  var u=urMap(),t=u.tot;
+  var h=document.getElementById('urH2');if(h){h.hidden=!t;h.textContent=t>99?'99+':String(t);h.setAttribute('aria-label','안 본 보고 '+t+'건');h.title='안 본 보고 '+t+'건';}
+  var a=document.querySelector('#main nav a[aria-current]');
+  if(a){var s=document.getElementById('urTab');if(!s){s=el('span','ur-n');s.id='urTab';s.style.marginLeft='6px';a.appendChild(s);}s.hidden=!t;s.textContent=t>99?'99+':String(t);s.setAttribute('aria-label','안 본 보고 '+t+'건');}
+  document.title=(t?'('+t+') ':'')+'나의 회사';
+  [].forEach.call(document.querySelectorAll('.ur-n[data-k]'),function(s){var k=s.getAttribute('data-k'),n=0;
+    if(k==='fold')n=t;else String(k).split(',').forEach(function(i){n+=u.by[i]||0;});
+    s.hidden=!n;s.textContent='안 본 보고 '+n;});
+  drawFab(SEC_N);
+}
+function urBadge(k,n){var s=el('span','ur-n','안 본 보고 '+n);s.setAttribute('data-k',k);if(!n)s.hidden=true;return s;}
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&PW&&!typing())renderInbox(IB_LAST);});
 var RP_OPEN={};
 function rpFor(id){return CH_ALL.filter(function(m){return m.inbox_id==id&&m.who!=='me';});}
 function rpBlock(x){
   var rs=rpFor(x.id);if(!rs.length)return null;
   var b=el('div','rp'),open=!!RP_OPEN[x.id];
-  var shown=open?rs.slice().reverse():[rs[rs.length-1]];
-  shown.forEach(function(m){var r=el('div','rp-row'+(m.id>CH_SEEN?' new':''));r.appendChild(el('span','rp-t','메인팀 보고 · '+kst(m.ts)+(m.pc?' · '+m.pc:'')+(m.id>CH_SEEN?' · 새 보고':'')));r.appendChild(document.createTextNode(m.text||''));b.appendChild(r);});
-  if(rs.length>1){var t=el('button','rp-tg',open?'▲ 보고 접기':'▼ 보고 '+rs.length+'건 모두 보기');t.type='button';t.onclick=function(){RP_OPEN[x.id]=!RP_OPEN[x.id];renderInbox(IB_LAST);};b.appendChild(t);}
+  /* 접혀 있어도 안 본 보고는 모두 보여 준다(새것부터) */
+  var keep=rs.filter(function(m){return isUr(m)||UR_KEEP[m.id];});
+  var shown=open?rs.slice().reverse():(keep.length?keep.slice().reverse():[rs[rs.length-1]]);
+  shown.forEach(function(m){var u=isUr(m);if(u)UR_KEEP[m.id]=1;
+    var r=el('div','rp-row'+(u?' ur':'')),t=el('span','rp-t');
+    if(u)t.appendChild(el('i','ur-dot'));
+    t.appendChild(document.createTextNode('메인팀 보고 · '+kst(m.ts)+(m.pc?' · '+m.pc:'')));
+    r.appendChild(t);r.appendChild(document.createTextNode(m.text||''));b.appendChild(r);});
+  if(rs.length>1&&(open||rs.length>shown.length)){var tg=el('button','rp-tg',open?'▲ 보고 접기':'▼ 보고 '+rs.length+'건 모두 보기');tg.type='button';tg.onclick=function(){RP_OPEN[x.id]=!RP_OPEN[x.id];renderInbox(IB_LAST);};b.appendChild(tg);}
   return b;
 }
 function chatPoll(){clearTimeout(CH_T);CH_T=setTimeout(function(){
@@ -1348,6 +1446,9 @@ function ibItem(x){
   if(x.decide&&x.answer)m.appendChild(dcBlock(x));
   else if(st==='decide'&&!x.answer)m.appendChild(el('div','ib-go',IB_HIDE[x.id]?'답을 보냈습니다. 메인팀이 이어서 합니다.':'↑ 맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'));
   var rpb=rpBlock(x);if(rpb)m.appendChild(rpb);
+  /* 안 본 보고가 있으면 왼쪽 빨간 띠 + 빨간 점(지시 #93) */
+  var un=urRows(x.id).length;
+  if(un){w.classList.add('ur');UR_KEEPI[x.id]=1;var pl=el('span','ur-pill');pl.appendChild(el('i','ur-dot'));pl.appendChild(document.createTextNode('안 본 보고 '+un+'건'));meta.insertBefore(pl,meta.firstChild);urWatch(w,x.id);}
   w.appendChild(m);return w;
 }
 /* 결정 펼침: 정할 것·선택지(시안 사진)·추천·선택 버튼+메모. 답 안 한 것은 기본 펼침 */
@@ -1400,30 +1501,31 @@ function dcBlock(x){
 }
 /* 지시와 보고: 진행 중인 지시는 늘 보이고, 끝난 지시만 "지난 지시 n건"으로 접힘 */
 function renderInbox(arr){
-  IB_LAST=arr||[];var box=document.getElementById('inbox');box.textContent='';
-  var list=IB_LAST.filter(vis);
+  IB_LAST=arr||[];var box=document.getElementById('inbox');box.textContent='';urClear();
+  var list=IB_LAST.filter(vis),ur=urMap();
   /* 지시 #41: 지시와 보고 전체를 접기(기본 접힘, 상태는 이 기기에 기억) */
   var opn=list.filter(ibOpen),dec=list.filter(function(x){return x.status==='decide';}).length;
-  var unseenAll=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me'&&m.who!=='secretary';}).length;
   var fb=el('button','ib-more ib-fold',(IB_FOLD?'▼ 펼치기':'▲ 접기')+' · 진행 중 '+opn.length+'건'+(dec?' · 결정 필요 '+dec+'건':''));fb.type='button';fb.setAttribute('aria-expanded',IB_FOLD?'false':'true');
-  if(IB_FOLD&&unseenAll)fb.appendChild(el('span','ch-new-tag','새 보고 '+unseenAll+'건'));
+  if(IB_FOLD)fb.appendChild(urBadge('fold',ur.tot));
   if(IB_FOLD&&opn.length){var ln=el('span','ib-fold-sub',opn.slice(0,3).map(function(x){return '#'+x.id+' '+String(x.text||'').split('\n')[0].slice(0,24);}).join(' / '));fb.appendChild(ln);}
   fb.onclick=function(){IB_FOLD=!IB_FOLD;try{localStorage.setItem('ibFold',IB_FOLD?'1':'0');}catch(e){}renderInbox(IB_LAST);};
   box.appendChild(fb);
-  if(IB_FOLD)return;
-  if(!list.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));return;}
+  if(IB_FOLD){urTotals();return;}
+  if(!list.length){box.appendChild(el('div','ib-empty','보낸 지시가 없습니다. 위 칸에 목표를 적어 보내 보세요.'));urTotals();return;}
   var open=list.filter(ibOpen),past=list.filter(function(x){return !ibOpen(x);});
-  if(!open.length)box.appendChild(el('div','ib-empty','지금 진행 중인 지시가 없습니다.'));
+  /* 끝난 지시라도 안 본 보고가 있으면 접지 않고 진행 중 아래에 보여 준다 */
+  var pastUr=IB_MORE?[]:past.filter(function(x){return ur.by[x.id]||UR_KEEPI[x.id];});
+  var pastRest=IB_MORE?past:past.filter(function(x){return pastUr.indexOf(x)<0;});
+  if(!open.length&&!pastUr.length)box.appendChild(el('div','ib-empty','지금 진행 중인 지시가 없습니다.'));
   open.forEach(function(x){box.appendChild(ibItem(x));});
-  if(!past.length)return;
-  var pid={};past.forEach(function(x){pid[x.id]=1;});
-  if(IB_MORE)CH_SEEN=Math.max(CH_SEEN,CH_LAST);
-  var unseen=CH_ALL.filter(function(m){return m.id>CH_SEEN&&m.who!=='me'&&pid[m.inbox_id];}).length;
-  var b=el('button','ib-more',IB_MORE?'▲ 지난 지시 접기':'▼ 지난 지시 '+past.length+'건');b.type='button';b.setAttribute('aria-expanded',IB_MORE?'true':'false');
-  if(!IB_MORE&&unseen)b.appendChild(el('span','ch-new-tag','새 보고 '+unseen+'건'));
-  if(open.length)b.style.borderTop='2px solid #334155';
+  pastUr.forEach(function(x){box.appendChild(ibItem(x));});
+  if(!pastRest.length){urTotals();return;}
+  var b=el('button','ib-more',IB_MORE?'▲ 지난 지시 접기':'▼ 지난 지시 '+pastRest.length+'건');b.type='button';b.setAttribute('aria-expanded',IB_MORE?'true':'false');
+  if(!IB_MORE)b.appendChild(urBadge(pastRest.map(function(x){return x.id;}).join(','),pastRest.reduce(function(n,x){return n+(ur.by[x.id]||0);},0)));
+  if(open.length||pastUr.length)b.style.borderTop='2px solid #334155';
   b.onclick=function(){IB_MORE=!IB_MORE;renderInbox(IB_LAST);};box.appendChild(b);
   if(IB_MORE)past.forEach(function(x){box.appendChild(ibItem(x));});
+  urTotals();
 }
 var LAST_D=null;
 function render(d){
@@ -1466,9 +1568,10 @@ function secFace(){
   var cl=el('span','tm-cl'),im=el('img');im.alt='';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);return s;
 }
 function drawFab(n){
-  var b=document.getElementById('secFab');if(!b)return;var key=n+'|'+String(TEAM_PHOTOS.secretary).length;if(b.getAttribute('data-k')===key)return;b.setAttribute('data-k',key);b.textContent='';b.appendChild(secFace());
+  var b=document.getElementById('secFab');if(!b)return;var nu=secUr().length;var key=n+'|'+nu+'|'+String(TEAM_PHOTOS.secretary).length;if(b.getAttribute('data-k')===key)return;b.setAttribute('data-k',key);b.textContent='';b.appendChild(secFace());
   if(n)b.appendChild(el('span','sec-cnt',n>9?'9+':String(n)));
-  b.setAttribute('aria-label','비서실장 오늘 브리핑 열기'+(n?', 정하실 것 '+n+'건':''));
+  if(nu)b.appendChild(el('span','sec-ur'));
+  b.setAttribute('aria-label','비서실장 오늘 브리핑 열기'+(n?', 정하실 것 '+n+'건':'')+(nu?', 안 본 아침 브리핑 있음':''));
   var f=document.getElementById('secFace');if(f){f.textContent='';f.appendChild(secFace());}
 }
 function secGo(go){
@@ -1503,6 +1606,8 @@ function secRender(br){
   document.getElementById('secFt').textContent='만든 시각 '+kst(br.at)+', 버튼을 누를 때마다 새로 만듭니다';
 }
 function secOpen(){
+  /* 아침 브리핑(보고 글)은 버튼을 열면 본 것으로 친다(지시 #93) */
+  var su=secUr().map(function(m){return m.id;});if(su.length){urSend(su);drawFab(SEC_N);}
   SEC_OPEN=true;var p=document.getElementById('secPanel'),fb=document.getElementById('secFab');
   p.hidden=false;document.getElementById('secBg').hidden=false;fb.setAttribute('aria-expanded','true');
   var box=document.getElementById('secIn');box.textContent='';box.appendChild(el('div','sec-empty','브리핑을 만드는 중입니다'));
