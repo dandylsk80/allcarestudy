@@ -1046,7 +1046,7 @@ function tmSvg(a,on,mini){
 }
 /* 같은 상태면 만든 글을 다시 쓰고, --t 로 움직임 위치를 시계에 맞춘다(다시 그려도 처음부터 다시 시작하지 않음) */
 /* 지시 #71: 4:3 사진(1104×828)에서 얼굴 가운데 위치(가로·세로 비율). 접힌 줄 동그라미만 이 값으로 맞춘다 */
-var TM_FACE={main:[.58,.29],planner:[.5,.26,2],design:[.58,.29],analyst:[.545,.3],marketing:[.62,.29],scout:[.53,.23,2.2],qa:[.61,.155,3.75]};  /* [가로,세로,배율(없으면 1.5)]. 검수팀은 전신 사진이라 2.5배 더(3.75), 기획·스킬은 머리가 사진 위 끝에 붙어 1.5배로는 얼굴이 위로 쏠려서 2·2.2 */
+var TM_FACE={main:[.58,.29],planner:[.5,.26,2],design:[.58,.29],analyst:[.545,.3],marketing:[.62,.29],scout:[.53,.23,2.2],qa:[.61,.155,3.75],secretary:[.51,.21,2]};  /* [가로,세로,배율(없으면 1.5)]. 검수팀은 전신 사진이라 2.5배 더(3.75), 기획·스킬은 머리가 사진 위 끝에 붙어 1.5배로는 얼굴이 위로 쏠려서 2·2.2. 비서실장(지시 #87)은 허리 위 사진이라 2배 */
 /* 비서실장(지시 #86 [115]): 사진이 오기 전까지 수첩+시계 그림 얼굴. 사장님 사진을 올리면 loadOwnPhotos 가 덮어쓴다(그때 TM_FACE.secretary 에 얼굴 위치를 넣는다) */
 var SEC_ICON='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" fill="#fbe7b5"/><g transform="translate(76 56) scale(1.32)"><rect x="-22" y="-30" width="44" height="58" rx="6" fill="#854d0e"/><rect x="-16" y="-24" width="34" height="46" rx="3" fill="#fff"/><path d="M-10 -13h20M-10 -3h20M-10 7h11" stroke="#854d0e" stroke-width="3.4" stroke-linecap="round"/><path d="M7 -30v15l4.5-3.5 4.5 3.5v-15z" fill="#dc2626"/><circle cx="19" cy="20" r="13" fill="#fff" stroke="#854d0e" stroke-width="4"/><path d="M19 12.5v8l5.5 3.5" fill="none" stroke="#854d0e" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>');
 if(!TEAM_PHOTOS.secretary)TEAM_PHOTOS.secretary=SEC_ICON;
