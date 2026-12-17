@@ -345,7 +345,11 @@ async function handleLog(request, env) {
   }
   /* [132-5] 한 목록 스위치 켜기·끄기(apply 와 따로). 켜기는 옮기기(apply)가 끝난 뒤에만 */
   if (b.ev === 'items-switch') return J(await itemsSwitch(env, b.on, pc, now));
-  if (b.ev === 'list-md') return J(await itemsMd(env, now));
+  if (b.ev === 'list-md') {
+    /* [135] 훅(옛 세션 대신 사본 쓰기)은 가진 판(have)을 싣는다 — 판이 같으면 글 없이 판만(가볍게) */
+    if (b.have != null && b.have !== '') { const on = await itemsOn(env), lv = await lvGet(env); if (Number(b.have) === lv) return J({ ok: true, items: on ? 1 : 0, lv: lv, same: 1 }); }
+    return J(await itemsMd(env, now));
+  }
   /* [132-3] 컴퓨터 도구(채널 list_add·list_note·list_sched, 명령줄 list.mjs)·작업목록 사본 커밋 임대 — 스위치가 켜진 뒤에만 */
   if (b.ev === 'item-add' || b.ev === 'item-note' || b.ev === 'sched' || b.ev === 'md-writer') {
     if (!(await itemsOn(env))) return J({ ok: false, error: '아직 꺼져 있음' });
@@ -465,7 +469,7 @@ export async function buildBrief(env, now, max) {
   /* [123] 검수: 열린 것과 어제 끝난 것을 한 조회(LIMIT 80)로 받아 끝난 지시가 많은 날(어제 120건 중 114건) 빠졌음 → 따로 센다.
      어제 끝난 것은 한국 날짜 하루 범위 [since, since+24h) 로 전부(LIMIT 1000, 개수는 add() 가 more 로 셈) */
   const ir = await env.DB.prepare('SELECT id, text, ' + (on ? 'title, ' : '') + "status, done_ts, result, decide_json, answer FROM agent_inbox WHERE test = 0 AND status IN ('decide', 'doing', 'taken', 'wait', 'stop') ORDER BY id DESC LIMIT 80").all();
-  const dr = await env.DB.prepare('SELECT id, text, ' + (on ? 'title, ' : '') + "status, done_ts, result FROM agent_inbox WHERE test = 0 AND status = 'done' AND done_ts >= ?1 AND done_ts < ?2 ORDER BY id DESC LIMIT 1000").bind(since, since + 86400000).all();
+  const dr = await env.DB.prepare('SELECT id, text, ' + (on ? 'title, old_refs, ' : '') + "status, done_ts, result FROM agent_inbox WHERE test = 0 AND status = 'done' AND done_ts >= ?1 AND done_ts < ?2 ORDER BY id DESC LIMIT 1000").bind(since, since + 86400000).all();
   const inbox = ((ir && ir.results) || []).concat((dr && dr.results) || []);
   const chat = await chatRows(env, null);
   const lastRep = {}; chat.forEach(function (m) { if (m.inbox_id && m.who !== 'me' && !m.test) lastRep[m.inbox_id] = m.text; });
@@ -505,14 +509,20 @@ export async function buildBrief(env, now, max) {
     add(S.doing, { text: NL(x), sub: lastRep[x.id] ? '최근 보고: ' + cut(first(lastRep[x.id]), 50) : '' });
   });
   /* ⑤ 어제 끝난 일: 작업목록 완료 날짜가 어제 + 지시함에서 어제 끝난 것 */
-  const seen = {};
-  (tasks.recent || []).concat(tasks.done || []).forEach(function (x) {
-    if (x.doneDay !== yday || seen[x.n]) return; seen[x.n] = 1;
-    add(S.done, { text: cut(x.title, 70), sub: '' });
-  });
-  inbox.filter(function (x) { return x.status === 'done' && x.done_ts && kstDay(x.done_ts) === yday; }).reverse().forEach(function (x) {
-    add(S.done, { text: on ? refNo(x.id) + ' ' + cut(itemTitle(x), 50) : '지시 #' + x.id + ' ' + cut(first(x.text), 50), sub: x.result ? cut(x.result, 60) : '' });
-  });
+  if (on) {
+    /* [135] 켜진 뒤: 보관함 줄(옛 작업목록 "완료 (어제 날짜") + 지시함에서 어제 끝난 것. 같은 일(같은 [번호]·옛 #↔[ ] 짝)은 한 번만,
+       아직 열린 항목의 옛 번호(old_refs)를 가리키는 끝난 옛 지시는 뺀다(예 #84 → [143] 대기) */
+    (await doneYday(env, inbox, yday)).forEach(function (it) { add(S.done, it); });
+  } else {
+    const seen = {};
+    (tasks.recent || []).concat(tasks.done || []).forEach(function (x) {
+      if (x.doneDay !== yday || seen[x.n]) return; seen[x.n] = 1;
+      add(S.done, { text: cut(x.title, 70), sub: '' });
+    });
+    inbox.filter(function (x) { return x.status === 'done' && x.done_ts && kstDay(x.done_ts) === yday; }).reverse().forEach(function (x) {
+      add(S.done, { text: '지시 #' + x.id + ' ' + cut(first(x.text), 50), sub: x.result ? cut(x.result, 60) : '' });
+    });
+  }
 
   const sections = [S.decide, S.today, S.blocked, S.doing, S.done];
   const notes = [];
@@ -520,6 +530,69 @@ export async function buildBrief(env, now, max) {
   else if (now - tasksTs > BRIEF_STALE_MS) notes.push('작업목록이 ' + Math.floor((now - tasksTs) / 3600000) + '시간째 새로 오지 않았습니다. 컴퓨터가 꺼져 있었다면 아래 내용이 조금 늦을 수 있습니다.');
   const empty = !sections.some(function (s) { return s.items.length; });
   return { day: today, day_ko: dayKo(today), at: now, notes: notes, sections: sections, empty: empty, tasks_ts: tasksTs };
+}
+/* [135] 어제 끝난 일(스위치 켜진 뒤). doneRows = 어제(한국 날짜) 끝난 지시함 행(status done, 시험 아님).
+   ① 보관함(agent_tasks 'archive') 줄 "[112] 제목 — 완료 (2026-12-17, …)" 중 완료 날짜가 어제인 것 — 바꿔 탄 전날 끝난 옛 작업목록 일
+   ② 지시함 행. 같은 일은 한 번만: 같은 [번호], 보관함 줄 속 "지시 #M", 지시 글의 버튼 번호("[작업목록] [N] …")·[번호] 하나, 새 행의 옛 번호(old_refs)
+   ③ 끝난 옛 지시(134 미만)·보관함 줄이 아직 열린 항목의 옛 번호(old_refs)를 가리키면 뺀다(그 일은 아직 안 끝남)
+   돌려줌: [{ text, sub }] — 보관함 줄 먼저(보관본 위→아래), 그다음 지시함(예전처럼 번호 작은 것부터) */
+export async function doneYday(env, doneRows, yday) {
+  const refsOf = function (s) { return String(s || '').split(',').map(function (r) { return r.replace(/\s+/g, ''); }).filter(Boolean); };
+  /* 열린 항목의 옛 번호 */
+  const openRef = {};
+  try {
+    const r = await env.DB.prepare("SELECT old_refs FROM agent_inbox WHERE status NOT IN ('done', 'cancel', 'moved') AND test = 0 AND old_refs IS NOT NULL AND old_refs != '' LIMIT 400").all();
+    ((r && r.results) || []).forEach(function (x) { refsOf(x.old_refs).forEach(function (k) { openRef[k] = 1; }); });
+  } catch (e) {}
+  /* 보관함 어제 완료 줄 */
+  let arch = [];
+  try {
+    const ar = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'archive'").first();
+    String((ar && ar.v) || '').split('\n').forEach(function (l) {
+      const m = l.match(/^\[([^\]\n]{1,20})\]\s*(.*)$/);
+      if (!m) return;
+      const i = m[2].indexOf(' — 완료');
+      if (i < 0) return;
+      const st = m[2].slice(i + 3), dm = st.match(/(\d{4})-(\d{2})-(\d{2})/);
+      if (!dm || dm[1] + '-' + dm[2] + '-' + dm[3] !== yday) return;
+      const ids = []; l.replace(/지시\s*#\s*(\d{1,7})/g, function (_, n) { ids.push(Number(n)); return _; });
+      arch.push({ n: m[1].trim(), title: m[2].slice(0, i).trim(), ids: ids, sub: '' });
+    });
+  } catch (e) {}
+  const out = [], byN = {}, byId = {}, taken = {};
+  arch = arch.filter(function (a) {
+    if (byN[a.n] || openRef['[' + a.n + ']']) return false;
+    byN[a.n] = a; a.ids.forEach(function (id) { if (!byId[id]) byId[id] = a; }); return true;
+  });
+  /* 지시함 행 → 가리키는 [번호]들 */
+  const rowNs = function (x) {
+    const ns = [];
+    refsOf(x.old_refs).forEach(function (k) { const m = k.match(/^\[(.+)\]$/); if (m) ns.push(m[1]); });
+    if (Number(x.id) < ITEM_BASE) {
+      const bt = btnParse(x.text);
+      if (bt && bt.n) ns.push(String(bt.n).trim());
+      else { const all = String(x.text || '').match(/\[(\d{1,3}(?:-[A-Za-z0-9]{1,4})?)\]/g) || []; const u = all.filter(function (v, k) { return all.indexOf(v) === k; }); if (u.length === 1) ns.push(u[0].slice(1, -1)); }
+    }
+    return ns;
+  };
+  const rows = [];
+  (doneRows || []).filter(function (x) { return x.status === 'done' && x.done_ts && kstDay(x.done_ts) === yday; })
+    .sort(function (a, b) { return a.id - b.id; }).forEach(function (x) {
+      const ns = rowNs(x), old = Number(x.id) < ITEM_BASE;
+      /* ③ 열린 항목이 이 옛 지시(또는 그 [번호])를 옛 번호로 들고 있으면 아직 안 끝난 일 */
+      if (old && (openRef['#' + x.id] || ns.some(function (n) { return openRef['[' + n + ']']; }))) return;
+      /* ② 보관함 줄과 같은 일이면 그 줄에 붙임(결과 한 줄만 빌림) */
+      let a = byId[x.id] || null;
+      refsOf(x.old_refs).forEach(function (k) { const m = k.match(/^#(\d+)$/); if (!a && m && byId[Number(m[1])]) a = byId[Number(m[1])]; });
+      ns.forEach(function (n) { if (!a && byN[n]) a = byN[n]; });
+      if (a) { if (!a.sub && x.result) a.sub = cut(x.result, 60); return; }
+      /* 지시함끼리 같은 [번호]면 한 번만 */
+      if (ns.some(function (n) { return taken[n]; })) return;
+      ns.forEach(function (n) { taken[n] = 1; });
+      rows.push({ text: refNo(x.id) + ' ' + cut(itemTitle(x), 50), sub: x.result ? cut(x.result, 60) : '' });
+    });
+  arch.forEach(function (a) { out.push({ text: '[' + a.n + '] ' + cut(a.title, 60), sub: a.sub }); });
+  return out.concat(rows);
 }
 /* ===================== 비서실장에게 묻기 (2026-12-17 지시 #94 [123], 결정 C 의 앞 절반) =====================
    서버가 작업목록·지시 기록(브리핑과 같은 재료)만 보고 바로 답한다. 유료 인공지능 없음, 아무것도 저장하지 않는다(본부팀 보고에도 안 씀).
@@ -952,7 +1025,7 @@ export async function itemsMd(env, now) {
   /* 일정: agent_tasks 'sched' 원문. 아직 없으면 옛 작업목록(훅이 보낸 'list')의 일정 칸으로 */
   (await schedLines(env)).forEach(function (l) { L.push('- ' + l); });
   const head = function (x) {
-    const s = x._s, title = mdLine(x.title || cut(first(x.text), 60)).replace(/\n/g, ' ');
+    const s = x._s, title = mdLine(itemTitle(x)).replace(/\n/g, ' ');
     const refs = String(x.old_refs || '').split(',').map(function (r) { return r.trim(); }).filter(Boolean);
     let st = s.label;
     if (s.k === 'doing') {
@@ -1041,7 +1114,7 @@ export function btnParse(text) {
       const t = s.slice(i + 1), a = t.match(BTN_ACT);
       if (!a) continue;
       const nm = t.slice(a[0].length).match(/^\s*(?:\/\s*메모\s*)?[:：]\s*([\s\S]*)$/);
-      return { kind: 'task', n: m[1].trim(), act: a[1], note: nm ? nm[1].trim() : '' };
+      return { kind: 'task', n: m[1].trim(), act: a[1], note: nm ? nm[1].trim() : '', at: i, head: m[0].length };
     }
     return null;
   }
@@ -1054,7 +1127,19 @@ export function btnParse(text) {
   const t = s.slice(i + 1).trim(), j = t.search(/\s\/\s*메모\s*[:：]/);
   const raw = (j >= 0 ? t.slice(0, j) : t).trim(), note = j >= 0 ? t.slice(j).replace(/^\s\/\s*메모\s*[:：]\s*/, '').trim() : '';
   const km = raw.match(/^([A-E])안/);
-  return { kind: m ? 'tdecide' : 'odecide', n: m ? m[1].trim() : null, id: mo ? Number(mo[1]) : null, choice: /^보류/.test(raw) ? '보류' : km ? km[1] : '', raw: raw, note: note };
+  return { kind: m ? 'tdecide' : 'odecide', n: m ? m[1].trim() : null, id: mo ? Number(mo[1]) : null, choice: /^보류/.test(raw) ? '보류' : km ? km[1] : '', raw: raw, note: note, at: i, head: (m || mo)[0].length };
+}
+/* [135] 제목 칸이 빈 옛 기록의 제목: 버튼 글("[작업목록] [N] 제목 → 지금 진행", "[결정] 작업목록 [N] 제목 → A안 …")이면
+   앞 번호표와 "→ 버튼" 뒤를 떼고 제목만. 제목이 없는 "[결정] 지시 #N → A안" 은 "지시 #N 결정: A안". 그 밖은 첫 줄 60자(예전 그대로) */
+export function textTitle(text) {
+  const s = String(text == null ? '' : text).replace(/\r/g, '').trim();
+  const bt = btnParse(s);
+  if (bt && bt.at > 0) {
+    const t = s.slice(bt.head || 0, bt.at).split('\n')[0].trim();
+    if (t) return cut(t, 60);
+    if (bt.kind === 'odecide') return cut('지시 #' + bt.id + ' 결정' + (bt.raw ? ': ' + bt.raw : ''), 60);
+  }
+  return cut(first(s), 60);
 }
 async function itemButton(env, text, by, test) {
   const bt = btnParse(text);
@@ -1350,7 +1435,7 @@ async function itemNote(env, b, pc, now) {
    - 화면 op 'item-find' {q}: 옛 번호 찾기(끝난 옛 지시·보관함 줄까지). 읽기만. */
 const ITEM_DONE_MAX = 200, ITEM_STALL_MS = 30 * 60 * 1000;
 const ITEM_SEL = 'id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, answer_note, answer_ts, touch_ts, kind, parent, test';
-function itemTitle(x) { return x.title || cut(first(x.text), 60); }
+function itemTitle(x) { return x.title || textTitle(x.text); }
 function itemBody(x) {
   if (x.body != null) return String(x.body);
   const t = String(x.text || ''), f = cut(first(t), 60);
@@ -1938,8 +2023,10 @@ async function secState(env, now) {
   const q = ion
     ? (((await env.DB.prepare("SELECT id, ord, status, text, title, later, result, test FROM agent_inbox WHERE status IN ('sent', 'wait') ORDER BY CASE WHEN status = 'sent' AND COALESCE(later, 0) = 0 THEN 0 WHEN status = 'wait' THEN 1 ELSE 2 END, COALESCE(ord, id), id LIMIT 60").all()).results) || [])
     : await queueRows(env);
-  const dr = await env.DB.prepare('SELECT id, text, ' + (ion ? 'title, later, result, ' : '') + "status, taken_ts, pc, team, steps FROM agent_inbox WHERE status IN ('doing', 'taken', 'wait', 'decide', 'answered', 'stop') AND test = 0 ORDER BY id DESC LIMIT 20").all();
-  const SL = function (x) { return ion ? st6(x).label : INBOX_STATUS[x.status] || x.status; };
+  const dr = await env.DB.prepare('SELECT id, text, ' + (ion ? 'title, later, result, ' : '') + "status, taken_ts, pc, team, steps, result FROM agent_inbox WHERE status IN ('doing', 'taken', 'wait', 'decide', 'answered', 'stop') AND NOT (status = 'wait' AND LTRIM(COALESCE(result, '')) NOT LIKE '멈춤%') AND test = 0 ORDER BY id DESC LIMIT 20").all();
+  const SL = function (x) { return ion ? st6(x).label : isStopped(x) ? '멈춤' : INBOX_STATUS[x.status] || x.status; };
+  /* [135] working 은 진행 중·결정 필요·멈춤만. 다음 단계 대기(wait, 멈춤 아님)는 queue 에만(기다리는 이유 wait_why 와 함께) */
+  const nextWait = function (x) { return x.status === 'wait' && !isStopped(x); };
   const TX = function (x) { return ion ? cut(itemTitle(x), 100) : cut(first(x.text), 100); };
   const hr = await env.DB.prepare("SELECT k, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'thb-%'").all();
   const hrs = (hr && hr.results) || [];
@@ -1953,10 +2040,29 @@ async function secState(env, now) {
   }
   let brief = ''; try { brief = briefText(await buildBrief(env, now)); } catch (e) {}
   let dl = []; try { dl = await decisionList(env); } catch (e) {}
+  /* 대기 줄: 멈춘 행(wait+"멈춤…")은 working 쪽이라 빼고, 다음 단계 대기는 이유(wait_why)를 붙인다 */
+  const queue = [];
+  for (const x of q) {
+    if (x.test) continue;
+    let w = null;
+    if (x.status === 'wait') {
+      try { w = await env.DB.prepare('SELECT status, result, wait_on FROM agent_inbox WHERE id = ?1').bind(x.id).first(); } catch (e) {}
+      if (w && isStopped(w)) continue;
+    }
+    const o = { pos: queue.filter(function (y) { return y.pos; }).length + 1, id: x.id, status: SL(x), text: TX(x) };
+    if (ion) { o.no = refNo(x.id); if (x.later || x.status === 'wait') delete o.pos; }
+    if (x.status === 'wait') {
+      let why = '';
+      if (w && w.wait_on) { try { why = (await waitWhy(env, x.id, parseWo(w.wait_on), locks)) || ''; } catch (e) {} }
+      if (!why) why = (w && w.result) || '앞 일이 끝나길 기다리는 중';
+      o.wait_why = ion ? noTxt(why) : why;
+    }
+    queue.push(o);
+  }
   return {
     ok: true, now_kst: kstDay(now) + ' ' + kstHm(now),
-    queue: q.filter(function (x) { return !x.test; }).map(function (x, i) { const o = { pos: i + 1, id: x.id, status: SL(x), text: TX(x) }; if (ion) { o.no = refNo(x.id); if (x.later || x.status === 'wait') delete o.pos; } return o; }),
-    working: ((dr && dr.results) || []).map(function (x) {
+    queue: queue,
+    working: ((dr && dr.results) || []).filter(function (x) { return !nextWait(x); }).map(function (x) {
       const st = stepsOf(x.steps), o = { id: x.id, team: x.pc ? teamLabel(rowTeam(x)) : '', status: SL(x), text: TX(x), since_kst: x.taken_ts ? kstHm(x.taken_ts) : '' };
       if (ion) o.no = refNo(x.id);
       /* [133] 단계 정보: "얼마나 남았어?" 답 재료. 없으면 progress 칸이 없음 → "단계 정보가 아직 없습니다" */
