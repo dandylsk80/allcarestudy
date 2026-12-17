@@ -2431,8 +2431,12 @@ async function tvResp(request, env, id) {
     const s = atob(f.data); bin = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) bin[i] = s.charCodeAt(i);
     if (cache) await cache.put(ck, new Response(bin, { headers: { 'Content-Type': 'video/mp4', 'Cache-Control': 'public, max-age=2592000' } })).catch(function () {});
   }
-  const n = bin.length, base = Object.assign({ 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=31536000, immutable' }, H);
-  const rg = request.headers.get('Range');
+  /* [137 보정] 크롬은 확인표(ETag·Last-Modified)가 없는 구간 응답(206)을 캐시에 넣지 않아 열 때마다 다시 받았다 → 파일 번호로 고정 확인표 */
+  const etag = '"tv-' + id + '"';
+  const n = bin.length, base = Object.assign({ 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=31536000, immutable', 'ETag': etag, 'Last-Modified': 'Thu, 01 Jan 2026 00:00:00 GMT' }, H);
+  if ((request.headers.get('If-None-Match') || '').indexOf(etag) >= 0) return new Response(null, { status: 304, headers: base });
+  const ir = request.headers.get('If-Range');
+  const rg = ir && ir !== etag && ir !== base['Last-Modified'] ? null : request.headers.get('Range');  /* 판이 다르면 구간 말고 전체 */
   if (rg) {
     const m = rg.match(/^bytes=(\d*)-(\d*)$/);
     let a = m && m[1] !== '' ? Number(m[1]) : null, z = m && m[2] !== '' ? Number(m[2]) : null;
@@ -3470,7 +3474,6 @@ function tmPhoto(a,on,mini){
   s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
   var F=faceOf(a);if(mini&&F){s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);if(F[2])s.style.setProperty('--z',F[2]);}
   var cl=el('span','tm-cl');if(TEAM_PHOTOS[a]){var im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);}s.appendChild(cl);  /* [137] 사진 없이 영상만 있는 팀도 일하는 중엔 이 틀(영상) */
-  if(on&&tvAuto(a))cl.appendChild(tvMake(a,mini,true));
   var bd=el('span','tm-bd');
   if(on){if(!mini)bd.appendChild(document.createTextNode('작업 중'));var dt=el('span','tm-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));bd.appendChild(dt);}
   else bd.appendChild(document.createTextNode(mini?'Zz':'쉬는 중 Zzz'));
@@ -3479,7 +3482,9 @@ function tmPhoto(a,on,mini){
 function tmPic(a,on,mini){
   var k=a+'|'+(on?1:0)+'|'+(mini?1:0)+'|'+(on&&tvAuto(a)?tvSrc(a):'');
   /* 사진: 같은 상태면 만든 요소를 그대로 다시 붙인다(사진을 다시 읽지 않아 깜빡이지 않음) */
-  if(TEAM_PHOTOS[a]||(on&&tvAuto(a))){var p=TM_EL[k]||(TM_EL[k]=tmPhoto(a,on,mini));var t0=((window.performance&&performance.now)?performance.now():0)/1000;p.style.setProperty('--t',(-t0).toFixed(2)+'s');tvKick(p);return p;}
+  if(TEAM_PHOTOS[a]||(on&&tvAuto(a))){var p=TM_EL[k]||(TM_EL[k]=tmPhoto(a,on,mini));var t0=((window.performance&&performance.now)?performance.now():0)/1000;p.style.setProperty('--t',(-t0).toFixed(2)+'s');
+    if(on&&tvAuto(a)){var vc=p.querySelector('.tm-cl'),vv=tvGet(a);vv._want=true;vv.autoplay=true;if(vv.parentNode!==vc)vc.appendChild(vv);}  /* [137 보정] 같은 영상 요소를 옮겨 붙임(다시 받지 않고 재생 위치 유지) */
+    tvKick(p);return p;}
   if(!TM_CACHE[k])TM_CACHE[k]=tmSvg(COLORS[a]?a:'',on,mini);
   var s=el(mini?'span':'div','tm '+(mini?'tm-mini':'tm-scn')+' '+(on?'on':'off'));s.innerHTML=TM_CACHE[k];
   var t=((window.performance&&performance.now)?performance.now():0)/1000;s.style.setProperty('--t',(-t).toFixed(2)+'s');
@@ -3510,13 +3515,15 @@ function tvSrc(a){var v=TEAM_VIDEOS[a];return v&&v.id&&v.t?'/dashboard/company/t
 function lowData(){var c=navigator.connection||navigator.mozConnection||navigator.webkitConnection;if(!c)return false;return !!(c.saveData||/2g|3g/.test(String(c.effectiveType||''))||c.type==='cellular');}
 function lessMotion(){return !!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);}
 function tvAuto(a){return !!tvSrc(a)&&!lowData()&&!lessMotion();}
-function tvMake(a,mini,auto){
+/* [137 보정] 팀·주소마다 영상 요소 하나. 접힌 줄 동그라미와 펼친 카드가 같은 요소를 번갈아 쓴다(동시에 보이는 일 없음) → 화면을 열 때 팀당 한 번만 받는다 */
+var TV_EL={};
+function tvGet(a){var src=tvSrc(a),k=a+'|'+src;return TV_EL[k]||(TV_EL[k]=tvMake(a));}
+function tvMake(a){
   var v=document.createElement('video');
   v.muted=true;v.defaultMuted=true;v.setAttribute('muted','');v.playsInline=true;v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');
   v.loop=true;v.preload='none';v.setAttribute('preload','none');v.setAttribute('aria-hidden','true');v.setAttribute('disablepictureinpicture','');v.tabIndex=-1;
-  if(auto){v.autoplay=true;v.setAttribute('autoplay','');}
-  v._want=true;
-  var F=TV_FACE[a];if(mini&&F){v.style.setProperty('--fx',F[0]);v.style.setProperty('--fy',F[1]);v.style.setProperty('--z',F[2]||1.5);}
+  v._want=false;
+  var F=TV_FACE[a];if(F){v.style.setProperty('--fx',F[0]);v.style.setProperty('--fy',F[1]);v.style.setProperty('--z',F[2]||1.5);}  /* 얼굴 위치 값은 동그라미(.tm-pm) 안에서만 쓰인다 */
   v.addEventListener('playing',function(){v.classList.add('tv-on');});
   v.addEventListener('error',function(){v.classList.remove('tv-on');v._want=false;});
   v.src=tvSrc(a);return v;
@@ -3525,20 +3532,38 @@ function tvMake(a,mini,auto){
 function tvKick(p){var v=p.querySelector('video');if(!v||!v._want)return;setTimeout(function(){if(v._want&&v.paused&&v.isConnected){var r=v.play();if(r&&r.catch)r.catch(function(){});}},0);}
 /* ---- 카드 인사(목소리): "안녕하세요, ○○입니다" + 지금 하는 일(쉬는 중이면 마지막 일) + 몇 분째. 16초 안 ---- */
 var HI={k:null,end:null,t:0,ac:null,src:null},TTS_SRV=true,HI_MAX=16;
+/* [137 보정] 제목 → 말하기 좋은 짧은 말. 앞의 명령 투("git pull 하고,")·번호·옛 번호·괄호·파일 이름은 빼고,
+   길면 낱말 단위로 자른 뒤 끝의 조사·연결 어미 낱말("…을", "…하고")을 떼어 {t, cut} 로 돌려준다(잘렸으면 "○○ 등의 일") */
+var SAY_MAX=34;
 function sayTitle(t){
-  t=String(t||'').replace(/지시\s*#\s*\d+/g,' ').replace(/\[[^\]]*\]/g,' ').replace(/\([^)]*\)/g,' ').replace(/#\d+/g,' ')
-    .replace(/\s*[·→—–\/|]\s*/g,', ').replace(/[^0-9A-Za-z가-힣ㄱ-ㅎ%,.\s]/g,' ').replace(/\s+/g,' ').replace(/(,\s*)+/g,', ').replace(/^[,\s.]+|[,\s.]+$/g,'');
-  if(t.length>36){t=t.slice(0,36);var i=t.lastIndexOf(' ');if(i>20)t=t.slice(0,i);t=t.replace(/[,\s]+$/,'');}
-  return t;
+  t=String(t||'').replace(/<[^>]*>/g,' ').replace(/지시\s*#\s*\d+/g,' ').replace(/\[[^\]]*\]/g,' ').replace(/\([^)]*\)/g,' ').replace(/#\d+/g,' ')
+    .replace(/(^|\s)[~.]?\/?[\w.-]*\/[\w.\/-]*/g,' ').replace(/\S+\.(mjs|js|md|json|sh|html|css|toml|py)(\s*(의|을|를|에서|에|로))?(?=[\s,]|$)/gi,' ')
+    .replace(/\s*[·→—–\/|]\s*/g,', ').replace(/[^0-9A-Za-z가-힣%,.\s]/g,' ').replace(/\s+/g,' ').replace(/(\s*,)+/g,',').replace(/,(?=\S)/g,', ').replace(/^[,\s.]+|[,\s.]+$/g,'');
+  /* 앞의 명령 투 마디: 쉼표 앞 마디가 영어 명령어를 품었거나 "…하고/한 뒤/다음/먼저"로 끝나면 뗀다(두 번까지) */
+  for(var i=0;i<2;i++){var m=t.match(/^([^,]{1,40}?),\s*(.+)$/);if(!m)break;
+    if(/\b(git|pull|push|commit|npm|node|bash|cd|wr|sync|rebase)\b/i.test(m[1])||/(하고|한\s*뒤|한\s*다음|다음|먼저|하고\s*나서)$/.test(m[1]))t=m[2];else break;}
+  t=t.replace(/^(git|pull|push|commit|npm|node|bash|cd|wr|sync|rebase)(\s+\S+)*?\s+(하고|한\s*뒤)\s+/i,'').replace(/^(작업목록|지시함|지시)\s+/,'').replace(/^[,\s.]+|[,\s.]+$/g,'');
+  var cut=false;
+  if(t.length>SAY_MAX){cut=true;
+    /* 앞부분에 "…하고/붙이고" 같은 마디가 있으면 거기서 끊고 이름꼴로("붙이고"→"붙이기") */
+    var ws=t.split(' '),acc=[],len=0,hit=false;
+    for(var q=0;q<ws.length;q++){if(len+ws[q].length>SAY_MAX+4)break;acc.push(ws[q]);len+=ws[q].length+1;var wq=ws[q].replace(/,$/,'');
+      if(acc.length>=2&&wq.length>=2&&/[가-힣]고$/.test(wq)&&!/(광고|창고|재고|최고|경고|참고|원고|사고|보고)$/.test(wq)){acc[acc.length-1]=wq.replace(/고$/,'기');hit=true;break;}}
+    if(hit)return {t:acc.join(' '),cut:true};
+    var w=t.slice(0,SAY_MAX).split(' ');if(w.length>1&&t.charAt(SAY_MAX)!==' ')w.pop();  /* 중간에 잘린 낱말만 뺀다 */
+    /* 끝 낱말이 조사·연결 어미로 끝나면 떼기(관형형 "…하는/고치는"은 "등의 일" 앞에 자연스러워 남긴다) */
+    for(var j=0;j<3&&w.length>2;j++){var e=w[w.length-1].replace(/,$/,'');if(/^(다시|또|더|먼저|바로|모두|함께|같이|새로|좀)$/.test(e)||/[을를이가에의와과도은로]$|(으로|에서|고|며|게|해서|면|부터|까지)$/.test(e)||(/는$/.test(e)&&!/[하되있없보주치드쓰찾만꾸알]는$/.test(e)))w.pop();else break;}
+    t=w.join(' ').replace(/[,\s.]+$/,'');}
+  return {t:t,cut:cut};
 }
 function sayDur(ms){var m=Math.floor(Math.max(0,ms)/60000);if(m<1)return '';var h=Math.floor(m/60);if(!h)return m+'분';if(h>=24)return Math.floor(h/24)+'일';return h+'시간'+(m%60?' '+(m%60)+'분':'');}
 function helloText(c,now){
-  var t='안녕하세요, '+(c.label||c.agent)+'입니다. ',ti=sayTitle(c.title),n=(c.works||[]).length;
+  var t='안녕하세요, '+(c.label||c.agent)+'입니다. ',st=sayTitle(c.title),ti=st.t,n=(c.works||[]).length;
   if(c.working){
-    if(ti)t+='지금 하는 일은 '+ti+(n>1?' 외 '+(n-1)+'건':'')+'입니다. ';else t+='지금 일하는 중입니다. ';
-    var d=c.since?sayDur(now-c.since):'';t+=d?d+'째 하고 있습니다.':'방금 시작했습니다.';
+    if(ti&&(st.cut||n>1))t+='지금 '+ti.replace(/\s+일$/,'')+' 등의 일을 하고 있습니다. ';else if(ti)t+='지금 하는 일은 '+ti+'입니다. ';else t+='지금 일하는 중입니다. ';
+    var d=c.since?sayDur(now-c.since):'';t+=d?d+'째입니다.':'방금 시작했습니다.';
   }else if(ti){
-    t+='지금은 쉬는 중이고, 마지막 일은 '+ti+'입니다. ';
+    t+=st.cut?'지금은 쉬는 중이고, 마지막으로 '+ti+' 등의 일을 했습니다. ':'지금은 쉬는 중이고, 마지막 일은 '+ti+'입니다. ';
     var e=c.last_ts?sayDur(now-c.last_ts):'';t+=e?'쉰 지 '+e+'째입니다.':'방금 끝냈습니다.';
   }else t+='지금은 쉬는 중이고, 아직 한 일이 없습니다.';
   return t.slice(0,200);
@@ -3577,10 +3602,10 @@ function hello(k){
   if(btn){btn.classList.add('talk');btn.setAttribute('aria-label',(c.label||k)+' 인사 멈추기');}
   /* 영상: 처음부터(일하는 중이면 돌던 영상을 되감고, 쉬는 중이면 말하는 동안만 꺼내 튼다). 데이터 접속이면 목소리만 */
   var v=null,made=false;
-  if(cl&&tvSrc(k)&&!lowData()){v=cl.querySelector('video');if(!v){v=tvMake(k,false,false);cl.appendChild(v);made=true;}
+  if(cl&&tvSrc(k)&&!lowData()){v=tvGet(k);if(v.parentNode!==cl){cl.appendChild(v);made=true;}
     v._want=true;try{v.currentTime=0;}catch(e){}var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}
   HI.end=function(){if(cap&&cap.parentNode)cap.parentNode.removeChild(cap);if(btn){btn.classList.remove('talk');btn.setAttribute('aria-label',(c.label||k)+' 인사 듣기');}
-    if(made&&v){v._want=false;try{v.pause();}catch(e){}if(v.parentNode)v.parentNode.removeChild(v);}if(tmp&&tmp.parentNode)tmp.parentNode.removeChild(tmp);};
+    if(made&&v){v._want=false;try{v.pause();}catch(e){}if(v.parentNode===cl)cl.removeChild(v);}if(tmp&&tmp.parentNode)tmp.parentNode.removeChild(tmp);};
   HI.t=setTimeout(hiStop,HI_MAX*1000+400);
   var fin=function(){if(HI.my===my)hiStop();};
   if(!TTS_SRV){sayLocal(text,fin);return;}
