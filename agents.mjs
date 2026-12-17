@@ -134,9 +134,11 @@ async function handleLog(request, env) {
   const test = b.test ? 1 : 0;
   if (b.ev === 'tasks') {
     const t = cleanTasks(b.tasks || {});
+    /* [132-5] 한 목록이 켜진 뒤에는 옛 훅(작업목록.md 를 읽어 보내는 것)이 보낸 목록을 'list-legacy' 에 보관만 한다(서버 목록을 덮지 않게) */
+    const lk = (await itemsOn(env)) ? 'list-legacy' : 'list';
     await env.DB.prepare('INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc, test = excluded.test')
-      .bind('list', JSON.stringify(t), now, pc, test).run();
-    return J({ ok: true });
+      .bind(lk, JSON.stringify(t), now, pc, test).run();
+    return J(lk === 'list' ? { ok: true } : { ok: true, legacy: 1 });
   }
   /* 지시함 — 가장 오래된 '보냄' 1건을 한 문장으로 가져간다(두 컴퓨터가 동시에 와도 한쪽만 성공) */
   /* 일하는 중 신호(지시 #30): 도구를 쓰는 동안 30초마다 on=1, 응답이 끝나면 on=0 */
@@ -242,6 +244,9 @@ async function handleLog(request, env) {
     /* 같은 말을 두 번 넣지 않게: 10분 안에 같은 글이 있으면 그 번호를 돌려준다 */
     const dup = text ? await env.DB.prepare("SELECT id FROM agent_inbox WHERE text = ?1 AND ts > ?2 AND status != 'cancel' ORDER BY id DESC LIMIT 1").bind(text, now - 600000).first() : null;
     if (dup) return J({ ok: true, id: dup.id, dup: 1 });
+    /* [132-5] 켜진 뒤 버튼 글("[작업목록] [N] … → 나중에" 등)은 새 항목 없이 그 항목 상태를 바꾼다 */
+    const bt = await itemButton(env, text, 'sec', sm.test);
+    if (bt) return J(bt);
     const r = await inboxInsert(env, text, sm.test);
     if (!r.ok) return J(r);
     await chatAdd(env, 'me', r.id, r.text + '\n(비서실장이 대신 넣음)', '', sm.test);
@@ -311,8 +316,10 @@ async function handleLog(request, env) {
   }
   /* 본부팀 보고 한 줄(채널 도구 inbox_say) */
   if (b.ev === 'say') {
-    const text = cleanLines(b.text, CHAT_MAX_TEXT);
+    let text = cleanLines(b.text, CHAT_MAX_TEXT);
     if (!text) return J({ ok: false, error: 'text' }, 400);
+    /* [132-5] 켜진 뒤에는 본부팀 보고 글의 "지시 #134" 를 "[134]" 로(134 미만 옛 번호는 그대로) */
+    if (await itemsOn(env)) text = noTxt(text);
     await chatAdd(env, cardOf(teamOf(b)), num(b.inbox_id), text, pc, test);
     return J({ ok: true });
   }
@@ -323,11 +330,14 @@ async function handleLog(request, env) {
   }
   if (b.ev === 'migrate') {
     const mode = String(b.mode || '');
-    if (mode === 'apply') return J({ ok: false, error: '옮기기 적용은 아직 막혀 있습니다([132-5] 바꿔 타기 때 엽니다)' });
+    /* [132-5] apply: 두 팀 일시정지 중·한 번만·새 번호가 지금 가장 큰 번호보다 클 때만(migrateApply 안에서 검사) */
+    if (mode === 'apply') return J(await migrateApply(env, b.plan, b.archive, pc, now));
     if (mode === 'src') return J(await migrateSrc(env, now)); /* [132-2] 옮기기 재료(열린 지시 전체 글·최근 7일 지시) — 읽기만 */
     if (mode !== 'dry') return J({ ok: false, error: 'mode 는 dry·src·apply 중 하나' }, 400);
     return J(await migrateDry(env, b.plan));
   }
+  /* [132-5] 한 목록 스위치 켜기·끄기(apply 와 따로). 켜기는 옮기기(apply)가 끝난 뒤에만 */
+  if (b.ev === 'items-switch') return J(await itemsSwitch(env, b.on, pc, now));
   if (b.ev === 'list-md') return J(await itemsMd(env, now));
   /* [132-3] 컴퓨터 도구(채널 list_add·list_note·list_sched, 명령줄 list.mjs)·작업목록 사본 커밋 임대 — 스위치가 켜진 뒤에만 */
   if (b.ev === 'item-add' || b.ev === 'item-note' || b.ev === 'sched' || b.ev === 'md-writer') {
@@ -342,7 +352,7 @@ async function handleLog(request, env) {
     const id = num(b.id), st = INBOX_STATUS[b.status] ? b.status : '';
     if (!id || !st || st === 'sent' || st === 'cancel' || st === 'stop' || st === 'moved') return J({ ok: false, error: 'id/status' }, 400);
     await ordEnsure(env);
-    const cur = await env.DB.prepare('SELECT id, text, pc, status, taken_ts, test, team FROM agent_inbox WHERE id = ?1').bind(id).first();
+    const cur = await env.DB.prepare('SELECT id, text, title, pc, status, taken_ts, test, team FROM agent_inbox WHERE id = ?1').bind(id).first();
     if (!cur) return J({ ok: false, error: 'none' }, 404);
     if (cur.pc !== pc) return J({ ok: false, error: 'other pc' }, 409);
     /* [128] 가져간 팀만(팀 값이 없는 옛 채널은 본부1팀) */
@@ -365,11 +375,11 @@ async function handleLog(request, env) {
     /* [128] 진행 중이 아니게 되면(기다림·끝·결정 필요) 그 지시 잠금을 모두 푼다 */
     if (st !== 'doing') await lockRelease(env, id);
     if (cur.status !== st) {
-      const lb = '지시 #' + id + ' ';
+      const lb = noLb(id, on) + ' ';
       await chatAdd(env, cardOf(team), id, st === 'doing' ? lb + '시작했어요.' : st === 'wait' ? lb + '앞 일이 끝나면 이어서 할게요.' + (result ? ' (' + result + ')' : '') : st === 'done' ? lb + '끝났어요. ' + result : st === 'decide' ? lb + '결정이 필요해요. ' + result : lb + st, pc, cur.test);
     }
     if (st === 'doing' || fin) {
-      await logAdd(env, [now, pc, cardOf(team), fin ? 'end' : 'start', 'inbox-' + id, clean('지시 #' + id + ' ' + cur.text, 100), fin ? (st === 'decide' ? '결정 필요: ' : '') + result : '', cur.taken_ts || null, fin && cur.taken_ts ? now - cur.taken_ts : null, cur.test ? 1 : 0], team);
+      await logAdd(env, [now, pc, cardOf(team), fin ? 'end' : 'start', 'inbox-' + id, clean(noLb(id, on) + ' ' + (on ? itemTitle(cur) : cur.text), 100), fin ? (st === 'decide' ? '결정 필요: ' : '') + result : '', cur.taken_ts || null, fin && cur.taken_ts ? now - cur.taken_ts : null, cur.test ? 1 : 0], team);
     }
     return J({ ok: true });
   }
@@ -439,15 +449,16 @@ export async function buildBrief(env, now, max) {
   now = Number(now) || Date.now();
   const MAX = num(max) || BRIEF_MAX;
   const today = kstDay(now), yday = kstDay(now - 86400000);
-  let tasks = {}, tasksTs = null;
-  const tr = await env.DB.prepare('SELECT v, ts FROM agent_tasks WHERE k = ?1').bind('list').first();
-  if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} tasksTs = tr.ts; }
+  /* [132-5] 켜진 뒤에는 작업목록도 지시함 행이라(아래 inbox) 옛 목록에서는 일정 칸만 쓴다 */
+  const LT = await legacyTasks(env, now), on = LT.on;
+  let tasks = LT.tasks, tasksTs = LT.ts;
+  const NL = function (x) { return on ? refNo(x.id) + ' ' + cut(itemTitle(x), 60) : '지시 #' + x.id + ' ' + cut(first(x.text), 60); };
   /* 지시함: 열린 것 + 어제(한국 날짜)부터 끝난 것. 시험 지시는 뺀다 */
   const since = dayMs(yday) - 9 * 3600000;
   /* [123] 검수: 열린 것과 어제 끝난 것을 한 조회(LIMIT 80)로 받아 끝난 지시가 많은 날(어제 120건 중 114건) 빠졌음 → 따로 센다.
      어제 끝난 것은 한국 날짜 하루 범위 [since, since+24h) 로 전부(LIMIT 1000, 개수는 add() 가 more 로 셈) */
-  const ir = await env.DB.prepare("SELECT id, text, status, done_ts, result, decide_json, answer FROM agent_inbox WHERE test = 0 AND status IN ('decide', 'doing', 'taken', 'wait', 'stop') ORDER BY id DESC LIMIT 80").all();
-  const dr = await env.DB.prepare("SELECT id, text, status, done_ts, result FROM agent_inbox WHERE test = 0 AND status = 'done' AND done_ts >= ?1 AND done_ts < ?2 ORDER BY id DESC LIMIT 1000").bind(since, since + 86400000).all();
+  const ir = await env.DB.prepare('SELECT id, text, ' + (on ? 'title, ' : '') + "status, done_ts, result, decide_json, answer FROM agent_inbox WHERE test = 0 AND status IN ('decide', 'doing', 'taken', 'wait', 'stop') ORDER BY id DESC LIMIT 80").all();
+  const dr = await env.DB.prepare('SELECT id, text, ' + (on ? 'title, ' : '') + "status, done_ts, result FROM agent_inbox WHERE test = 0 AND status = 'done' AND done_ts >= ?1 AND done_ts < ?2 ORDER BY id DESC LIMIT 1000").bind(since, since + 86400000).all();
   const inbox = ((ir && ir.results) || []).concat((dr && dr.results) || []);
   const chat = await chatRows(env, null);
   const lastRep = {}; chat.forEach(function (m) { if (m.inbox_id && m.who !== 'me' && !m.test) lastRep[m.inbox_id] = m.text; });
@@ -461,7 +472,7 @@ export async function buildBrief(env, now, max) {
     let dj = null; if (x.decide_json) { try { dj = JSON.parse(x.decide_json); } catch (e) {} }
     if (dj && dj.task) linked[String(dj.task)] = 1;
     const rec = dj && (dj.options || []).find(function (o) { return o.rec; });
-    add(S.decide, { text: cut(first(x.result) || first(x.text), 70), sub: rec ? '추천: ' + rec.key + '안 ' + cut(rec.title, 40) : '', go: { k: 'i', id: x.id } });
+    add(S.decide, { text: on ? refNo(x.id) + ' ' + cut(first(x.result) || itemTitle(x), 64) : cut(first(x.result) || first(x.text), 70), sub: rec ? '추천: ' + rec.key + '안 ' + cut(rec.title, 40) : '', go: { k: 'i', id: x.id } });
   });
   const tAns = await taskAnswers(env, tasksTs); /* [133] 화면 버튼·비서실장이 이미 답한 작업목록 결정은 빼기 */
   (tasks.decide || []).forEach(function (x) {
@@ -480,11 +491,11 @@ export async function buildBrief(env, now, max) {
   ['doing', 'wait'].forEach(function (k) { (tasks[k] || []).forEach(function (x) { if (x.blocked) add(S.blocked, { text: cut(x.title, 70), sub: cut(first(x.d).replace(/^(하는 일|왜|무엇을 정하나)\s*[:：]\s*/, ''), 60) }); }); });
   /* [132] 멈춘 일(stop, 스위치 켜진 뒤)은 막힌 일로 */
   inbox.filter(function (x) { return x.status === 'stop'; }).reverse().forEach(function (x) {
-    add(S.blocked, { text: '지시 #' + x.id + ' ' + cut(first(x.text), 60), sub: cut(String(x.result || '멈춤').replace(/^\s*멈춤\s*[:：]\s*/, '멈춤: '), 60) });
+    add(S.blocked, { text: NL(x), sub: cut(String(x.result || '멈춤').replace(/^\s*멈춤\s*[:：]\s*/, '멈춤: '), 60) });
   });
   (tasks.doing || []).forEach(function (x) { if (!x.blocked) add(S.doing, { text: cut(x.title, 70), sub: '' }); });
   inbox.filter(function (x) { return x.status === 'doing' || x.status === 'taken'; }).reverse().forEach(function (x) {
-    add(S.doing, { text: '지시 #' + x.id + ' ' + cut(first(x.text), 60), sub: lastRep[x.id] ? '최근 보고: ' + cut(first(lastRep[x.id]), 50) : '' });
+    add(S.doing, { text: NL(x), sub: lastRep[x.id] ? '최근 보고: ' + cut(first(lastRep[x.id]), 50) : '' });
   });
   /* ⑤ 어제 끝난 일: 작업목록 완료 날짜가 어제 + 지시함에서 어제 끝난 것 */
   const seen = {};
@@ -493,7 +504,7 @@ export async function buildBrief(env, now, max) {
     add(S.done, { text: cut(x.title, 70), sub: '' });
   });
   inbox.filter(function (x) { return x.status === 'done' && x.done_ts && kstDay(x.done_ts) === yday; }).reverse().forEach(function (x) {
-    add(S.done, { text: '지시 #' + x.id + ' ' + cut(first(x.text), 50), sub: x.result ? cut(x.result, 60) : '' });
+    add(S.done, { text: on ? refNo(x.id) + ' ' + cut(itemTitle(x), 50) : '지시 #' + x.id + ' ' + cut(first(x.text), 50), sub: x.result ? cut(x.result, 60) : '' });
   });
 
   const sections = [S.decide, S.today, S.blocked, S.doing, S.done];
@@ -536,6 +547,12 @@ export function askIntent(q) {
 }
 function nKey(n) { return String(n || '').replace(/^\[|\]$/g, '').trim(); }
 async function askTask(env, n) {
+  /* [132-5] 켜진 뒤: 번호(134~)·옛 작업목록 번호([128]) 모두 한 목록에서 찾는다 */
+  if (await itemsOn(env)) {
+    const k = nKey(n), id = await resolveNo(env, /^\d+$/.test(k) && Number(k) >= ITEM_BASE ? k : '[' + k + ']');
+    if (id) return await askInbox(env, id);
+    return { head: '그 번호가 없습니다.', groups: [], notes: ['오래전에 끝난 옛 작업은 보관함(작업목록_보관_2026-12.md)에 있습니다.'] };
+  }
   let tasks = {};
   const tr = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind('list').first();
   if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} }
@@ -580,19 +597,21 @@ async function askTask(env, n) {
   return { head: head, groups: [{ key: where === 'recent' ? 'done' : where, title: '', items: items, more: 0 }], notes: [] };
 }
 async function askInbox(env, id) {
-  const x = await env.DB.prepare('SELECT id, ts, text, status, done_ts, result, test, decide_json, answer FROM agent_inbox WHERE id = ?1').bind(id).first();
+  const on = await itemsOn(env);
+  if (on) await ordEnsure(env);
+  const x = await env.DB.prepare('SELECT id, ts, text, ' + (on ? 'title, end_kind, later, ' : '') + 'status, done_ts, result, test, decide_json, answer FROM agent_inbox WHERE id = ?1').bind(id).first();
   if (!x) return { head: '그 번호가 없습니다.', groups: [], notes: [] };
   /* [132] 옮겨진 옛 지시는 새 번호를 알려 준다 */
   if (x.status === 'moved') {
     let to = null; try { await ordEnsure(env); to = await env.DB.prepare('SELECT moved_to FROM agent_inbox WHERE id = ?1').bind(id).first(); } catch (e) {}
     return { head: '지시 ' + x.id + '번은 ' + (to && to.moved_to ? '[' + to.moved_to + ']번으로 옮겼습니다.' : '새 목록으로 옮겼습니다.'), groups: [], notes: [] };
   }
-  const nm = '지시 ' + x.id + '번은 ';
-  let head = nm + '지금 ' + (INBOX_ASK[x.status] || INBOX_STATUS[x.status] || x.status) + '입니다.';
+  const nm = on ? refNo(x.id) + '번은 ' : '지시 ' + x.id + '번은 ';
+  let head = nm + '지금 ' + (on && x.status === 'sent' && x.later ? '나중에 하기로 미뤄 둔 상태' : INBOX_ASK[x.status] || INBOX_STATUS[x.status] || x.status) + '입니다.';
   if (x.status === 'done') head = nm + (x.done_ts ? dayKo(kstDay(x.done_ts)) + '에 ' : '') + '끝났습니다.';
-  else if (x.status === 'cancel') head = nm + '취소했습니다.';
+  else if (x.status === 'cancel') head = nm + (on && x.end_kind === 'out' ? '목록에서 뺐습니다.' : on && x.end_kind === 'hold' ? '보류해 두었습니다.' : '취소했습니다.');
   else if (x.answer && (x.status === 'answered' || x.status === 'decide')) head = nm + (x.answer === '보류' ? '대표님이 보류로 두셨습니다.' : '대표님이 ' + cut(x.answer, 10) + '안으로 정하셨고, 컴퓨터가 이어서 진행합니다.');
-  const items = [{ text: '지시: ' + cut(first(x.text), 90), sub: kstDay(x.ts) ? '보낸 날 ' + dayKo(kstDay(x.ts)) : '' }];
+  const items = [{ text: on ? refNo(x.id) + ' ' + cut(itemTitle(x), 90) : '지시: ' + cut(first(x.text), 90), sub: kstDay(x.ts) ? '보낸 날 ' + dayKo(kstDay(x.ts)) : '' }];
   if (x.result) items.push({ text: '결과: ' + cut(x.result, 110), sub: '' });
   const rep = await env.DB.prepare("SELECT text, ts FROM agent_chat WHERE inbox_id = ?1 AND who != 'me' AND test = 0 ORDER BY id DESC LIMIT 1").bind(x.id).first();
   if (rep && rep.text && (!x.result || first(rep.text).indexOf(x.result.slice(0, 20)) < 0)) items.push({ text: '최근 보고: ' + cut(first(rep.text), 110), sub: '' });
@@ -773,6 +792,8 @@ async function itemSet(env, id, to, by, o) {
     if (notFrom) where += ' AND status NOT IN (' + notFrom.map(P).join(', ') + ')';
     return env.DB.prepare('UPDATE agent_inbox SET ' + cols.join(', ') + ' WHERE ' + where + ' RETURNING ' + (o.ret || 'id')).bind(...binds);
   };
+  /* [132-5] o.stmt: 실행하지 않고 문장만 돌려준다(옮기기 apply 가 한 묶음(batch)으로 한꺼번에 — 전부 되거나 전부 안 되게). 판 번호는 부른 쪽이 올린다 */
+  if (o.stmt) return { ok: true, stmt: build(true) };
   let row;
   try { row = await build(true).first(); } catch (e) { row = await build(false).first(); } /* touch_ts 칸을 못 붙였을 때만 예전 모양 */
   if (!row) return { ok: false, error: '바뀌지 않았습니다(이미 다른 상태)' };
@@ -960,6 +981,242 @@ export async function itemsMd(env, now) {
   return { ok: true, items: on ? 1 : 0, lv: lv, n: rows.length, md: L.join('\n') + '\n' };
 }
 
+/* ===================== [132-5] 바꿔 타기·호환 (2026-12-18, 설계 ③·⑥) =====================
+   - 글 속 번호: 켜진 뒤에는 "지시 #134" 대신 "[134]"(noLb·noTxt). 꺼져 있으면 예전 글 그대로.
+   - 옛 목록 읽기(legacyTasks): 꺼져 있으면 훅이 보낸 agent_tasks 'list', 켜져 있으면 일정 칸만(나머지는 모두 한 목록 행이라 지시함 조회가 맡음).
+   - 버튼 글(itemButton): 켜진 뒤 화면 op 'send'·비서실장 sec-inbox-add 로 온 "[작업목록] [N] … → 지금 진행/나중에/빼기/메모",
+     "[결정] 작업목록 [N] … → X", "[결정] 지시 #N → X" 는 새 항목 없이 그 항목 상태를 바꾼다(N 은 새 번호·옛 번호 모두, resolveNo). 못 찾으면 null → 지금처럼 새 항목.
+   - 옮기기 적용(ev 'migrate' {mode:'apply', plan, archive}): 두 팀 모두 일시정지 중 · 한 번만(agent_tasks 'migrated') · 새 번호(134~)가 지금 가장 큰 번호보다 클 때만.
+     plan.items → 새 행(id 134 부터 차례로), 옛 지시 행 → moved(+moved_to), plan.close → 완료(빼기면 뺌). 전부 한 묶음(batch)이라 중간에 실패하면 아무것도 안 바뀜.
+   - 스위치(ev 'items-switch' {on}): apply 와 따로. 켜기는 'migrated' 가 있어야 한다. */
+function noLb(id, on) { return on ? refNo(id) : '지시 #' + id; }
+function noTxt(s) { return String(s == null ? '' : s).replace(/지시\s*#\s*(\d{3,7})/g, function (m, n) { return Number(n) >= ITEM_BASE ? '[' + n + ']' : m; }); }
+async function legacyTasks(env, now) {
+  const on = await itemsOn(env);
+  if (on) {
+    let sched = []; try { sched = schedObjs(await schedLines(env)); } catch (e) {}
+    return { on: true, tasks: { sched: sched }, ts: Number(now) || Date.now() };
+  }
+  let tasks = {}, ts = null;
+  const tr = await env.DB.prepare('SELECT v, ts FROM agent_tasks WHERE k = ?1').bind('list').first();
+  if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} ts = tr.ts; }
+  return { on: false, tasks: tasks, ts: ts };
+}
+/* 일정 줄 "2026-12-30~01-05 18:00 무엇 [92]" → 브리핑이 쓰는 옛 모양 {from, to, time, text} */
+function schedObjs(lines) {
+  return (lines || []).map(function (l) {
+    const m = String(l).match(/^(\d{4}-\d{2}-\d{2})(?:~((?:\d{4}-)?\d{2}-\d{2}))?(?: (\d{1,2}:\d{2}))? (.+)$/);
+    if (!m) return null;
+    let to = m[2] || m[1];
+    if (to.length === 5) { const y = Number(m[1].slice(0, 4)); to = (to < m[1].slice(5) ? y + 1 : y) + '-' + to; }
+    return { from: m[1], to: to, time: m[3] || '', text: m[4] };
+  }).filter(Boolean);
+}
+/* 버튼 글 읽기. 제목 안의 "→"(예 "(기획팀 → 디자인팀)")는 건너뛰고 뒤가 버튼 이름·선택인 "→" 를 쓴다 */
+const BTN_ACT = /^\s*(지금 진행|나중에|빼기|메모)(?=\s*$|\s*\/\s*메모\s*[:：]|\s*[:：])/;
+export function btnParse(text) {
+  const s = String(text == null ? '' : text).replace(/\r/g, '').trim();
+  let m = s.match(/^\[작업목록\]\s*\[([^\]\n]{1,20})\]/);
+  if (m) {
+    for (let i = s.indexOf('→'); i >= 0; i = s.indexOf('→', i + 1)) {
+      const t = s.slice(i + 1), a = t.match(BTN_ACT);
+      if (!a) continue;
+      const nm = t.slice(a[0].length).match(/^\s*(?:\/\s*메모\s*)?[:：]\s*([\s\S]*)$/);
+      return { kind: 'task', n: m[1].trim(), act: a[1], note: nm ? nm[1].trim() : '' };
+    }
+    return null;
+  }
+  m = s.match(/^\[결정\]\s*작업목록\s*\[([^\]\n]{1,20})\]/);
+  const mo = m ? null : s.match(/^\[결정\]\s*지시\s*#\s*(\d{1,7})/);
+  if (!m && !mo) return null;
+  let i = -1;
+  for (let k = s.indexOf('→'); k >= 0; k = s.indexOf('→', k + 1)) { i = k; if (/^\s*([A-E]안|보류|메모대로)/.test(s.slice(k + 1))) break; }
+  if (i < 0) return null;
+  const t = s.slice(i + 1).trim(), j = t.search(/\s\/\s*메모\s*[:：]/);
+  const raw = (j >= 0 ? t.slice(0, j) : t).trim(), note = j >= 0 ? t.slice(j).replace(/^\s\/\s*메모\s*[:：]\s*/, '').trim() : '';
+  const km = raw.match(/^([A-E])안/);
+  return { kind: m ? 'tdecide' : 'odecide', n: m ? m[1].trim() : null, id: mo ? Number(mo[1]) : null, choice: /^보류/.test(raw) ? '보류' : km ? km[1] : '', raw: raw, note: note };
+}
+async function itemButton(env, text, by, test) {
+  const bt = btnParse(text);
+  if (!bt || !(await itemsOn(env))) return null;
+  await ordEnsure(env);
+  const id = bt.kind === 'odecide' ? await resolveNo(env, '#' + bt.id) : await resolveNo(env, bt.n);
+  if (!id) return null;
+  const cur = await env.DB.prepare('SELECT id, text, title, body, status, pc, team, later, decide_json, test FROM agent_inbox WHERE id = ?1').bind(id).first();
+  if (!cur || cur.status === 'moved') return null;
+  const now = Date.now(), no = refNo(id), sec = by === 'sec';
+  const stamp = kstDay(now).slice(5) + ' ' + kstHm(now) + ' ' + (sec ? '비서실장이 대신' : '대표님');
+  const T = (cur.test || test) ? 1 : 0;
+  const say = function (t) { return chatAdd(env, 'me', id, t + (sec ? ' (비서실장이 대신 함)' : ''), '', T); };
+  const done = function (act, extra) { return Object.assign({ ok: true, id: id, no: no, item: 1, act: act }, extra || {}); };
+  const note = clean(bt.note, 200);
+  if (END_ST.indexOf(cur.status) >= 0) return { ok: false, error: no + ' 은(는) 이미 끝난 일입니다. 다시 하려면 새로 넣어 주세요' };
+  if (bt.kind !== 'task') {
+    if (cur.status === 'decide') {
+      const r = await itemAnswer(env, cur, bt.choice || bt.raw, note, by, now, true);
+      return r.ok ? done('결정', { choice: r.choice }) : r;
+    }
+    /* 결정을 기다리는 항목이 아니면 답을 본문에 남긴다(상태 그대로 — 그 일을 맡은 팀이 보고 따른다) */
+    if (!(await itemAppend(env, cur, '결정 답(' + stamp + '): ' + clean(bt.raw, 100) + (note ? ' — ' + note : ''), now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
+    await lvBump(env);
+    await say(no + ' 결정 답을 메모로 남김: ' + clean(bt.raw, 100) + (note ? ' — ' + note : ''));
+    return done('결정 메모');
+  }
+  const memo = async function () { return !note || (await itemAppend(env, cur, '메모(' + stamp + '): ' + note, now)); };
+  if (bt.act === '메모') {
+    if (!note) return { ok: false, error: '메모를 적어 주세요' };
+    if (!(await memo())) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
+    await lvBump(env);
+    await say(no + ' 메모: ' + note);
+    return done('메모');
+  }
+  if (bt.act === '빼기') {
+    const set = { done_ts: now, end_kind: 'out' }; if (note) set.result = clean(note, 100);
+    const u = await itemSet(env, id, 'cancel', by, { on: true, from: ['sent', 'wait', 'stop', 'decide'], set: set, now: now });
+    if (!u.ok) return { ok: false, error: no + ' 은(는) 진행 중이라 뺄 수 없습니다. 먼저 즉시 멈춤을 눌러 주세요' };
+    await lockRelease(env, id);
+    await say(no + ' 목록에서 뺌' + (note ? ' — ' + note : ''));
+    return done('빼기');
+  }
+  if (IN_PROG.indexOf(cur.status) >= 0) {
+    if (bt.act === '나중에') return { ok: false, error: no + ' 은(는) 이미 진행 중입니다. 미루려면 먼저 즉시 멈춤을 눌러 주세요' };
+    if (note) { await memo(); await lvBump(env); }
+    await say(no + ' 은(는) 이미 진행 중입니다' + (note ? ' — 메모: ' + note : ''));
+    return done(bt.act, { same: 1 });
+  }
+  if (cur.status === 'decide') return { ok: false, error: no + ' 은(는) 결정을 기다리는 일입니다. 결정 버튼으로 답해 주세요' };
+  /* 대기·다음 단계 대기·멈춤 → 대기(지금 진행 = 맨 위, 나중에 = 나중에 칸). 멈췄던 일은 가져갈 때 "[다시 시작]" 안내가 붙는다 */
+  const later = bt.act === '나중에' ? 1 : 0;
+  const set = { later: later, pc: null, taken_ts: null, wait_on: null };
+  if (cur.status !== 'sent') set.result = null;
+  if (cur.status === 'stop') set.rs = 1;
+  if (!later) {
+    const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = 0").first();
+    set.ord = Math.min(num(mn && mn.m) || id, id) - 1;
+  }
+  const u = await itemSet(env, id, 'sent', by, { on: true, from: [cur.status], set: set, now: now });
+  if (!u.ok) return { ok: false, error: '그새 상태가 바뀌었습니다. 다시 눌러 주세요' };
+  await lockRelease(env, id);
+  await memo();
+  await say(no + (later ? ' 나중에로 미룸' : ' 대기 맨 위로 — 다음에 바로 가져갑니다') + (note ? ' — 메모: ' + note : ''));
+  return done(bt.act);
+}
+/* 옮기기 본문 글: 줄바꿈은 살리고 제어 문자만 뺀다(8천 자) */
+function migBody(s) { return String(s == null ? '' : s).replace(/\r/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim().slice(0, 8000); }
+async function migrateApply(env, plan, archive, pc, now) {
+  await ordEnsure(env);
+  /* ① 이미 옮겼나 · 스위치 · 두 팀 일시정지 */
+  const mk = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'migrated'").first();
+  if (mk) return { ok: false, error: '이미 한 번 옮겼습니다 — 다시 옮기지 않습니다', migrated: mk.v };
+  if (await itemsOn(env)) return { ok: false, error: '한 목록 스위치가 이미 켜져 있습니다' };
+  const run = [];
+  for (const t of Object.keys(TEAMS)) { const c = await ctlGet(env, t); if (!c.paused) run.push(teamLabel(t)); }
+  if (run.length) return { ok: false, error: '두 팀 모두 일시정지 중일 때만 옮길 수 있습니다(일시정지 안 된 팀: ' + run.join('·') + ')' };
+  /* ② dry 와 같은 검사(번호 겹침·없는 지시·시험 지시·지금 가장 큰 번호 < 134) */
+  const dry = await migrateDry(env, plan);
+  if (!dry.ok) return { ok: false, error: 'dry 검사에서 ' + dry.errors.length + '건 걸렸습니다', errors: dry.errors };
+  const items = plan.items.slice(0, 400), n = items.length;
+  if (!n) return { ok: false, error: '옮길 항목이 없습니다' };
+  const first = ITEM_BASE, last = ITEM_BASE + n - 1, errors = [];
+  if (first <= dry.max_id) errors.push('가장 작은 새 번호 ' + first + ' 가 지금 가장 큰 번호 ' + dry.max_id + ' 보다 크지 않음');
+  /* ③ 옛 지시 행이 아직 열려 있는지(dry 뒤에 끝났으면 계획을 다시 만들어야 함) */
+  const allIds = [];
+  items.forEach(function (it, i) {
+    if (it.no != null && num(it.no) !== ITEM_BASE + i) errors.push('계획 번호가 차례가 아님: ' + it.no + ' (' + (ITEM_BASE + i) + ' 자리)');
+    (Array.isArray(it.from_ids) ? it.from_ids : []).map(num).filter(Boolean).slice(0, 10).forEach(function (x) { allIds.push(x); });
+  });
+  const rowOf = {};
+  for (const id of allIds) {
+    const x = await env.DB.prepare('SELECT id, ts, status, team, pc, steps, decide_json, result, test FROM agent_inbox WHERE id = ?1').bind(id).first();
+    if (!x || ['done', 'cancel', 'moved'].indexOf(x.status) >= 0) errors.push('#' + id + ' 이 계획 뒤에 끝났거나 옮겨짐(' + (x ? x.status : '없음') + ') — dry 를 다시');
+    else rowOf[id] = x;
+  }
+  if (errors.length) return { ok: false, error: '적용 전 검사에서 ' + errors.length + '건 걸렸습니다', errors: errors.slice(0, 30) };
+  const OPEN_OLD = ['sent', 'taken', 'doing', 'wait', 'decide', 'answered', 'stop'];
+  const stmts = [];
+  const lockIds = [];
+  for (let i = 0; i < n; i++) {
+    const it = items[i], no = ITEM_BASE + i;
+    let T = ITEM_TO[String(it.to || '').trim()];
+    let st = T.st === 'doing' ? 'stop' : T.st;
+    const ids = (Array.isArray(it.from_ids) ? it.from_ids : []).map(num).filter(Boolean).slice(0, 10);
+    const rows = ids.map(function (x) { return rowOf[x]; }).filter(Boolean);
+    const withTeam = rows.find(function (r) { return r.pc; }) || null;
+    const title = clean(it.title, 120), body = migBody(it.body);
+    const text = (title + (body ? '\n' + body : '')).slice(0, 8000);
+    const needs = (Array.isArray(it.needs) ? it.needs : []).map(num).filter(function (x) { return x && x >= first && x <= last && x !== no; });
+    let result = null, waitOn = null;
+    if (st === 'wait') {
+      if (!needs.length) st = 'sent';
+      else { waitOn = JSON.stringify({ repos: [], needs: needs }); result = needs.map(refNo).join('·') + ' 뒤'; }
+    }
+    if (st === 'stop') {
+      const was = rows.some(function (r) { return IN_PROG.indexOf(r.status) >= 0; }) || (Array.isArray(it.why) && it.why.some(function (w) { return /진행 중→멈춤/.test(String(w)); }));
+      result = '멈춤: ' + (was ? '바꿔 탈 때 진행 중이던 일' : '바꿔 타기 전부터 멈춘 일');
+    }
+    if (st === 'decide') { const r0 = rows.find(function (r) { return r.result; }); if (r0) result = clean(r0.result, 100); }
+    let dj = null;
+    if (typeof it.decide_json === 'string' && it.decide_json) { try { const d = cleanDecide(JSON.parse(it.decide_json)); if (d) dj = JSON.stringify(d); } catch (e) {} }
+    if (!dj && st === 'decide') {
+      const to = taskOpts(body);
+      if (to.opts.length) dj = JSON.stringify({ what: [cut(first(body) || title, 200)], options: to.opts.map(function (o) { return { key: o.key, title: o.title, desc: '', rec: !!o.rec }; }), task: it.md_n ? String(it.md_n) : '' });
+    }
+    const steps = (rows.find(function (r) { return r.steps; }) || {}).steps || null;
+    const owner = ownerKey(it.owner) || null;
+    const kind = ['order', 'task', 'decide'].indexOf(it.kind) >= 0 ? it.kind : (ids.length ? 'order' : 'task');
+    const ts = rows.length ? Math.min.apply(null, rows.map(function (r) { return r.ts; })) : now;
+    stmts.push(env.DB.prepare('INSERT INTO agent_inbox (id, ts, text, status, pc, team, result, test, decide_json, wait_on, steps, title, body, old_refs, kind, parent, later, owner, touch_ts, src) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)')
+      .bind(no, ts, text, st, withTeam ? rowTeam(withTeam) : null, result, dj, waitOn, steps, title, body, clean(it.old_refs, 200) || null, kind, clean(it.parent, 20) || null, T.later ? 1 : 0, owner, now, 'migrate'));
+    for (const x of ids) {
+      stmts.push((await itemSet(env, x, 'moved', 'sys', { on: false, from: OPEN_OLD, set: { moved_to: no }, now: now, stmt: true })).stmt);
+      lockIds.push(x);
+    }
+  }
+  /* 작업이 끝났는데 열려 있던 지시 → 완료(빼기 버튼이면 뺌) */
+  let closed = 0;
+  for (const c of (Array.isArray(plan.close) ? plan.close : []).slice(0, 100)) {
+    const out = /빼기|뺌/.test(String(c.why || ''));
+    for (const x of (Array.isArray(c.ids) ? c.ids : []).map(num).filter(Boolean).slice(0, 10)) {
+      stmts.push((await itemSet(env, x, out ? 'cancel' : 'done', 'sys', { on: false, from: OPEN_OLD, set: { done_ts: now, end_kind: out ? 'out' : 'done', result: clean(c.why, 100) || '옮길 때 닫음' }, now: now, stmt: true })).stmt);
+      lockIds.push(x); closed++;
+    }
+  }
+  if (lockIds.length) stmts.push(env.DB.prepare('DELETE FROM agent_lock WHERE inbox_id IN (' + lockIds.map(function (_, k) { return '?' + (k + 1); }).join(', ') + ')').bind(...lockIds));
+  /* 일정 칸을 서버 칸('sched')으로 한 번 옮겨 둔다(옛 목록 'list' 는 그대로 보관) */
+  const hasSched = await env.DB.prepare("SELECT k FROM agent_tasks WHERE k = 'sched'").first();
+  if (!hasSched) { const sl = await schedLines(env); stmts.push(env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('sched', ?1, ?2, '', 0) ON CONFLICT(k) DO NOTHING").bind(sl.join('\n'), now)); }
+  /* 옛 번호 찾기용 보관함 줄(번호·제목·상태, 400줄) */
+  if (typeof archive === 'string' && archive.trim()) {
+    const al = archive.replace(/\r/g, '').split('\n').map(function (l) { return clean(l, 200); }).filter(Boolean).slice(0, 400);
+    stmts.push(env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('archive', ?1, ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind(al.join('\n'), now, pc));
+  }
+  /* 한 번만: 표시를 같은 묶음에 넣는다(이미 있으면 묶음 전체가 실패 → 아무것도 안 바뀜) */
+  const mark = JSON.stringify({ ts: now, pc: pc, n: n, first: first, last: last, moved: allIds.length, closed: closed });
+  stmts.push(env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('migrated', ?1, ?2, ?3, 0)").bind(mark, now, pc));
+  try { await env.DB.batch(stmts); } catch (e) { return { ok: false, error: '적용 실패 — 아무것도 바뀌지 않았습니다(' + clean(e && e.message, 120) + ')' }; }
+  /* 확인: 새 행 수·옮겨진 행 수 */
+  const cn = await env.DB.prepare('SELECT COUNT(*) n FROM agent_inbox WHERE id BETWEEN ?1 AND ?2').bind(first, last).first();
+  const mv = allIds.length ? await env.DB.prepare("SELECT COUNT(*) n FROM agent_inbox WHERE status = 'moved' AND id IN (" + allIds.map(function (_, k) { return '?' + (k + 1); }).join(', ') + ')').bind(...allIds).first() : { n: 0 };
+  const lo = await env.DB.prepare("SELECT id FROM agent_inbox WHERE id < ?1 AND test = 0 AND status IN ('sent', 'taken', 'doing', 'wait', 'decide', 'answered', 'stop') ORDER BY id LIMIT 50").bind(first).all();
+  const leftOpen = ((lo && lo.results) || []).map(function (x) { return x.id; });
+  await lvBump(env);
+  await chatAdd(env, 'main', null, '한 목록으로 옮겼어요: [' + first + ']~[' + last + '] ' + n + '건, 옛 지시 ' + allIds.length + '건은 새 번호로 옮김' + (closed ? ', ' + closed + '건은 닫음' : '') + (leftOpen.length ? '. 옮기지 않은 옛 지시 ' + leftOpen.length + '건은 옛 번호로 남음' : ''), pc, 0);
+  return { ok: true, mode: 'apply', n: n, first: first, last: last, inserted: (cn && cn.n) || 0, moved: (mv && mv.n) || 0, moved_want: allIds.length, closed: closed, left_open: leftOpen };
+}
+async function itemsSwitch(env, on, pc, now) {
+  on = on === true || on === 1 || on === '1';
+  if (on) {
+    const mk = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'migrated'").first();
+    if (!mk) return { ok: false, error: '옮기기(apply)를 먼저 해야 켤 수 있습니다' };
+  }
+  const was = await itemsOn(env);
+  await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('items-on', ?1, ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind(on ? '1' : '0', now, pc).run();
+  await lvBump(env);
+  if (was !== on) await chatAdd(env, 'main', null, on ? '한 목록을 켰어요. 번호는 [' + ITEM_BASE + ']부터 하나로 이어지고, 작업목록.md 는 서버가 만드는 사본입니다.' : '한 목록을 껐어요. 예전처럼 지시함과 작업목록.md 를 따로 씁니다.', pc, 0);
+  return { ok: true, on: on ? 1 : 0, was: was ? 1 : 0 };
+}
+
 /* ===================== [132-2]·[132-3] 옮기기 재료·컴퓨터 도구 (2026-12-18, 설계 ②·④) =====================
    - ev 'migrate' {mode:'src'}: 옮기기 계획을 만드는 재료(읽기만). 열린 지시 전체 글 + 최근 7일 지시 첫 줄(중복 의심 찾기용).
    - ev 'item-add'·'item-note'·'sched'·'md-writer': 스위치(items-on)가 켜진 뒤에만(꺼져 있으면 '아직 꺼져 있음').
@@ -970,7 +1227,8 @@ async function migrateSrc(env, now) {
   const rs = await env.DB.prepare("SELECT id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, ord, later, decide_json, answer, answer_note, steps, title, body, old_refs, owner FROM agent_inbox WHERE test = 0 AND status IN ('sent', 'taken', 'doing', 'wait', 'decide', 'answered', 'stop') ORDER BY id LIMIT 200").all();
   const rc = await env.DB.prepare('SELECT id, ts, status, substr(text, 1, 200) head FROM agent_inbox WHERE test = 0 AND ts >= ?1 ORDER BY id LIMIT 400').bind(now - 7 * 86400000).all();
   const mx = await env.DB.prepare('SELECT COALESCE(MAX(id), 0) m FROM agent_inbox').first();
-  return { ok: true, mode: 'src', now: now, max_id: (mx && mx.m) || 0, items_on: (await itemsOn(env)) ? 1 : 0, open: (rs && rs.results) || [], recent: (rc && rc.results) || [] };
+  const mk = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'migrated'").first(); /* [132-5] 바꿔 타기 스크립트가 "이미 옮김"을 알아보게 */
+  return { ok: true, mode: 'src', now: now, max_id: (mx && mx.m) || 0, items_on: (await itemsOn(env)) ? 1 : 0, migrated: mk ? mk.v : null, open: (rs && rs.results) || [], recent: (rc && rc.results) || [] };
 }
 /* 번호 여러 개(needs) → 번호. 134·"134" = 그 번호(옮겨졌으면 새 번호), "#101"·"[128]"·"132-D1" 은 resolveNo */
 async function resolveNeeds(env, arr, self) {
@@ -1158,31 +1416,44 @@ async function itemAct(env, b) {
     /* 한 팀은 세션 하나로 일하므로 멈춤은 그 팀 전체(진행 중 일은 모두 멈춤으로) */
     return await ctlSet(env, rowTeam(cur), 'stop', 'me');
   }
-  if (act === 'answer') {
-    if (cur.status !== 'decide') return { ok: false, error: '결정을 기다리는 항목이 아닙니다' };
-    let keys = []; try { keys = (JSON.parse(cur.decide_json || '{}').options || []).map(function (o) { return o.key; }); } catch (e) {}
-    const choice = String(b.choice || '');
-    if (keys.length ? (choice !== '보류' && keys.indexOf(choice) < 0) : (choice !== '보류' && !note)) return { ok: false, error: keys.length ? '선택지가 맞지 않습니다' : '답을 한 줄 적어 주세요' };
-    const ch = choice || '메모대로', said = ch === '보류' ? '보류' : keys.length ? ch + '안' : '메모대로';
-    if (cur.pc) {
-      /* 맡은 팀이 있는 결정: 예전 op answer 와 같다(채널이 가져가 그 팀에 넘김) */
-      const u = await itemSet(env, id, 'answered', 'web', { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 0 }, now: now });
-      if (!u.ok) return { ok: false, error: '이미 답했습니다' };
-    } else if (ch === '보류') {
-      const u = await itemSet(env, id, 'cancel', 'web', { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 1, done_ts: now, end_kind: 'hold', result: '보류' + (note ? ' — ' + note : '') }, now: now });
-      if (!u.ok) return { ok: false, error: '이미 답했습니다' };
-    } else {
-      /* 맡은 팀이 없는 결정(옛 작업목록 결정): 답을 글 끝에 붙이고 대기 맨 위로 — 다음에 가져가는 팀이 답대로 이어서 한다 */
-      if (!(await itemAppend(env, cur, '결정 답(' + kstDay(now).slice(5) + ' ' + kstHm(now) + ' 대표님): ' + said + (note ? ' — ' + note : ''), now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
-      const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = 0").first();
-      const top = Math.min(num(mn && mn.m) || id, id) - 1;
-      const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 1, later: 0, ord: top, done_ts: null }, now: now });
-      if (!u.ok) return { ok: false, error: '이미 답했습니다' };
-    }
-    await chatAdd(env, 'me', id, '결정: ' + said + (note ? ' — ' + note : ''), '', cur.test);
-    return { ok: true, id: id };
-  }
+  if (act === 'answer') return await itemAnswer(env, cur, String(b.choice || ''), note, 'web', now, false);
   return { ok: false, error: 'act 가 맞지 않습니다' };
+}
+/* 결정 선택지 키: decide_json 의 options, 없으면 본문의 "A …"/"B …" 줄(옛 작업목록 결정) */
+function itemKeys(cur) {
+  let keys = []; try { keys = (JSON.parse(cur.decide_json || '{}').options || []).map(function (o) { return o.key; }); } catch (e) {}
+  if (!keys.length && !cur.decide_json && (cur.body != null || cur.text)) keys = taskOpts(itemBody(cur)).opts.map(function (o) { return o.key; });
+  return keys;
+}
+/* 결정 답 한 길(화면 op item answer·버튼 글·비서실장). loose = 선택지와 안 맞는 글은 "메모대로"로 받기(버튼 글·비서실장).
+   by: 'web'(대표님)·'sec'(비서실장이 대신) */
+async function itemAnswer(env, cur, choice, note, by, now, loose) {
+  const id = cur.id;
+  if (cur.status !== 'decide') return { ok: false, error: '결정을 기다리는 항목이 아닙니다' };
+  const keys = itemKeys(cur);
+  choice = String(choice || '');
+  if (loose && choice !== '보류' && keys.indexOf(choice) < 0) { if (choice) note = cut(choice + (note ? ' — ' + note : ''), 200); choice = ''; }
+  const bad = loose ? (choice !== '보류' && !choice && !note) : keys.length ? (choice !== '보류' && keys.indexOf(choice) < 0) : (choice !== '보류' && !note);
+  if (bad) return { ok: false, error: keys.length && !loose ? '선택지가 맞지 않습니다' : '답을 한 줄 적어 주세요' };
+  const ch = choice || '메모대로', said = ch === '보류' ? '보류' : choice ? ch + '안' : '메모대로';
+  const who = by === 'sec' ? '비서실장이 대신' : '대표님';
+  if (cur.pc) {
+    /* 맡은 팀이 있는 결정: 예전 op answer 와 같다(채널이 가져가 그 팀에 넘김) */
+    const u = await itemSet(env, id, 'answered', by, { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 0 }, now: now });
+    if (!u.ok) return { ok: false, error: '이미 답했습니다' };
+  } else if (ch === '보류') {
+    const u = await itemSet(env, id, 'cancel', by, { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 1, done_ts: now, end_kind: 'hold', result: '보류' + (note ? ' — ' + note : '') }, now: now });
+    if (!u.ok) return { ok: false, error: '이미 답했습니다' };
+  } else {
+    /* 맡은 팀이 없는 결정(옛 작업목록 결정): 답을 글 끝에 붙이고 대기 맨 위로 — 다음에 가져가는 팀이 답대로 이어서 한다 */
+    if (!(await itemAppend(env, cur, '결정 답(' + kstDay(now).slice(5) + ' ' + kstHm(now) + ' ' + who + '): ' + said + (note ? ' — ' + note : ''), now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
+    const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = 0").first();
+    const top = Math.min(num(mn && mn.m) || id, id) - 1;
+    const u = await itemSet(env, id, 'sent', by, { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 1, later: 0, ord: top, done_ts: null }, now: now });
+    if (!u.ok) return { ok: false, error: '이미 답했습니다' };
+  }
+  await chatAdd(env, 'me', id, (by === 'sec' ? refNo(id) + ' ' : '') + '결정: ' + said + (note ? ' — ' + note : ''), '', cur.test);
+  return { ok: true, id: id, choice: ch };
 }
 /* 옛 번호 찾기: "#101"·"[128]"·"134"·글자. 목록 행(옮겨졌으면 새 번호) + 보관함 줄(agent_tasks 'archive') */
 async function itemFind(env, q) {
@@ -1284,12 +1555,12 @@ async function lockList(env, now) {
     return ((rs && rs.results) || []).map(lockView);
   } catch (e) { return []; }
 }
-function lockWho(l) {
+function lockWho(l, on) {
   return l.kind === 'deploy' ? l.team_label + '이 ' + (l.label || '사이트') + ' 배포 중'
-    : l.team_label + '이 ' + (l.label || l.k.replace(/^repo:/, '')) + ' 작업 중' + (l.inbox_id ? '(지시 #' + l.inbox_id + ')' : '');
+    : l.team_label + '이 ' + (l.label || l.k.replace(/^repo:/, '')) + ' 작업 중' + (l.inbox_id ? '(' + noLb(l.inbox_id, on) + ')' : '');
 }
 /* 앞 지시 결과가 필요한지: 끝나지(done·cancel) 않은 첫 지시 */
-async function needWhy(env, needs) {
+async function needWhy(env, needs, on) {
   if (!needs.length) return '';
   const q = function (cols) { return env.DB.prepare('SELECT ' + cols + ' FROM agent_inbox WHERE id IN (' + needs.map(function (_, i) { return '?' + (i + 1); }).join(', ') + ') ORDER BY id').bind(...needs).all(); };
   let rs; try { rs = await q('id, status, moved_to'); } catch (e) { rs = await q('id, status'); }
@@ -1297,8 +1568,8 @@ async function needWhy(env, needs) {
     /* [132] 옮겨진 옛 행(moved)은 새 번호(moved_to)를 따라가 그 상태로 본다. 새 번호를 모르면 끝나지 않은 것으로(저절로 시작하지 않게) */
     let x = x0, hop = 0;
     while (x && x.status === 'moved' && hop++ < 5) x = x.moved_to ? await env.DB.prepare('SELECT id, status, moved_to FROM agent_inbox WHERE id = ?1').bind(x.moved_to).first() : null;
-    if (!x) return '지시 #' + x0.id + ' 결과가 필요해 기다림';
-    if (x.status !== 'done' && x.status !== 'cancel') return '지시 #' + x.id + ' 결과가 필요해 기다림';
+    if (!x) return noLb(x0.id, on) + ' 결과가 필요해 기다림';
+    if (x.status !== 'done' && x.status !== 'cancel') return noLb(x.id, on) + ' 결과가 필요해 기다림';
   }
   return '';
 }
@@ -1306,11 +1577,12 @@ async function needWhy(env, needs) {
 async function waitWhy(env, id, wo, locks) {
   if (!wo) return '';
   const needs = (Array.isArray(wo.needs) ? wo.needs : []).map(num).filter(function (x) { return x && x !== id; }).slice(0, 10);
-  const why = await needWhy(env, needs);
-  if (why) return why;
   const ks = (Array.isArray(wo.repos) ? wo.repos : []).filter(function (k) { return typeof k === 'string' && k.indexOf('repo:') === 0; });
+  const on = needs.length || ks.length ? await itemsOn(env) : false;
+  const why = await needWhy(env, needs, on);
+  if (why) return why;
   const hit = (locks || []).find(function (l) { return l.kind === 'repo' && l.inbox_id !== id && ks.some(function (k) { return keyHit(k, l.k); }); });
-  return hit ? lockWho(hit) : '';
+  return hit ? lockWho(hit, on) : '';
 }
 /* 지시를 끝내거나 미루면 그 지시 잠금을 모두 푼다 */
 async function lockRelease(env, id) {
@@ -1334,21 +1606,22 @@ async function lockTake(env, b, pc, now) {
   const label = clean(b.label, 60);
   const files = JSON.stringify((Array.isArray(b.files) ? b.files : []).map(function (f) { return clean(f, 120); }).filter(Boolean).slice(0, 20));
   await lockSweep(env, now);
-  let why = await needWhy(env, needs);
+  const on = await itemsOn(env);
+  let why = await needWhy(env, needs, on);
   if (!why && keys.length) {
     await env.DB.batch(keys.map(function (k) {
       return env.DB.prepare("INSERT OR IGNORE INTO agent_lock (k, kind, team, pc, inbox_id, label, files, ts, exp) VALUES (?1, 'repo', ?2, ?3, ?4, ?5, ?6, ?7, ?8)").bind(k, team, pc, id, label, files, now, now + LOCK_MS);
     }));
     const all = await lockList(env, now);
     const hit = all.find(function (l) { return l.kind === 'repo' && l.inbox_id !== id && keys.some(function (k) { return keyHit(k, l.k); }); });
-    if (hit) why = lockWho(hit);
+    if (hit) why = lockWho(hit, on);
   }
   if (why) {
     await lockRelease(env, id);
     await itemSet(env, id, 'wait', 'pc', { set: { wait_on: JSON.stringify({ repos: keys, needs: needs }), result: clean(why, 100) }, now: now });
-    await chatAdd(env, cardOf(team), id, '지시 #' + id + ' 기다려요: ' + why + '. 풀리면 이어서 할게요.', pc, cur.test);
+    await chatAdd(env, cardOf(team), id, noLb(id, on) + ' 기다려요: ' + why + '. 풀리면 이어서 할게요.', pc, cur.test);
     /* 팀 카드에서 '하는 일'로 남지 않게 그 지시 기록을 닫는다(다시 시작하면 새로 열림) */
-    if (cur.status === 'doing') await logAdd(env, [now, pc, cardOf(team), 'end', 'inbox-' + id, clean('지시 #' + id, 100), clean('기다림: ' + why, 100), null, null, cur.test ? 1 : 0], team);
+    if (cur.status === 'doing') await logAdd(env, [now, pc, cardOf(team), 'end', 'inbox-' + id, clean(noLb(id, on), 100), clean('기다림: ' + why, 100), null, null, cur.test ? 1 : 0], team);
     return { ok: true, locked: false, wait: true, reason: why };
   }
   /* 이미 잡고 있던 잠금은 이름·만료만 새로, 기다림 표시는 지운다 */
@@ -1405,7 +1678,7 @@ async function claimNext(env, pc, now, team) {
     const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs', now: now })).row;
     if (r) {
       /* 다시 시작한 지시는 글 앞에 안내를 붙여 넘긴다(채널 코드는 그대로) */
-      if (r.rs) r.text = RESTART_NOTE + '\n' + r.text;
+      if (r.rs) r.text = (on ? RESTART_NOTE_ON : RESTART_NOTE) + '\n' + r.text;
       delete r.rs;
       return r;
     }
@@ -1424,6 +1697,8 @@ async function claimNext(env, pc, now, team) {
 /* ===== 다시 시작([127] 대표님 추가 요청): 멈춘 지시를 다시 '보냄'(맨 앞)으로 되돌린다 =====
    멈춘 지시 = 앞 일 뒤(wait)이면서 결과가 "멈춤"으로 시작하는 것, 또는 즉시 멈춤을 누른 뒤에도 진행 중·받음으로 남은 것(멈춤 시각 > 받은 시각) */
 const RESTART_NOTE = '[다시 시작] 앞서 멈춘 지시입니다. 작업목록·저장소에서 어디까지 됐는지 먼저 확인하고 이어서 하세요.';
+/* [132-5] 켜진 뒤: 번호를 앞에 — 채널이 "[다시 시작] [134]" 로 알아보게 */
+const RESTART_NOTE_ON = '[다시 시작] 앞서 멈춘 일입니다. 목록(작업목록 사본·list.mjs get 번호)·저장소에서 어디까지 됐는지 먼저 확인하고 이어서 하세요.';
 function isStopped(x, ctl) {
   if (!x) return false;
   if (x.status === 'stop') return true; /* [132] 스위치가 켜진 뒤의 멈춤 */
@@ -1442,12 +1717,12 @@ async function restartIds(env, ids, by) {
   const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status IN ('sent', 'wait')").first();
   let base = Math.min(Number(mn && mn.m) || ids[0], ids[0]) - ids.length;
   let n = 0;
-  const from = ['wait', 'doing', 'taken', 'stop'];
+  const from = ['wait', 'doing', 'taken', 'stop'], on = await itemsOn(env);
   for (const id of ids) {
     let r = null;
     try { r = (await itemSet(env, id, 'sent', by, { from: from, set: { ord: base++, rs: 1, pc: null, taken_ts: null, wait_on: null } })).row; }
     catch (e) { r = (await itemSet(env, id, 'sent', by, { from: from, set: { pc: null, taken_ts: null } })).row; }
-    if (r) { n++; await lockRelease(env, id); await chatAdd(env, by === 'secretary' ? 'main' : 'me', id, (by === 'secretary' ? '비서실장이 ' : '') + '지시 #' + id + ' 다시 시작', '', 0); }
+    if (r) { n++; await lockRelease(env, id); await chatAdd(env, by === 'secretary' ? 'main' : 'me', id, (by === 'secretary' ? '비서실장이 ' : '') + noLb(id, on) + ' 다시 시작', '', 0); }
   }
   return n;
 }
@@ -1624,9 +1899,15 @@ async function hbPut(env, k, pc, now) {
 }
 /* 비서실장 도구 company_state: 대기 줄·진행 중·정할 것·팀 상태·오늘 브리핑(줄글) */
 async function secState(env, now) {
-  const q = await queueRows(env);
+  const ion = await itemsOn(env);
   await ordEnsure(env);
-  const dr = await env.DB.prepare("SELECT id, text, status, taken_ts, pc, team, steps FROM agent_inbox WHERE status IN ('doing', 'taken', 'wait', 'decide', 'answered', 'stop') AND test = 0 ORDER BY id DESC LIMIT 20").all();
+  /* [132-5] 켜진 뒤: 대기 줄은 가져갈 차례대로(나중에는 뒤, 차례 번호 없음), 번호 no 는 "[134]", 상태는 한 목록 이름(st6), 글은 제목 */
+  const q = ion
+    ? (((await env.DB.prepare("SELECT id, ord, status, text, title, later, result, test FROM agent_inbox WHERE status IN ('sent', 'wait') ORDER BY CASE WHEN status = 'sent' AND COALESCE(later, 0) = 0 THEN 0 WHEN status = 'wait' THEN 1 ELSE 2 END, COALESCE(ord, id), id LIMIT 60").all()).results) || [])
+    : await queueRows(env);
+  const dr = await env.DB.prepare('SELECT id, text, ' + (ion ? 'title, later, result, ' : '') + "status, taken_ts, pc, team, steps FROM agent_inbox WHERE status IN ('doing', 'taken', 'wait', 'decide', 'answered', 'stop') AND test = 0 ORDER BY id DESC LIMIT 20").all();
+  const SL = function (x) { return ion ? st6(x).label : INBOX_STATUS[x.status] || x.status; };
+  const TX = function (x) { return ion ? cut(itemTitle(x), 100) : cut(first(x.text), 100); };
   const hr = await env.DB.prepare("SELECT k, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'thb-%'").all();
   const hrs = (hr && hr.results) || [];
   const on = hrs.filter(function (r) { return r.k.indexOf('hb-') === 0 && now - r.ts < ONLINE_MS; }).map(function (r) { return PC_LABEL[r.pc] || r.pc; });
@@ -1635,23 +1916,25 @@ async function secState(env, now) {
   for (const t of Object.keys(TEAMS)) {
     const act = await teamAct(env, t), ctl = await ctlGet(env, t), th = hrs.find(function (r) { return r.k === 'thb-' + t; });
     teams.push({ team: t, label: TEAMS[t].label, on: !!(th && now - th.ts < ONLINE_MS), computers_on: on, paused: !!ctl.paused, stop_pending: ctl.seq > ctl.ack, last_stop_done_kst: ctl.ack_ts ? kstHm(ctl.ack_ts) : '', last_activity_kst: act.last ? kstHm(act.last) : '', minutes_since_activity: act.last ? Math.floor((now - act.last) / 60000) : null, stall: stallOf(act, now),
-      locked: locks.filter(function (l) { return l.team === t; }).map(function (l) { return (l.kind === 'deploy' ? '배포 ' : '') + (l.label || l.k.replace(/^repo:/, '')) + (l.inbox_id ? '(지시 #' + l.inbox_id + ')' : ''); }) });
+      locked: locks.filter(function (l) { return l.team === t; }).map(function (l) { return (l.kind === 'deploy' ? '배포 ' : '') + (l.label || l.k.replace(/^repo:/, '')) + (l.inbox_id ? '(' + noLb(l.inbox_id, ion) + ')' : ''); }) });
   }
   let brief = ''; try { brief = briefText(await buildBrief(env, now)); } catch (e) {}
   let dl = []; try { dl = await decisionList(env); } catch (e) {}
   return {
     ok: true, now_kst: kstDay(now) + ' ' + kstHm(now),
-    queue: q.filter(function (x) { return !x.test; }).map(function (x, i) { return { pos: i + 1, id: x.id, status: INBOX_STATUS[x.status] || x.status, text: cut(first(x.text), 100) }; }),
+    queue: q.filter(function (x) { return !x.test; }).map(function (x, i) { const o = { pos: i + 1, id: x.id, status: SL(x), text: TX(x) }; if (ion) { o.no = refNo(x.id); if (x.later || x.status === 'wait') delete o.pos; } return o; }),
     working: ((dr && dr.results) || []).map(function (x) {
-      const st = stepsOf(x.steps), o = { id: x.id, team: x.pc ? teamLabel(rowTeam(x)) : '', status: INBOX_STATUS[x.status] || x.status, text: cut(first(x.text), 100), since_kst: x.taken_ts ? kstHm(x.taken_ts) : '' };
+      const st = stepsOf(x.steps), o = { id: x.id, team: x.pc ? teamLabel(rowTeam(x)) : '', status: SL(x), text: TX(x), since_kst: x.taken_ts ? kstHm(x.taken_ts) : '' };
+      if (ion) o.no = refNo(x.id);
       /* [133] 단계 정보: "얼마나 남았어?" 답 재료. 없으면 progress 칸이 없음 → "단계 정보가 아직 없습니다" */
       if (st) { o.progress = stepsText(st, now); o.step_names = st.names || []; o.progress_updated_kst = kstHm(st.ts); const left = stepsLeft(st, now); if (left != null) o.minutes_left = Math.max(0, left); }
       return o;
     }),
     /* [133] 답을 기다리는 결정(지시함 #번호·작업목록 번호) — decide_answer 의 target 은 여기 target 그대로 */
-    decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : ''); }), answered: x.answered ? '답함: ' + (x.answer || '') : '' }; }),
+    decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: ion ? '결정 필요' : x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : ''); }), answered: x.answered ? '답함: ' + (x.answer || '') : '' }; }),
     teams: teams,
-    brief: brief
+    brief: brief,
+    items_on: ion ? 1 : 0
   };
 }
 
@@ -1698,18 +1981,18 @@ async function taskAnswers(env, tasksTs) {
 }
 /* 결정 목록(비서실장 company_state·검증용): 지시함 결정 + 작업목록 결정 */
 async function decisionList(env) {
-  let tasks = {}, tasksTs = null;
-  const tr = await env.DB.prepare('SELECT v, ts FROM agent_tasks WHERE k = ?1').bind('list').first();
-  if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} tasksTs = tr.ts; }
-  const ir = await env.DB.prepare("SELECT id, text, status, result, decide_json, answer, test FROM agent_inbox WHERE status IN ('decide', 'answered') ORDER BY id DESC LIMIT 40").all();
+  /* [132-5] 켜진 뒤에는 작업목록 결정도 한 목록 행(결정 필요)이라 지시함 쪽만 본다. 번호는 "[134]", 선택지는 decide_json 이 없으면 본문의 "A …/B …" 줄 */
+  const LT = await legacyTasks(env), on = LT.on;
+  const tasks = LT.tasks, tasksTs = LT.ts;
+  const ir = await env.DB.prepare('SELECT id, text, ' + (on ? 'title, body, pc, ' : '') + "status, result, decide_json, answer, test FROM agent_inbox WHERE status IN ('decide', 'answered') ORDER BY id DESC LIMIT 40").all();
   const out = [], linked = {};
   for (const x of (ir && ir.results) || []) {
     let dj = null; if (x.decide_json) { try { dj = JSON.parse(x.decide_json); } catch (e) {} }
     if (dj && dj.task) linked[nUp(dj.task)] = 1;
     if (x.status !== 'decide' && !x.answer) continue;
-    out.push({ kind: 'i', target: '#' + x.id, id: x.id, title: cut(first(x.result) || first(x.text), 80), test: !!x.test,
-      options: dj ? (dj.options || []).map(function (o) { return { key: o.key, title: cut(o.title, 40), rec: !!o.rec }; }) : [],
-      answered: x.status !== 'decide' || !!x.answer, answer: x.answer || '' });
+    const opts = dj ? (dj.options || []).map(function (o) { return { key: o.key, title: cut(o.title, 40), rec: !!o.rec }; }) : on ? taskOpts(itemBody(x)).opts : [];
+    out.push({ kind: 'i', target: on ? refNo(x.id) : '#' + x.id, id: x.id, title: cut(first(x.result) || (on ? itemTitle(x) : first(x.text)), 80), test: !!x.test,
+      options: opts, answered: x.status !== 'decide' || !!x.answer, answer: x.answer || '' });
   }
   const ta = await taskAnswers(env, tasksTs);
   (tasks.decide || []).forEach(function (x) {
@@ -1764,6 +2047,14 @@ async function secDecide(env, b, now) {
   else { const k = choice0.toUpperCase().replace(/\s*안.*$/, '').replace(/[^A-Z0-9]/g, ''); if (D.options.some(function (o) { return o.key === k; })) key = k; }
   const note = (SEC_ON_BEHALF + ' ' + (note0 || ('대표님 말씀: ' + cut(sm.text, 100)))).slice(0, 200);
   if (!key && D.options.length) return { ok: false, error: '선택지가 맞지 않습니다. ' + D.target + ' 선택지: ' + D.options.map(function (o) { return o.key + (o.rec ? '(추천)' : ''); }).join(', ') + ', 보류' };
+  /* [132-5] 켜진 뒤: 결정은 모두 한 목록 행 — 화면 결정 버튼과 같은 길(itemAnswer). 새 지시를 넣지 않는다 */
+  if (D.kind === 'i' && (await itemsOn(env))) {
+    const cur = await env.DB.prepare('SELECT id, text, title, body, status, pc, team, later, decide_json, test FROM agent_inbox WHERE id = ?1').bind(D.id).first();
+    if (!cur) return { ok: false, error: '그런 결정이 없습니다' };
+    const r = await itemAnswer(env, cur, key || choice0, note, 'sec', now, true);
+    if (!r.ok) return r;
+    return { ok: true, target: D.target, choice: key || choice0, kind: 'item' };
+  }
   if (D.kind === 'i' && D.options.length) {
     const r = (await itemSet(env, D.id, 'answered', 'sec', { from: ['decide'], set: { answer: key, answer_note: note, answer_ts: now, answer_sent: 0 }, now: now })).row;
     if (!r) return { ok: false, error: '이미 답했습니다' };
@@ -1797,7 +2088,7 @@ async function inboxCancel(env, id, by) {
     return { ok: false, error: '이미 시작해서 취소할 수 없습니다(' + (INBOX_STATUS[cur.status] || cur.status) + '). 멈추려면 먼저 즉시 멈춤을 쓰세요' };
   }
   await lockRelease(env, id);
-  await chatAdd(env, 'me', id, '지시 #' + id + ' 취소' + (by === 'secretary' ? ' (비서실장이 대신 함)' : ''), '', 0);
+  await chatAdd(env, 'me', id, noLb(id, on) + (on ? ' 뺌' : ' 취소') + (by === 'secretary' ? ' (비서실장이 대신 함)' : ''), '', 0);
   return { ok: true, id: r.id };
 }
 /* 세션 다시 켜기: 번호(rseq)를 올리면 그 팀 채널(비서실장은 비서실장 채널)이 company-start.sh respawn 을 돌리고 확인(rack)한다.
@@ -1985,6 +2276,10 @@ export async function agentsRoute(request, env, path) {
         const text = String(b.text == null ? '' : b.text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim();
         if (!text) return J({ ok: false, error: '지시가 비어 있습니다' });
         if (text.length > INBOX_MAX_TEXT) return J({ ok: false, error: INBOX_MAX_TEXT + '자까지 보낼 수 있습니다' });
+        /* [132-5] 켜진 뒤 버튼 글("[작업목록] [N] … → 지금 진행/나중에/빼기", "[결정] 작업목록 [N] … → X", "[결정] 지시 #N → X")은
+           새 항목을 만들지 않고 그 항목 상태를 바꾼다. 번호를 못 찾으면(null) 지금처럼 새 항목 */
+        const bt = await itemButton(env, text, 'web', 0);
+        if (bt) return J(bt);
         if ((await openCount(env)) >= INBOX_MAX_OPEN) return J({ ok: false, error: '끝나지 않은 지시가 너무 많습니다' });
         const r = await env.DB.prepare("INSERT INTO agent_inbox (ts, text, status, test) VALUES (?1, ?2, 'sent', 0) RETURNING id").bind(Date.now(), text).first();
         await lvBump(env);
