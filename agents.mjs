@@ -137,9 +137,64 @@ async function handleLog(request, env) {
   if (b.ev === 'inbox-claim') {
     /* 켜짐 표시(지시 #29): 채널 세션이 15초마다 가져가러 오므로 그 시각을 컴퓨터별로 남긴다 */
     await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, '', ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts, pc = excluded.pc").bind('hb-' + pc, now, pc).run();
-    const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'taken', pc = ?1, taken_ts = ?2 WHERE id = (SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id LIMIT 1) AND status = 'sent' RETURNING id, text, ts, test")
-      .bind(pc, now).first();
+    /* [127] 일시정지면 가져가지 않는다(옛 채널도 막힘). 순서는 ord(대표님이 바꾼 순서) → id */
+    const team = TEAMS[b.team] ? b.team : 'bonbu1';
+    if ((await ctlGet(env, team)).paused) return J({ ok: true, item: null, pc: pc, paused: 1 });
+    const r = await claimNext(env, pc, now);
     return J({ ok: true, item: r || null, pc: pc });
+  }
+  /* ===== [127]·[126] 본부팀 채널: 3초마다 멈춤·일시정지 확인(켜짐 기록 겸함) ===== */
+  if (b.ev === 'ctl') {
+    const team = TEAMS[b.team] ? b.team : 'bonbu1';
+    await hbPut(env, 'hb-' + pc, pc, now);
+    try { await stallCheck(env, now); } catch (e) {}
+    const c = await ctlGet(env, team);
+    return J({ ok: true, team: team, seq: c.seq, ack: c.ack, paused: c.paused });
+  }
+  if (b.ev === 'ctl-ack') {
+    const team = TEAMS[b.team] ? b.team : 'bonbu1';
+    return J({ ok: true, ctl: await ctlAck(env, team, b.seq, pc) });
+  }
+  /* ===== 비서실장 세션(채널 secretary-channel.mjs) ===== */
+  if (b.ev === 'sec-claim') {
+    if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
+    await hbPut(env, 'sechb-' + pc, pc, now);
+    try { await stallCheck(env, now); } catch (e) {}
+    const rs = await env.DB.prepare("UPDATE agent_sec SET status = 'taken', taken_ts = ?1 WHERE id IN (SELECT id FROM agent_sec WHERE status = 'sent' AND ts > ?2 ORDER BY id LIMIT 3) AND status = 'sent' RETURNING id, ts, src, text, test").bind(now, now - 600000).all();
+    const items = ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; });
+    return J({ ok: true, items: items, pc: pc });
+  }
+  if (b.ev === 'sec-reply') {
+    if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
+    const id = num(b.id), text = cleanLines(b.text, SEC_ANS_MAX);
+    if (!id || !text) return J({ ok: false, error: 'id/text' }, 400);
+    const cur = await env.DB.prepare('SELECT id, src, answer, fb FROM agent_sec WHERE id = ?1').bind(id).first();
+    if (!cur) return J({ ok: false, error: 'none' }, 404);
+    /* 기본 답이 먼저 나갔으면 비서실장 답으로 바꾸고, 이미 비서실장이 답했으면 이어 붙인다(첫 답 짧게 → 덧붙임) */
+    const ans = cur.answer && !cur.fb ? (cur.answer + '\n\n' + text).slice(0, SEC_ANS_MAX) : text;
+    await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = ?1, aj = NULL, fb = 0, answer_ts = ?2 WHERE id = ?3").bind(ans, now, id).run();
+    if (cur.src === 'tg') await tgText(env, '비서실장: ' + text);
+    return J({ ok: true });
+  }
+  if (b.ev === 'sec-state') return J(await secState(env, now));
+  if (b.ev === 'ctl-set') {
+    const team = TEAMS[b.team] ? b.team : 'bonbu1';
+    return J(await ctlSet(env, team, String(b.action || ''), 'secretary'));
+  }
+  if (b.ev === 'move') return J(await inboxMove(env, b.id, String(b.where || '')));
+  if (b.ev === 'restart') return J(await inboxRestart(env, b.id, 'secretary'));
+  /* 텔레그램 웹훅 등록(한 번): 다른 주소가 이미 걸려 있으면 바꾸지 않고 알려만 준다. 토큰·비밀 값은 응답에 싣지 않는다 */
+  if (b.ev === 'tg-setup') {
+    if (!env.TG_TOKEN || !env.TG_CHAT) return J({ ok: false, error: '텔레그램 설정 없음' });
+    const want = 'https://allcarestudy.com/api/tg-hook';
+    const base = 'https://api.telegram.org/bot' + env.TG_TOKEN + '/';
+    const info = await fetch(base + 'getWebhookInfo').then(function (r) { return r.json(); }).catch(function () { return null; });
+    const cur = info && info.result ? String(info.result.url || '') : null;
+    if (cur == null) return J({ ok: false, error: '텔레그램 확인 실패' });
+    if (cur && cur !== want) return J({ ok: false, error: '다른 주소가 이미 걸려 있어 바꾸지 않았습니다', other_host: (cur.match(/^https?:\/\/([^\/]+)/) || [])[1] || '' });
+    if (cur === want && !b.force) return J({ ok: true, already: true, pending: info.result.pending_update_count || 0 });
+    const r = await fetch(base + 'setWebhook', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: want, allowed_updates: ['message'], secret_token: await tgHookSecret(env), drop_pending_updates: true }) }).then(function (x) { return x.json(); }).catch(function () { return null; });
+    return J({ ok: !!(r && r.ok), set: true, desc: r && r.description ? clean(r.description, 100) : '' });
   }
   /* 결정 시안 사진 올리기(decide.mjs) — 그 지시를 가져간 컴퓨터만 */
   if (b.ev === 'file') {
@@ -473,6 +528,247 @@ export async function postMorningBrief(env, now) {
   return { k: k, len: text.length };
 }
 
+/* ===================== 비서실장 세션·팀 멈춤 (2026-12-18 [127], [126] 합침) =====================
+   - 비서실장 대화: 화면 "비서실장에게" 칸(op secsend)·텔레그램 "비서실장 …"(/api/tg-hook) → D1 agent_sec(sent).
+     늘 켜 둔 비서실장 세션의 채널(sites-tools/agentlog/secretary-channel.mjs)이 2초마다 ev 'sec-claim' 으로 가져가고(taken, 화면 "읽는 중…"),
+     ev 'sec-reply' 로 답한다. 비서실장 세션이 30초 넘게 안 오면(꺼짐) 서버가 기본 답(askAnswer)으로 대신 답한다.
+   - 팀 멈춤: agent_tasks 'ctl-<팀>' = {seq, ack, ack_ts, ack_pc, stop_ts, paused, paused_ts}. 화면 op 'ctl'·비서실장 ev 'ctl-set' 이 바꾸고,
+     본부팀 채널(inbox-channel.mjs)이 3초마다 ev 'ctl' 로 읽는다. 새 seq 면 하던 일을 끊고 ev 'ctl-ack'. paused 면 새 지시를 안 가져간다.
+   - 멈춤 의심: 진행 중 지시가 있는데 10분 넘게 활동(바쁨 신호·담당 기록·메인팀 보고)이 없으면 화면에 빨간 표시 + 텔레그램 한 번.
+   - 순서 바꾸기: agent_inbox.ord(없으면 id). 가져가기는 ORDER BY COALESCE(ord, id), id. 'sent'·'wait' 만 옮긴다. 화면 버튼은 [129]. */
+const SEC_ON_MS = 30 * 1000, SEC_LATE_MS = 90 * 1000, SEC_MAX_TEXT = 500, SEC_ANS_MAX = 3000, SEC_HIST = 20;
+const STALL_MS = 10 * 60 * 1000, CHECK_EVERY_MS = 60 * 1000, HB_EVERY_MS = 10 * 1000;
+export const TEAMS = { bonbu1: { label: '본부1팀', card: 'main' } };
+const SEC_OFF_NOTE = '비서실장이 꺼져 있어 기본 답입니다.', SEC_LATE_NOTE = '비서실장 답이 늦어 기본 답을 먼저 드립니다.';
+let SEC_READY = false, ORD_READY = false, LAST_CHECK = 0;
+async function secEnsure(env) {
+  if (SEC_READY) return true;
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS agent_sec (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, src TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, taken_ts INTEGER, answer TEXT, answer_ts INTEGER, aj TEXT, fb INTEGER NOT NULL DEFAULT 0, tg_uid INTEGER, test INTEGER NOT NULL DEFAULT 0)').run();
+    SEC_READY = true; return true;
+  } catch (e) { return false; }
+}
+/* 순서 열: 처음 한 번 붙인다(이미 있으면 오류 → 무시). 순서 열이 없어도 가져가기는 예전 순서로 돈다(claimNext) */
+async function ordEnsure(env) {
+  if (ORD_READY) return;
+  try { await env.DB.prepare('ALTER TABLE agent_inbox ADD COLUMN ord INTEGER').run(); } catch (e) {}
+  try { await env.DB.prepare('ALTER TABLE agent_inbox ADD COLUMN rs INTEGER').run(); } catch (e) {}  /* 다시 시작한 지시 표시 */
+  ORD_READY = true;
+}
+const ORD_BY = 'ORDER BY COALESCE(ord, id), id';
+async function claimNext(env, pc, now) {
+  await ordEnsure(env);
+  try {
+    const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'taken', pc = ?1, taken_ts = ?2 WHERE id = (SELECT id FROM agent_inbox WHERE status = 'sent' " + ORD_BY + " LIMIT 1) AND status = 'sent' RETURNING id, text, ts, test, rs").bind(pc, now).first();
+    /* 다시 시작한 지시는 글 앞에 안내를 붙여 넘긴다(채널 코드는 그대로) */
+    if (r && r.rs) r.text = RESTART_NOTE + '\n' + r.text;
+    if (r) delete r.rs;
+    return r;
+  } catch (e) {
+    return await env.DB.prepare("UPDATE agent_inbox SET status = 'taken', pc = ?1, taken_ts = ?2 WHERE id = (SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id LIMIT 1) AND status = 'sent' RETURNING id, text, ts, test").bind(pc, now).first();
+  }
+}
+/* ===== 다시 시작([127] 대표님 추가 요청): 멈춘 지시를 다시 '보냄'(맨 앞)으로 되돌린다 =====
+   멈춘 지시 = 앞 일 뒤(wait)이면서 결과가 "멈춤"으로 시작하는 것, 또는 즉시 멈춤을 누른 뒤에도 진행 중·받음으로 남은 것(멈춤 시각 > 받은 시각) */
+const RESTART_NOTE = '[다시 시작] 앞서 멈춘 지시입니다. 작업목록·저장소에서 어디까지 됐는지 먼저 확인하고 이어서 하세요.';
+function isStopped(x, ctl) {
+  if (!x) return false;
+  if (x.status === 'wait' && /^\s*멈춤/.test(x.result || '')) return true;
+  return (x.status === 'doing' || x.status === 'taken') && !!(ctl && ctl.stop_ts && x.taken_ts && ctl.stop_ts > x.taken_ts);
+}
+async function stoppedRows(env, ctl) {
+  const rs = await env.DB.prepare("SELECT id, status, result, taken_ts FROM agent_inbox WHERE status IN ('wait', 'doing', 'taken') ORDER BY id LIMIT 50").all();
+  return ((rs && rs.results) || []).filter(function (x) { return isStopped(x, ctl); });
+}
+/* ids 를 이 순서대로 대기 줄 맨 앞에 둔다 */
+async function restartIds(env, ids, by) {
+  if (!ids.length) return 0;
+  await ordEnsure(env);
+  const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status IN ('sent', 'wait')").first();
+  let base = Math.min(Number(mn && mn.m) || ids[0], ids[0]) - ids.length;
+  let n = 0;
+  for (const id of ids) {
+    let r = null;
+    try { r = await env.DB.prepare("UPDATE agent_inbox SET status = 'sent', ord = ?1, rs = 1, pc = NULL, taken_ts = NULL WHERE id = ?2 AND status IN ('wait', 'doing', 'taken') RETURNING id").bind(base++, id).first(); }
+    catch (e) { r = await env.DB.prepare("UPDATE agent_inbox SET status = 'sent', pc = NULL, taken_ts = NULL WHERE id = ?1 AND status IN ('wait', 'doing', 'taken') RETURNING id").bind(id).first(); }
+    if (r) { n++; await chatAdd(env, by === 'secretary' ? 'main' : 'me', id, (by === 'secretary' ? '비서실장이 ' : '') + '지시 #' + id + ' 다시 시작', '', 0); }
+  }
+  return n;
+}
+export async function inboxRestart(env, id, by) {
+  id = num(id);
+  const ctl = await ctlGet(env, 'bonbu1');
+  const x = id ? await env.DB.prepare('SELECT id, status, result, taken_ts FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
+  if (!x) return { ok: false, error: '그 지시가 없습니다' };
+  if (!isStopped(x, ctl)) return { ok: false, error: '멈춘 지시만 다시 시작할 수 있습니다' };
+  const n = await restartIds(env, [id], by);
+  return n ? { ok: true, id: id } : { ok: false, error: '다시 시작하지 못했습니다' };
+}
+/* 대기 줄(보냄·앞 일 뒤): 옮길 수 있는 것만, 가져갈 순서대로 */
+async function queueRows(env) {
+  await ordEnsure(env);
+  try { return ((await env.DB.prepare("SELECT id, ord, status, text, test FROM agent_inbox WHERE status IN ('sent', 'wait') " + ORD_BY + ' LIMIT 50').all()).results) || []; }
+  catch (e) { return ((await env.DB.prepare("SELECT id, NULL ord, status, text, test FROM agent_inbox WHERE status IN ('sent', 'wait') ORDER BY id LIMIT 50").all()).results) || []; }
+}
+/* 순서 바꾸기: 줄의 순서 값 묶음은 그대로 두고 자리만 바꿔 다시 나눠 준다(새 지시는 id 가 커서 늘 맨 뒤) */
+export async function inboxMove(env, id, where) {
+  id = num(id);
+  if (!id || ['top', 'up', 'down'].indexOf(where) < 0) return { ok: false, error: '지시 번호와 옮길 곳(맨 위·위·아래)이 필요합니다' };
+  const rows = await queueRows(env);
+  const i = rows.findIndex(function (r) { return r.id === id; });
+  if (i < 0) return { ok: false, error: '대기 중인 지시만 옮길 수 있습니다(시작한 지시는 순서를 바꿀 수 없음)' };
+  const keys = rows.map(function (r) { return r.ord == null ? r.id : r.ord; });
+  const ids = rows.map(function (r) { return r.id; });
+  const j = where === 'top' ? 0 : where === 'up' ? Math.max(0, i - 1) : Math.min(rows.length - 1, i + 1);
+  if (j === i) return { ok: true, id: id, pos: i + 1, moved: false };
+  ids.splice(i, 1); ids.splice(j, 0, id);
+  /* 같은 값이 겹치면(드묾) 1씩 벌린다 */
+  for (let k = 1; k < keys.length; k++) if (keys[k] <= keys[k - 1]) keys[k] = keys[k - 1] + 1;
+  await env.DB.batch(ids.map(function (x, k) { return env.DB.prepare("UPDATE agent_inbox SET ord = ?1 WHERE id = ?2 AND status IN ('sent', 'wait')").bind(keys[k], x); }));
+  return { ok: true, id: id, pos: j + 1, moved: true };
+}
+/* 텔레그램 글자 보내기(대표님 대화방). 토큰은 주소에만 쓰고 응답·로그에 싣지 않는다 */
+async function tgText(env, text) {
+  if (!env.TG_TOKEN || !env.TG_CHAT) return false;
+  try {
+    const r = await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/sendMessage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: env.TG_CHAT, text: String(text).slice(0, 3500), disable_web_page_preview: true }) });
+    return !!(r && r.ok);
+  } catch (e) { return false; }
+}
+/* 텔레그램 웹훅 비밀 값: 새 시크릿 없이 토큰에서 만든다(SHA-256(토큰|sec) 16진 앞 32자) */
+async function tgHookSecret(env) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(env.TG_TOKEN) + '|sec'));
+  return Array.from(new Uint8Array(d)).map(function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join('').slice(0, 32);
+}
+function kstHm(ms) { const d = new Date(Number(ms) + 9 * 3600000); return (d.getUTCHours() < 10 ? '0' : '') + d.getUTCHours() + ':' + (d.getUTCMinutes() < 10 ? '0' : '') + d.getUTCMinutes(); }
+/* 기본 답(askAnswer 모양) → 줄글 */
+function askText(a) {
+  const L = [a.head || ''];
+  (a.groups || []).forEach(function (g) {
+    if (g.title) L.push(g.title);
+    (g.items || []).forEach(function (it) { L.push('- ' + it.text + (it.sub ? ' (' + it.sub + ')' : '')); });
+    if (g.more) L.push('- 외 ' + g.more + '건');
+  });
+  (a.notes || []).forEach(function (t) { L.push(t); });
+  return L.filter(Boolean).join('\n');
+}
+async function secLastHb(env) {
+  const r = await env.DB.prepare("SELECT MAX(ts) ts FROM agent_tasks WHERE k LIKE 'sechb-%'").first();
+  return (r && r.ts) || 0;
+}
+/* 기본 답으로 대신 답하기 — 아직 답이 없는 것만. 텔레그램에서 온 말이면 텔레그램으로도 */
+async function secFallback(env, row, note, now) {
+  let a; try { a = await askAnswer(env, row.text, now); } catch (e) { a = { head: '지금은 답을 만들지 못했습니다.', groups: [], notes: [] }; }
+  a.notes = (a.notes || []).concat([note]);
+  const txt = askText(a).slice(0, SEC_ANS_MAX);
+  const r = await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = ?1, aj = ?2, fb = 1, answer_ts = ?3 WHERE id = ?4 AND answer IS NULL RETURNING src").bind(txt, JSON.stringify(a), now, row.id).first();
+  if (r && r.src === 'tg') await tgText(env, '비서실장: ' + txt);
+}
+/* 답 없는 말 정리: 30초 넘게 아무도 안 가져갔거나, 가져가고 90초 넘게 답이 없으면 기본 답 */
+async function secSweep(env, now) {
+  if (!(await secEnsure(env))) return;
+  const rs = await env.DB.prepare("SELECT id, ts, src, text, status, taken_ts FROM agent_sec WHERE status IN ('sent', 'taken') AND answer IS NULL AND ts > ?1 ORDER BY id LIMIT 10").bind(now - 86400000).all();
+  for (const x of (rs && rs.results) || []) {
+    if (x.status === 'sent' && now - x.ts > SEC_ON_MS) await secFallback(env, x, SEC_OFF_NOTE, now);
+    else if (x.status === 'taken' && now - (x.taken_ts || x.ts) > SEC_LATE_MS) await secFallback(env, x, SEC_LATE_NOTE, now);
+  }
+}
+/* 대표님 말 저장(화면·텔레그램). 비서실장이 꺼져 있으면 바로 기본 답 */
+async function secAdd(env, src, text, uid, test) {
+  if (!(await secEnsure(env))) return { ok: false, error: '대화를 저장하지 못했습니다' };
+  const now = Date.now();
+  if (uid) { const dup = await env.DB.prepare('SELECT id FROM agent_sec WHERE tg_uid = ?1').bind(uid).first(); if (dup) return { ok: true, id: dup.id, dup: 1 }; }
+  const r = await env.DB.prepare("INSERT INTO agent_sec (ts, src, text, status, tg_uid, test) VALUES (?1, ?2, ?3, 'sent', ?4, ?5) RETURNING id").bind(now, src, text, uid || null, test ? 1 : 0).first();
+  const on = now - (await secLastHb(env)) < SEC_ON_MS;
+  if (!on && r) await secFallback(env, { id: r.id, text: text }, SEC_OFF_NOTE, now);
+  if (Math.random() < 0.02) { try { await env.DB.prepare('DELETE FROM agent_sec WHERE ts < ?1').bind(now - 60 * 86400000).run(); } catch (e) {} }
+  return { ok: true, id: r && r.id, online: on };
+}
+async function secChat(env, now) {
+  if (!(await secEnsure(env))) return { rows: [], online: false };
+  await secSweep(env, now);
+  const rs = await env.DB.prepare('SELECT * FROM (SELECT id, ts, src, text, status, taken_ts, answer, answer_ts, aj, fb, test FROM agent_sec WHERE ts > ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id').bind(now - 7 * 86400000, SEC_HIST).all();
+  const hb = await secLastHb(env);
+  const rows = ((rs && rs.results) || []).map(function (x) {
+    let aj = null; if (x.aj) { try { aj = JSON.parse(x.aj); } catch (e) {} }
+    return { id: x.id, ts: x.ts, src: x.src, text: x.text, status: x.status, answer: x.answer || '', answer_ts: x.answer_ts, aj: aj, fb: !!x.fb, test: !!x.test };
+  });
+  return { rows: rows, online: now - hb < SEC_ON_MS, hb: hb || null };
+}
+/* 팀 제어 상태 */
+async function ctlRaw(env, team) {
+  const r = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind('ctl-' + team).first();
+  let v = {}; if (r && r.v) { try { v = JSON.parse(r.v) || {}; } catch (e) {} }
+  return v;
+}
+function ctlView(v) {
+  return { seq: num(v.seq) || 0, ack: num(v.ack) || 0, ack_ts: num(v.ack_ts), ack_pc: v.ack_pc ? (PC_LABEL[v.ack_pc] || v.ack_pc) : '', stop_ts: num(v.stop_ts), stop_by: v.stop_by === 'secretary' ? 'secretary' : 'me', paused: v.paused ? 1 : 0, paused_ts: num(v.paused_ts) };
+}
+async function ctlGet(env, team) { return ctlView(await ctlRaw(env, team)); }
+async function ctlPut(env, team, v) {
+  await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind('ctl-' + team, JSON.stringify(v), Date.now()).run();
+}
+/* stop: 즉시 멈춤(번호 +1) / pause: 일시정지 / resume: 다시 시작. by = 'me'(화면) | 'secretary' */
+export async function ctlSet(env, team, action, by) {
+  if (!TEAMS[team]) return { ok: false, error: '팀 이름이 맞지 않습니다' };
+  if (['stop', 'pause', 'resume', 'restart'].indexOf(action) < 0) return { ok: false, error: '할 일은 stop·pause·resume·restart 중 하나입니다' };
+  const v = await ctlRaw(env, team), now = Date.now();
+  if (action === 'stop') { v.seq = (num(v.seq) || 0) + 1; v.stop_ts = now; v.stop_by = by; }
+  else { v.paused = action === 'pause' ? 1 : 0; v.paused_ts = now; }
+  await ctlPut(env, team, v);
+  /* 다시 시작: 일시정지를 풀고, 멈춘 지시가 있으면 대기 줄 맨 앞으로 되돌린다 */
+  let restarted = 0;
+  if (action === 'restart') restarted = await restartIds(env, (await stoppedRows(env, ctlView(v))).map(function (x) { return x.id; }), by);
+  return { ok: true, team: team, ctl: ctlView(v), restarted: restarted };
+}
+/* 채널이 멈춤을 끝냈다고 알림 */
+async function ctlAck(env, team, seq, pc) {
+  const v = await ctlRaw(env, team), s = num(seq);
+  if (!s || s > (num(v.seq) || 0) || s <= (num(v.ack) || 0)) return ctlView(v);
+  v.ack = s; v.ack_ts = Date.now(); v.ack_pc = pc;
+  await ctlPut(env, team, v);
+  return ctlView(v);
+}
+/* 마지막 활동(바쁨 신호·담당 기록·메인팀 보고 중 가장 최근)과 진행 중 지시 수 */
+async function teamAct(env) {
+  const r = await env.DB.prepare("SELECT (SELECT MAX(ts) FROM agent_tasks WHERE k LIKE 'busy-%') b, (SELECT MAX(ts) FROM agent_log WHERE agent != 'secretary' AND test = 0) l, (SELECT MAX(ts) FROM agent_chat WHERE who = 'main' AND test = 0) c, (SELECT COUNT(*) FROM agent_inbox WHERE status IN ('doing', 'taken') AND test = 0) n").first();
+  const last = Math.max((r && r.b) || 0, (r && r.l) || 0, (r && r.c) || 0);
+  return { last: last || null, open: (r && r.n) || 0 };
+}
+function stallOf(act, now) { return !!(act.open && act.last && now - act.last > STALL_MS); }
+/* 멈춤 의심 검사(채널 심장 박동 때, 한 워커에서 1분에 한 번). 같은 '마지막 활동'에는 텔레그램을 한 번만 */
+async function stallCheck(env, now) {
+  if (now - LAST_CHECK < CHECK_EVERY_MS) return;
+  LAST_CHECK = now;
+  try { await secSweep(env, now); } catch (e) {}
+  const act = await teamAct(env);
+  if (!stallOf(act, now)) return;
+  const got = await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('stall-alert', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts WHERE agent_tasks.v != excluded.v RETURNING k").bind(String(act.last), now).first();
+  if (!got) return;
+  const m = Math.floor((now - act.last) / 60000);
+  await tgText(env, '나의 회사 알림: 본부1팀 멈춤 의심\n진행 중인 지시 ' + act.open + '건, 마지막 활동 ' + kstHm(act.last) + '(' + m + '분째 움직임 없음)\n나의 회사 화면에서 즉시 멈춤을 누르거나 컴퓨터를 확인해 주세요.');
+}
+/* 심장 박동 기록: 10초에 한 번만 실제로 쓴다(행 쓰기 줄이기) */
+async function hbPut(env, k, pc, now) {
+  await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, '', ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts, pc = excluded.pc WHERE excluded.ts - agent_tasks.ts >= ?4").bind(k, now, pc, HB_EVERY_MS).run();
+}
+/* 비서실장 도구 company_state: 대기 줄·진행 중·정할 것·팀 상태·오늘 브리핑(줄글) */
+async function secState(env, now) {
+  const q = await queueRows(env);
+  const dr = await env.DB.prepare("SELECT id, text, status, taken_ts, pc FROM agent_inbox WHERE status IN ('doing', 'taken', 'decide', 'answered') AND test = 0 ORDER BY id DESC LIMIT 20").all();
+  const act = await teamAct(env), ctl = await ctlGet(env, 'bonbu1');
+  const hr = await env.DB.prepare("SELECT k, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%'").all();
+  const on = ((hr && hr.results) || []).filter(function (r) { return now - r.ts < ONLINE_MS; }).map(function (r) { return PC_LABEL[r.pc] || r.pc; });
+  let brief = ''; try { brief = briefText(await buildBrief(env, now)); } catch (e) {}
+  return {
+    ok: true, now_kst: kstDay(now) + ' ' + kstHm(now),
+    queue: q.filter(function (x) { return !x.test; }).map(function (x, i) { return { pos: i + 1, id: x.id, status: INBOX_STATUS[x.status] || x.status, text: cut(first(x.text), 100) }; }),
+    working: ((dr && dr.results) || []).map(function (x) { return { id: x.id, status: INBOX_STATUS[x.status] || x.status, text: cut(first(x.text), 100), since_kst: x.taken_ts ? kstHm(x.taken_ts) : '' }; }),
+    teams: [{ team: 'bonbu1', label: TEAMS.bonbu1.label, computers_on: on, paused: !!ctl.paused, stop_pending: ctl.seq > ctl.ack, last_stop_done_kst: ctl.ack_ts ? kstHm(ctl.ack_ts) : '', last_activity_kst: act.last ? kstHm(act.last) : '', minutes_since_activity: act.last ? Math.floor((now - act.last) / 60000) : null, stall: stallOf(act, now) }],
+    brief: brief
+  };
+}
+
 export async function agentsData(env) {
   const now = Date.now();
   const rs = await env.DB.prepare('SELECT id, ts, pc, agent, ev, aid, title, result, start_ts, dur_ms, test FROM agent_log ORDER BY ts DESC, id DESC LIMIT 400').all();
@@ -510,11 +806,12 @@ export async function agentsData(env) {
   if (tr) { try { tasks = JSON.parse(tr.v); } catch (e) {} tasksTs = tr.ts; tasksPc = PC_LABEL[tr.pc] || tr.pc; }
   const ir = await env.DB.prepare('SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test, decide_json, answer, answer_note, answer_ts FROM agent_inbox ORDER BY id DESC LIMIT 20').all();
   /* 대기 순서: 아직 안 가져간 지시(sent)를 오래된 것부터 1, 2, 3… (컴퓨터는 이 순서대로 한 건씩 가져간다) */
-  const qr = await env.DB.prepare("SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id").all();
-  const qpos = {}; ((qr && qr.results) || []).forEach(function (r, i) { qpos[r.id] = i + 1; });
+  /* [127] 대표님이 바꾼 순서(ord)를 따른다 */
+  const qpos = {}; (await queueRows(env)).filter(function (r) { return r.status === 'sent'; }).forEach(function (r, i) { qpos[r.id] = i + 1; });
+  let ctl0 = null; try { ctl0 = await ctlGet(env, 'bonbu1'); } catch (e) {}
   const inbox = ((ir && ir.results) || []).map(function (r) {
     let dj = null; if (r.decide_json) { try { dj = JSON.parse(r.decide_json); } catch (e) {} }
-    return { decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test };
+    return { decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test, stopped: isStopped(r, ctl0) };
   });
   const chat = await chatRows(env, null);
   const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'busy-%' OR k LIKE 'tphoto-%'").all();
@@ -532,7 +829,18 @@ export async function agentsData(env) {
       if (!mainCard.works.some(function (x) { return x.pc === lab; })) mainCard.works.push({ title: mainCard.title || '작업 중', since: busyPc[p], pc: lab });
     });
     if (mainCard.works.length && !mainCard.working) { mainCard.working = true; mainCard.since = mainCard.works[0].since; }
+    /* [126] 팀 조종: 멈춤·일시정지 상태, 마지막 활동, 멈춤 의심 */
+    try {
+      const act = await teamAct(env);
+      mainCard.team = 'bonbu1'; mainCard.team_label = TEAMS.bonbu1.label;
+      mainCard.ctl = await ctlGet(env, 'bonbu1');
+      mainCard.last_act = act.last; mainCard.open_n = act.open; mainCard.stall = stallOf(act, now);
+      mainCard.stopped_n = (await stoppedRows(env, mainCard.ctl)).length;
+    } catch (e) {}
   }
+  /* [127] 비서실장 세션 켜짐(2초마다 오는 신호) */
+  const secCard = cards.find(function (c) { return c.agent === 'secretary'; });
+  if (secCard) { try { const hb = await secLastHb(env); secCard.online = now - hb < SEC_ON_MS; secCard.hb = hb || null; } catch (e) {} }
   return { ok: true, ver: PAGE_VER, tp: tp, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat };
 }
 
@@ -540,6 +848,23 @@ export async function agentsData(env) {
 export async function agentsRoute(request, env, path) {
   if (path === '/api/agentlog' && request.method === 'POST') {
     try { return await handleLog(request, env); } catch (e) { return J({ ok: false, error: 'server' }, 500); }
+  }
+  /* [127] 텔레그램 → 비서실장. 비밀 머리값·대화방이 맞고 "비서실장"으로 시작하는 글만 받는다. 나머지는 200 으로 조용히 넘긴다 */
+  if (path === '/api/tg-hook' && request.method === 'POST') {
+    try {
+      if (!env.TG_TOKEN || !env.TG_CHAT || !env.DB) return J({ ok: true });
+      if (!same(request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '', await tgHookSecret(env))) return J({ ok: true });
+      const u = await request.json().catch(function () { return {}; });
+      const m = u && u.message;
+      if (!m || !m.chat || String(m.chat.id) !== String(env.TG_CHAT) || typeof m.text !== 'string') return J({ ok: true });
+      const mm = m.text.match(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*([\s\S]*)$/);
+      if (!mm) return J({ ok: true });
+      let text = askNorm(mm[1]);
+      if (!text) text = '(부르기만 함)';
+      if (text.length > SEC_MAX_TEXT) text = text.slice(0, SEC_MAX_TEXT);
+      await secAdd(env, 'tg', text, num(u.update_id), 0);
+      return J({ ok: true });
+    } catch (e) { return J({ ok: true }); }
   }
   if (path === '/api/agents' && request.method === 'POST') {
     try {
@@ -590,6 +915,24 @@ export async function agentsRoute(request, env, path) {
         if (q.length > ASK_MAX) return J({ ok: false, error: ASK_MAX + '자까지 물을 수 있습니다' });
         return J({ ok: true, q: q, a: await askAnswer(env, q, Date.now()) });
       }
+      /* [127] 비서실장에게 말하기(500자) → 비서실장 세션이 가져가 답한다. 꺼져 있으면 바로 기본 답 */
+      if (b.op === 'secsend') {
+        const text = askNorm(b.text);
+        if (!text) return J({ ok: false, error: '할 말을 적어 주세요' });
+        if (text.length > SEC_MAX_TEXT) return J({ ok: false, error: SEC_MAX_TEXT + '자까지 보낼 수 있습니다' });
+        const r = await secAdd(env, 'web', text, null, 0);
+        return J(Object.assign(r, r.ok ? await secChat(env, Date.now()) : {}));
+      }
+      if (b.op === 'secchat') return J(Object.assign({ ok: true }, await secChat(env, Date.now())));
+      /* [126] 팀 즉시 멈춤·일시정지·다시 시작 */
+      if (b.op === 'ctl') {
+        const team = TEAMS[b.team] ? b.team : 'bonbu1';
+        return J(await ctlSet(env, team, String(b.action || ''), 'me'));
+      }
+      /* [127] 멈춘 지시 다시 시작 */
+      if (b.op === 'restart') return J(await inboxRestart(env, b.id, 'me'));
+      /* [127] 대기 지시 순서 바꾸기(화면 버튼은 [129]) */
+      if (b.op === 'move') return J(await inboxMove(env, b.id, String(b.where || '')));
       /* 팀 카드 사진(로그인 뒤에만): 담당 → 사진 번호 */
       if (b.op === 'tphotos') {
         const r = await env.DB.prepare("SELECT k, v FROM agent_tasks WHERE k LIKE 'tphoto-%'").all();
@@ -783,6 +1126,12 @@ button,input,textarea{font-family:inherit}
 .ib-q{font-size:14px;font-weight:800;color:#fff;background:#4338ca;border-radius:6px;padding:1px 8px}
 .ib-cancel{margin-left:auto;background:#fff;border:2px solid #b91c1c;color:#b91c1c;font-size:15px;font-weight:800;border-radius:10px;padding:6px 14px;min-height:44px;cursor:pointer}
 .ib-cancel:disabled{opacity:.5;cursor:default}
+.ib-restart{margin-left:auto;background:#15803d;border:2px solid #15803d;color:#fff;font-size:15px;font-weight:900;border-radius:10px;padding:6px 14px;min-height:44px;cursor:pointer}
+.ib-restart+.ib-cancel{margin-left:0}
+.ib-restart:disabled{opacity:.5;cursor:default}
+.ib-stop{font-weight:800;color:#b45309}
+.tc-pz.tc-go{background:#15803d;color:#fff;border-color:#15803d}
+.tc-pz.tc-go:hover{background:#166534;color:#fff;border-color:#166534}
 .ib-pc{color:#0f172a;font-weight:700}
 .ib-res{font-size:16px;font-weight:600;line-height:1.55;color:#0f172a;margin-top:8px;padding:10px 12px;background:#fff;border:2px solid #15803d;border-left:6px solid #15803d;border-radius:10px;overflow-wrap:anywhere}
 .ib-res b{display:inline-block;font-size:14px;font-weight:800;color:#fff;background:#15803d;border-radius:999px;padding:1px 9px;margin:0 8px 2px 0;white-space:nowrap;vertical-align:1px}
@@ -1000,7 +1349,7 @@ button,input,textarea{font-family:inherit}
 /* 비서실장에게 묻기(지시 #94 [123]): 창 안 대화. 비서실장 답은 왼쪽(사진·이름), 대표님 질문은 오른쪽 */
 .sec-qa{display:flex;flex-direction:column;gap:12px}
 .sec-qa:empty{display:none}
-.sec-qa::before{content:"묻고 답하기";align-self:center;font-size:14px;font-weight:800;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 12px}
+.sec-qa::before{content:"대화";align-self:center;font-size:14px;font-weight:800;color:#334155;background:#f1f5f9;border-radius:999px;padding:2px 12px}
 .sq{display:flex;gap:8px;align-items:flex-start;min-width:0}
 .sq-me{justify-content:flex-end}
 .sq-me .sq-b{max-width:85%;background:#334155;color:#fff;border-radius:14px 14px 4px 14px;padding:8px 12px;font-size:16px;font-weight:700;line-height:1.5;overflow-wrap:anywhere}
@@ -1014,6 +1363,44 @@ button,input,textarea{font-family:inherit}
 .sq-gt{font-size:14px;font-weight:900;color:#334155;margin-top:2px}
 .sq-note{font-size:14px;line-height:1.5;color:#334155}
 .sq-wait{font-size:15px;color:#334155}
+/* [127] 비서실장에게 대화: 대표님 이름표·읽는 중 점·켜짐 표시 */
+.sc{display:flex;flex-direction:column;gap:12px}
+.sq-me{flex-direction:column;align-items:flex-end;gap:4px}
+.sq-hm{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:800;color:#334155}
+.sq-av{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#334155;color:#fff;font-size:13px;font-weight:900}
+.sq-txt{font-size:16px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.sq-meta{align-self:flex-end;font-size:14px;font-weight:700;color:#57534e}
+.sq-dots{display:inline-flex;gap:3px;margin-left:6px;vertical-align:middle}
+.sq-dots i{width:6px;height:6px;border-radius:50%;background:#854d0e;animation:tmDt 1.2s ease-in-out infinite}
+.sq-dots i:nth-child(2){animation-delay:-1s}.sq-dots i:nth-child(3){animation-delay:-.8s}
+.sec-on{display:flex!important;align-items:center;gap:6px}
+.sec-on:empty{display:none!important}
+.sec-on i{flex:0 0 auto;width:10px;height:10px;border-radius:50%;background:#94a3b8}
+.sec-on.on{color:#166534}.sec-on.on i{background:#16a34a}
+.sec-day{font-size:14px;font-weight:900;color:#334155;margin-bottom:-8px}
+.sec-day:empty{display:none}
+/* [126] 팀 조종 줄: 즉시 멈춤·일시정지, 마지막 활동, 멈춤 의심 */
+.tc{display:flex;flex-direction:column;gap:8px;margin:-8px 0 20px}
+.tc:empty{display:none}
+.tc-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;background:#fff;border:2px solid #334155;border-left:8px solid #334155;border-radius:12px;padding:10px 12px 10px 14px}
+.tc-row.paused{border-color:#b45309;background:#fffbeb}
+.tc-row.stall{border-color:#b91c1c;background:#fef2f2}
+.tc-i{flex:1 1 240px;min-width:0;display:flex;flex-direction:column;gap:2px}
+.tc-h{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:16px;font-weight:900}
+.tc-tag{font-size:14px;font-weight:900;color:#fff;background:#b91c1c;border-radius:999px;padding:1px 10px}
+.tc-row.paused .tc-tag{background:#b45309}
+.tc-s{font-size:15px;font-weight:700;color:#0f172a;overflow-wrap:anywhere}
+.tc-a{font-size:14px;color:#334155}
+.tc-ok{font-size:14px;font-weight:800;color:#15803d}
+.tc-pend{font-size:14px;font-weight:800;color:#1d4ed8}
+.tc-b{display:flex;gap:8px;flex:0 0 auto}
+.tc-stop,.tc-pz{min-height:44px;padding:8px 14px;border-radius:10px;font-size:15px;font-weight:900;cursor:pointer;white-space:nowrap}
+.tc-stop{background:#b91c1c;color:#fff;border:2px solid #b91c1c}
+.tc-stop:hover{background:#991b1b}
+.tc-pz{background:#fff;color:#0f172a;border:2px solid #334155}
+.tc-pz:hover{border-color:#b45309;color:#92400e}
+.tc-stop:disabled,.tc-pz:disabled{opacity:.55;cursor:default}
+.ag-stall{font-size:14px;font-weight:800;color:#b91c1c}
 .sec-ask{flex:0 0 auto;border-top:2px solid #ecd9ad;background:#fffdf7;padding:10px 12px 12px;display:flex;flex-direction:column;gap:8px}
 .sec-chips{display:flex;flex-wrap:wrap;gap:6px}
 .sec-chip{min-height:40px;padding:6px 12px;border-radius:999px;border:2px solid #854d0e;background:#fff;color:#713f12;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
@@ -1033,7 +1420,7 @@ button,input,textarea{font-family:inherit}
 .sec-pn{left:0;right:0;bottom:0;width:auto;max-width:none;max-height:84vh;border:0;border-top:4px solid #854d0e;border-radius:18px 18px 0 0;padding-bottom:env(safe-area-inset-bottom,0px)}
 }
 @media(max-width:420px){.tm-row{grid-template-columns:repeat(8,minmax(0,1fr));padding:8px 3px 6px}.tm-pm,.tm-m svg{width:38px;height:38px}.sec-fab .tm-pm{width:100%;height:100%}}
-@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new{animation:none}.ib-item{transition:none}.tm *{animation:none!important}.tm.tm-ph{animation:none!important}}
+@media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new,.sq-dots i{animation:none}.ib-item{transition:none}.tm *{animation:none!important}.tm.tm-ph{animation:none!important}}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){
 body{padding:10px}
@@ -1058,6 +1445,7 @@ body{padding:10px}
 .ag-row .ag-lt{grid-area:lt}.ag-row .ag-lr{grid-area:lr;font-size:14px}
 .ag-row .ag-lr:empty{display:none}
 .ib-box{padding:10px}
+.tc-b{width:100%}.tc-stop,.tc-pz{flex:1 1 0}
 .ib-box textarea{min-height:84px}
 .ib-hint,.ib-key{display:none}
 .ib-right{width:100%;margin-left:0}
@@ -1081,6 +1469,7 @@ body{padding:10px}
   </div>
   <div id="msg" class="ag-msg" style="display:none"></div>
   <div id="pcbar" class="pc-bar"></div>
+  <div id="teamCtl" class="tc" aria-live="polite"></div>
   <section class="ag-sec"><div id="todo" class="todo"></div></section>
   <section class="ag-sec"><h2>지시 보내기</h2>
     <div class="ib-box">
@@ -1096,14 +1485,14 @@ body{padding:10px}
   <section class="ag-sec"><h2>할 일 목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
   <section class="ag-sec" id="team"></section>
   <section class="ag-sec" id="logsec"></section>
-  <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="비서실장 오늘 브리핑 열기" title="비서실장 오늘 브리핑"></button>
+  <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="비서실장에게 말하기, 오늘 브리핑" title="비서실장에게"></button>
   <div id="secBg" class="sec-bg" hidden></div>
   <div id="secPanel" class="sec-pn" role="dialog" aria-labelledby="secTitle" hidden>
-    <div class="sec-hd"><span id="secFace"></span><div class="sec-ht"><b id="secTitle">비서실장 브리핑</b><span id="secDay"></span></div><button id="secX" class="sec-x" type="button">닫기</button></div>
-    <div id="secIn" class="sec-in"><div id="secBr" class="sec-br"></div><div id="secFt" class="sec-ft"></div><div id="secQa" class="sec-qa" aria-live="polite"></div></div>
+    <div class="sec-hd"><span id="secFace"></span><div class="sec-ht"><b id="secTitle">비서실장에게</b><span id="secOn" class="sec-on"></span></div><button id="secX" class="sec-x" type="button">닫기</button></div>
+    <div id="secIn" class="sec-in"><div id="secDay" class="sec-day"></div><div id="secBr" class="sec-br"></div><div id="secFt" class="sec-ft"></div><div id="secQa" class="sec-qa" aria-live="polite"></div></div>
     <form id="secForm" class="sec-ask" autocomplete="off">
       <div class="sec-chips" role="group" aria-label="자주 묻는 질문"><button class="sec-chip" type="button" data-q="오늘 할 일">오늘 할 일</button><button class="sec-chip" type="button" data-q="정할 것">정할 것</button><button class="sec-chip" type="button" data-q="막힌 일">막힌 일</button><button class="sec-chip" type="button" data-q="어제 끝난 일">어제 끝난 일</button><button class="sec-chip sec-chip-n" type="button" data-n="1">번호로 묻기</button></div>
-      <div class="sec-row"><input id="secQ" class="sec-q" type="text" maxlength="200" enterkeyhint="send" aria-label="비서실장에게 물을 말" placeholder="예: 121번 어떻게 됐어?"><button id="secAsk" class="sec-send" type="submit">묻기</button></div>
+      <div class="sec-row"><input id="secQ" class="sec-q" type="text" maxlength="500" enterkeyhint="send" aria-label="비서실장에게 할 말" placeholder="예: 지금 하던 일 멈춰 줘"><button id="secAsk" class="sec-send" type="submit">보내기</button></div>
     </form>
   </div>
 </div>
@@ -1111,7 +1500,7 @@ body{padding:10px}
 var PW='',PAGE_VER='__PAGE_VER__';
 var COLORS={main:'#334155',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e',secretary:'#854d0e'};
 /* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 메인은 merge-settings.mjs — 바꾸면 여기도) */
-var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Haiku · 낮음'};
+var MODEL={main:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Sonnet · 중간'};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
 function kst(ts){if(!ts)return '';var d=new Date(Number(ts)+9*3600000);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());}
@@ -1143,15 +1532,56 @@ function drawPcBar(d,now){
     w.appendChild(r);
   });
 }
+/* [126] 팀 조종 줄(맨 위 컴퓨터 줄 바로 아래): 즉시 멈춤·일시정지/다시 시작, 마지막 활동, 멈춤 의심.
+   누르면 확인 한 번 → 서버(op ctl) → 본부팀 채널이 3초 안에 읽고 하던 일을 끊은 뒤 '멈춤 완료'를 돌려준다 */
+var TC_BUSY={};
+function tcSend(c,action,btn){
+  var lb=c.label||'메인팀';
+  var ask=action==='stop'?lb+'이 하던 일을 지금 멈출까요?\n진행 중인 지시는 멈춤으로 바뀌고, 다시 시작을 누르면 이어서 합니다.':action==='pause'?lb+'을 일시정지할까요?\n하던 일은 마저 하고, 새 지시는 다시 시작을 누를 때까지 가져가지 않습니다.':action==='restart'?lb+'을 다시 시작할까요?'+(c.stopped_n?'\n멈춘 지시 '+c.stopped_n+'건을 대기 줄 맨 앞으로 되돌립니다.':''):'';
+  if(ask&&!window.confirm(ask))return;
+  TC_BUSY[c.team]=1;btn.disabled=true;btn.textContent=action==='stop'?'멈추는 중…':'바꾸는 중…';
+  post({pw:PW,op:'ctl',team:c.team,action:action}).then(function(d){TC_BUSY[c.team]=0;if(!d||!d.ok){alert('보내지 못했습니다'+(d&&d.error?': '+d.error:''));}load();})
+    .catch(function(){TC_BUSY[c.team]=0;alert('서버에 연결하지 못했습니다');load();});
+}
+function drawTeamCtl(d,now){
+  var w=document.getElementById('teamCtl');if(!w)return;
+  var cs=(d.cards||[]).filter(function(c){return c.team&&c.ctl;});
+  w.textContent='';
+  cs.forEach(function(c){
+    var k=c.ctl,pend=k.seq>k.ack&&k.stop_ts&&now-k.stop_ts<10*60000;
+    var r=el('div','tc-row'+(c.stall?' stall':k.paused?' paused':''));r.style.borderLeftColor=c.stall?'#b91c1c':k.paused?'#b45309':color(c.agent);
+    var i=el('div','tc-i'),h=el('div','tc-h');h.appendChild(document.createTextNode(c.label||c.agent));
+    if(c.stall)h.appendChild(el('span','tc-tag','멈춤 의심'));if(k.paused){var pt=el('span','tc-tag','일시정지 중');pt.style.background='#b45309';h.appendChild(pt);}
+    i.appendChild(h);
+    var st=c.stall?'진행 중인 지시 '+(c.open_n||0)+'건이 있는데 '+span(now-c.last_act)+'째 움직임이 없어요'
+      :k.paused?'하던 일은 마저 하고, 새 지시는 가져가지 않아요'
+      :c.working?'일하는 중'+(c.since&&span(now-c.since)?' ('+span(now-c.since)+'째)':'')
+      :c.online?'켜짐, 지시 기다리는 중':'꺼짐';
+    i.appendChild(el('div','tc-s',st));
+    if(c.last_act)i.appendChild(el('div','tc-a','마지막 활동 '+ago(now-c.last_act)+' ('+kst(c.last_act)+')'));
+    if(c.stopped_n&&!pend)i.appendChild(el('div','tc-a','멈춘 지시 '+c.stopped_n+'건 — 다시 시작을 누르면 이어서 합니다'));
+    if(pend)i.appendChild(el('div','tc-pend',now-k.stop_ts<30000?'멈추는 중… 15초 안에 멈춥니다':'멈춤 확인이 아직 없어요(컴퓨터가 꺼져 있으면 멈출 일이 없습니다)'));
+    else if(k.ack&&k.ack===k.seq&&k.ack_ts&&now-k.ack_ts<6*3600000)i.appendChild(el('div','tc-ok','멈춤 완료 '+kst(k.ack_ts)+(k.ack_pc?', '+k.ack_pc:'')));
+    r.appendChild(i);
+    var b=el('div','tc-b');
+    var s1=el('button','tc-stop',pend?'멈추는 중…':'즉시 멈춤');s1.type='button';s1.disabled=!!(pend||TC_BUSY[c.team]);s1.onclick=function(){tcSend(c,'stop',s1);};
+    /* 일시정지 중이거나 멈춘 지시가 있으면 같은 자리에 '다시 시작'(일시정지 풀기 + 멈춘 지시 되돌리기) */
+    var go=!!(k.paused||c.stopped_n);
+    var s2=el('button','tc-pz'+(go?' tc-go':''),go?'다시 시작'+(c.stopped_n?' ('+c.stopped_n+'건)':''):'일시정지');s2.type='button';s2.disabled=!!TC_BUSY[c.team];s2.onclick=function(){tcSend(c,go?'restart':'pause',s2);};
+    b.appendChild(s1);b.appendChild(s2);r.appendChild(b);w.appendChild(r);
+  });
+}
 function card(c,now){
   var w=el('div','ag-card '+(c.working?'on':'off'));w.style.borderLeftColor=color(c.agent);
   w.appendChild(tmPic(c.agent,!!c.working,false));
   var h=el('div','ag-head');var av=el('span','ag-av',(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
-  var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':(c.online?'wait':'off')));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':(c.online?'켜짐, 지시 기다리는 중':(c.agent==='main'?'꺼짐':'쉬는 중'))));st.appendChild(b);
+  var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':(c.online?'wait':'off')));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':(c.online?(c.agent==='secretary'?'켜짐, 대화 기다리는 중':'켜짐, 지시 기다리는 중'):(c.agent==='main'||c.agent==='secretary'?'꺼짐':'쉬는 중'))));st.appendChild(b);
   if(c.working&&c.since){var sp=span(now-c.since);st.appendChild(el('span','ag-el',sp?sp+'째':'방금 시작'));}
   var wk=c.works||[];if(wk.length>1)st.appendChild(el('span','ag-multi','동시에 '+wk.length+'건'));
   w.appendChild(st);
+  if(c.stall)w.appendChild(el('div','ag-stall','멈춤 의심: 진행 중인데 '+span(now-c.last_act)+'째 움직임 없음'));
+  else if(c.last_act)w.appendChild(el('div','ag-k','마지막 활동 '+ago(now-c.last_act)+' ('+kst(c.last_act)+')'));
   if(!c.last_ts&&!c.title){w.appendChild(el('div','ag-none','아직 기록이 없습니다'));if(MODEL[c.agent])w.appendChild(el('div','ag-foot','모델 '+MODEL[c.agent]));return w;}
   var bx=el('div');bx.appendChild(el('div','ag-k',c.working?'하고 있는 일':'마지막 일'));
   if(wk.length>1){var ul=el('ul','ag-works');wk.forEach(function(x){var li=el('li');var sp2=span(now-x.since);li.appendChild(el('span',null,sp2?sp2+'째':'방금'));li.appendChild(document.createTextNode(x.title||'(제목 없음)'));ul.appendChild(li);});bx.appendChild(ul);}
@@ -1498,6 +1928,12 @@ function renderLog(log){
   }
   if(nTest){var tb=el('button','ib-more ag-logmore',SHOW_TEST?'시험 기록 숨기기':'시험 기록 '+nTest+'건도 보기');tb.type='button';tb.onclick=function(){SHOW_TEST=!SHOW_TEST;render(LAST_D);};lg.appendChild(tb);}
 }
+function ibRestart(id,btn){
+  if(!confirm('지시 #'+id+'을(를) 다시 시작할까요? 대기 줄 맨 앞으로 가서 본부팀이 이어서 합니다.'))return;
+  btn.disabled=true;btn.textContent='보내는 중…';
+  post({pw:PW,op:'restart',id:id}).then(function(d){if(!d||!d.ok)alert((d&&d.error)||'다시 시작하지 못했습니다');load();})
+    .catch(function(){alert('서버에 연결하지 못했습니다');btn.disabled=false;btn.textContent='다시 시작';});
+}
 function ibCancel(id,btn){
   if(!confirm('지시 #'+id+'을(를) 취소할까요? 아직 시작하지 않은 지시만 취소됩니다.'))return;
   btn.disabled=true;
@@ -1597,6 +2033,8 @@ function ibItem(x){
   if(x.pc)meta.appendChild(el('span','ib-pc',x.pc+'에서 처리'));
   else if(st==='sent')meta.appendChild(el('span',null,x.q>1?'앞 지시를 컴퓨터가 가져간 뒤 차례로':'곧 컴퓨터가 가져갑니다'));
   else if(st==='cancel')meta.appendChild(el('span',null,'취소함'));
+  /* [127] 멈춘 지시: 다시 시작(대기 줄 맨 앞으로 되돌려 본부팀이 다시 가져감) */
+  if(x.stopped&&x.id!=null){meta.appendChild(el('span','ib-stop','멈춤'));var rb=el('button','ib-restart','다시 시작');rb.type='button';rb.onclick=function(){ibRestart(x.id,rb);};meta.appendChild(rb);}
   if((st==='sent'||st==='wait')&&x.id!=null){var cb=el('button','ib-cancel','취소');cb.type='button';cb.onclick=function(){ibCancel(x.id,cb);};meta.appendChild(cb);}
   m.appendChild(meta);
   var fin=st==='done'||st==='decide';
@@ -1698,6 +2136,7 @@ function render(d){
   var now=Number(d.now)||Date.now();
   IB_LAST=d.inbox||[];renderChat(d.chat,!!CH_LAST);chatPoll();
   drawPcBar(d,now);
+  drawTeamCtl(d,now);
   if(!typing()){renderTodo(d);renderInbox(d.inbox);drawCols(d);}
   document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+ago(now-d.tasks_ts)+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
   drawTeam(d,now);
@@ -1736,7 +2175,7 @@ function drawFab(n){
   var b=document.getElementById('secFab');if(!b)return;var nu=secUr().length;var key=n+'|'+nu+'|'+String(TEAM_PHOTOS.secretary).length;if(b.getAttribute('data-k')===key)return;b.setAttribute('data-k',key);b.textContent='';b.appendChild(secFace());
   if(n)b.appendChild(el('span','sec-cnt',n>9?'9+':String(n)));
   if(nu)b.appendChild(el('span','sec-ur'));
-  b.setAttribute('aria-label','비서실장 오늘 브리핑 열기'+(n?', 정하실 것 '+n+'건':'')+(nu?', 안 본 아침 브리핑 있음':''));
+  b.setAttribute('aria-label','비서실장에게 말하기, 오늘 브리핑'+(n?', 정하실 것 '+n+'건':'')+(nu?', 안 본 아침 브리핑 있음':''));
   var f=document.getElementById('secFace');if(f){f.textContent='';f.appendChild(secFace());}
 }
 function secGo(go){
@@ -1750,7 +2189,7 @@ function secGo(go){
 }
 function secRender(br){
   var box=document.getElementById('secBr');box.textContent='';
-  document.getElementById('secDay').textContent=(br.day_ko||'')+' 브리핑';
+  document.getElementById('secDay').textContent='오늘 브리핑 · '+(br.day_ko||'');
   (br.notes||[]).forEach(function(t){box.appendChild(el('div','sec-note',t));});
   if(br.empty){box.appendChild(el('div','sec-empty','오늘 급한 건 없습니다'));}
   (br.sections||[]).forEach(function(s){
@@ -1778,11 +2217,12 @@ function secOpen(){
   var box=document.getElementById('secBr');box.textContent='';box.appendChild(el('div','sec-empty','브리핑을 만드는 중입니다'));
   document.getElementById('secFt').textContent='';document.getElementById('secIn').scrollTop=0;document.getElementById('secX').focus();
   var my=++SEC_REQ;
+  scPoll(0);
   post({pw:PW,op:'brief'}).then(function(d){if(my!==SEC_REQ||!SEC_OPEN)return;if(d&&d.ok&&d.brief)secRender(d.brief);else{box.textContent='';box.appendChild(el('div','sec-note','브리핑을 만들지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));}})
     .catch(function(){if(my!==SEC_REQ)return;box.textContent='';box.appendChild(el('div','sec-note','서버에 연결하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));});
 }
 function secClose(back){
-  if(!SEC_OPEN)return;SEC_OPEN=false;
+  if(!SEC_OPEN)return;SEC_OPEN=false;clearTimeout(SC_T);
   document.getElementById('secPanel').hidden=true;document.getElementById('secBg').hidden=true;
   var fb=document.getElementById('secFab');fb.setAttribute('aria-expanded','false');if(back!==false)fb.focus();
 }
@@ -1790,9 +2230,9 @@ function secClose(back){
    글자는 전부 textContent 로 넣는다. 모르는 질문이면 말풍선에 data-unknown — [124] "비서실장에게 넘기기" 버튼 자리 */
 var SQ_BUSY=false,SQ_MAX=200;
 function sqScroll(n){var box=document.getElementById('secIn');if(!n||!box)return;box.scrollTop=Math.max(0,n.offsetTop-8);}
-function sqKeep(){var qa=document.getElementById('secQa');while(qa.children.length>30)qa.removeChild(qa.firstChild);}
+function sqKeep(){var qa=document.getElementById('secQa'),n=qa.children.length;for(var i=0;i<qa.children.length&&n>40;){var c=qa.children[i];if(c.getAttribute('data-sid')){i++;continue;}qa.removeChild(c);n--;}}
 function sqSec(){var w=el('div','sq sq-sec'),b=el('div','sq-b'),h=el('div','sq-hd'),f=el('span','sq-face');f.appendChild(secFace());h.appendChild(f);h.appendChild(el('b','sq-who','비서실장'));b.appendChild(h);w.appendChild(b);return {w:w,b:b};}
-function sqMe(t){var w=el('div','sq sq-me');w.appendChild(el('div','sq-b',t));return w;}
+function sqMe(t,meta){var w=el('div','sq sq-me'),h=el('div','sq-hm');h.appendChild(el('span','sq-av','대'));h.appendChild(document.createTextNode('대표님'+(meta?' · '+meta:'')));w.appendChild(h);w.appendChild(el('div','sq-b',t));return w;}
 function sqItems(b,g){
   if(g.title)b.appendChild(el('div','sq-gt',g.title));
   var ul=el('ul','sec-l');ul.style.setProperty('--c',SEC_COL[g.key]||'#854d0e');
@@ -1811,7 +2251,7 @@ function sqFill(s,a){
   (a.notes||[]).forEach(function(t){s.b.appendChild(el('p','sq-note',t));});
   if(a.unknown){s.w.setAttribute('data-unknown','1');s.b.appendChild(el('p','sq-note','아래 버튼이나 번호(예: 121번, 지시 94)로 물어봐 주세요.'));}
 }
-function sqBusy(on){SQ_BUSY=on;document.getElementById('secAsk').disabled=on;document.querySelectorAll('.sec-chip').forEach(function(c){c.disabled=on;});}
+function sqBusy(on){SQ_BUSY=on;document.getElementById('secAsk').disabled=on||SC_BUSY;document.querySelectorAll('.sec-chip').forEach(function(c){c.disabled=on;});}
 function sqAsk(q){
   q=String(q||'').trim();if(!q||SQ_BUSY||!PW)return;
   if(q.length>SQ_MAX)q=q.slice(0,SQ_MAX);
@@ -1824,10 +2264,59 @@ function sqAsk(q){
     else fin({head:'답을 가져오지 못했습니다. 다시 로그인해 주세요.'});
   }).catch(function(){fin({head:'서버에 연결하지 못했습니다. 잠시 뒤 다시 물어봐 주세요.'});});
 }
-document.getElementById('secForm').onsubmit=function(e){e.preventDefault();var i=document.getElementById('secQ'),q=i.value;if(!q.trim()||SQ_BUSY)return;i.value='';sqAsk(q);};
+/* [127] 비서실장에게(대화): 적은 말은 늘 켜 둔 비서실장 세션이 받아 답한다(op secsend). 창이 열려 있으면 2초마다 새 답을 읽는다(op secchat).
+   비서실장이 꺼져 있으면 서버가 기본 답(위 버튼과 같은 답)을 바로 준다. 대화는 서버에 남아 휴대폰·PC·텔레그램이 같이 본다. */
+var SC_T=null,SC_EL={},SC_SIG={},SC_BUSY=false,SC_MAX=500;
+function scOn(on){var e=document.getElementById('secOn');e.textContent='';if(on==null)return;e.className='sec-on'+(on?' on':'');e.appendChild(el('i'));e.appendChild(document.createTextNode(on?'켜짐 · 보통 10초 안에 답해요':'꺼짐 · 정해진 질문만 바로 답해요'));}
+function scRow(x){
+  var w=el('div','sc');w.setAttribute('data-sid',String(x.id));
+  w.appendChild(sqMe(x.text,(x.src==='tg'?'텔레그램 · ':'')+kst(x.ts)));
+  var s=sqSec();
+  if(x.answer){
+    if(x.aj)sqFill(s,x.aj);else s.b.appendChild(el('div','sq-txt',x.answer));
+    s.b.appendChild(el('span','sq-meta',(x.fb?'기본 답 · ':'')+kst(x.answer_ts)));
+  }else{
+    var p=el('p','sq-wait',x.status==='taken'?'읽는 중':'비서실장에게 보냈어요');
+    if(x.status==='taken'){var dt=el('span','sq-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));p.appendChild(dt);}
+    s.b.appendChild(p);
+  }
+  w.appendChild(s.w);return w;
+}
+function scApply(d,focusId){
+  if(!d||!d.ok)return;scOn(!!d.online);
+  var qa=document.getElementById('secQa'),last=null;
+  (d.rows||[]).forEach(function(x){
+    if(x.test&&!SHOW_TEST)return;
+    var sig=x.status+'|'+(x.answer_ts||'')+'|'+(x.answer||'').length;if(SC_SIG[x.id]===sig&&SC_EL[x.id]&&SC_EL[x.id].parentNode)return;
+    var n=scRow(x),o=SC_EL[x.id];
+    if(o&&o.parentNode)o.parentNode.replaceChild(n,o);else qa.appendChild(n);
+    SC_EL[x.id]=n;SC_SIG[x.id]=sig;last=n;
+  });
+  /* 처음 열 때는 브리핑부터 보이되, 30분 안에 오간 대화가 있으면 마지막 대화로 내린다 */
+  var rs=d.rows||[],lt=rs.length?rs[rs.length-1]:null;
+  if(focusId&&SC_EL[focusId])sqScroll(SC_EL[focusId]);else if(last&&SC_SEEN)sqScroll(last);else if(!SC_SEEN&&lt&&SC_EL[lt.id]&&Date.now()-lt.ts<30*60000)sqScroll(SC_EL[lt.id]);
+  SC_SEEN=true;
+}
+var SC_SEEN=false;
+function scPoll(ms){clearTimeout(SC_T);if(!SEC_OPEN)return;SC_T=setTimeout(function(){
+  if(!SEC_OPEN)return;if(document.hidden||!PW){scPoll(2000);return;}
+  post({pw:PW,op:'secchat'}).then(function(d){if(SEC_OPEN)scApply(d);scPoll(2000);}).catch(function(){scPoll(4000);});
+},ms==null?2000:ms);}
+function scSend(t){
+  t=String(t||'').trim();if(!t||SC_BUSY||!PW)return;
+  if(t.length>SC_MAX)t=t.slice(0,SC_MAX);
+  SC_BUSY=true;document.getElementById('secAsk').disabled=true;
+  var i=document.getElementById('secQ');
+  post({pw:PW,op:'secsend',text:t}).then(function(d){
+    SC_BUSY=false;document.getElementById('secAsk').disabled=SQ_BUSY;
+    if(d&&d.ok){i.value='';scApply(d,d.id);scPoll(1500);return;}
+    var s=sqSec();s.b.appendChild(el('p','sq-h',d&&d.error?d.error:'보내지 못했습니다. 다시 로그인해 주세요.'));document.getElementById('secQa').appendChild(s.w);sqScroll(s.w);
+  }).catch(function(){SC_BUSY=false;document.getElementById('secAsk').disabled=SQ_BUSY;var s=sqSec();s.b.appendChild(el('p','sq-h','서버에 연결하지 못했습니다. 글은 그대로 두었으니 다시 보내 주세요.'));document.getElementById('secQa').appendChild(s.w);sqScroll(s.w);});
+}
+document.getElementById('secForm').onsubmit=function(e){e.preventDefault();var q=document.getElementById('secQ').value;if(!q.trim()||SC_BUSY)return;scSend(q);};
 document.querySelectorAll('.sec-chip').forEach(function(c){c.onclick=function(){
   if(c.getAttribute('data-n')){var i=document.getElementById('secQ');i.placeholder='예: 121번 또는 지시 94';
-    var s=sqSec();s.b.appendChild(el('p','sq-h','몇 번을 볼까요?'));s.b.appendChild(el('p','sq-note','작업목록 번호(예: 121번)나 지시 번호(예: 지시 94)를 아래 칸에 적고 묻기를 눌러 주세요.'));
+    var s=sqSec();s.b.appendChild(el('p','sq-h','몇 번을 볼까요?'));s.b.appendChild(el('p','sq-note','작업목록 번호(예: 121번)나 지시 번호(예: 지시 94)를 아래 칸에 적고 보내기를 눌러 주세요.'));
     var qa=document.getElementById('secQa');qa.appendChild(s.w);sqKeep();sqScroll(s.w);i.focus();return;}
   sqAsk(c.getAttribute('data-q'));};});
 document.getElementById('secFab').onclick=function(){if(SEC_OPEN)secClose();else secOpen();};

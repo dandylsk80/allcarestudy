@@ -13073,6 +13073,8 @@ const ALLCARE_WORKER = {
       try { return await callinHandle(request, env, ctx); }
       catch (e) { console.log('callin 실패', e && e.message); return new Response(JSON.stringify({ ok: false }), { status: 500, headers: { 'Content-Type': 'application/json' } }); }
     }
+    /* 텔레그램 → 비서실장(2026-12-18 [127]) — 텔레그램 서버 요청이 막히지 않게 스크래퍼 차단보다 먼저. 처리는 agents.mjs */
+    if (new URL(request.url).pathname === '/api/tg-hook' && request.method === 'POST') { const __tg = await agentsRoute(request, env, '/api/tg-hook'); if (__tg) return __tg; }
     const __blk = blockScraper(request); if(__blk) return __blk;
     const url = new URL(request.url);
     const path = decodeURIComponent(url.pathname);
