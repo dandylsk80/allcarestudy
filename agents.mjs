@@ -33,6 +33,10 @@ export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞
 const CHAT_MAX_TEXT = 500, CHAT_KEEP = 2000;
 const FILE_MAX_B64 = 1900000; /* 결정 시안 사진 한 장(base64) 최대 — D1 한 칸 2MB 아래 */
 const TPHOTO_MAX_B64 = 400000; /* 팀 사진 한 장(base64) 최대 — 지시 #67 화질. 원본 약 290KB 까지 */
+/* [137] 팀 카드 영상(mp4, 사장님이 자르고 반복 처리한 것 그대로) — D1 한 칸 2MB 아래라 원본 약 1.4MB 까지. 올리기는 sites-tools/agentlog/team-video.mjs */
+const TVIDEO_MAX_B64 = 1900000;
+/* [137] 팀 카드 목소리(유튜브와 같은 SunHi). 글자 200자까지, 무료 등급 60초 20회라 서버는 60초 15회까지만 부른다(같은 글은 캐시) */
+const TTS_MAX = 200, TTS_RL_N = 15, TTS_RL_MS = 60000, TTS_VOICE = 'ko-KR-SunHiNeural';
 /* 결정 필요 내용 정리: { what:[3줄], options:[{key,title,desc,rec,files:[id]}] } — 글자만 남기고 길이 제한 */
 function cleanDecide(d) {
   if (!d || typeof d !== 'object') return null;
@@ -127,9 +131,9 @@ async function handleLog(request, env) {
   if (!pc) return J({ ok: false }, 403);
   if (!env.DB) return J({ ok: false, error: 'no DB' }, 500);
   const raw = await request.text();
-  if (raw.length > (raw.indexOf('"ev":"tasks"') >= 0 || raw.indexOf('"ev":"migrate"') >= 0 ? 120000 : 30000) && !(raw.length < FILE_MAX_B64 + 2000 && raw.indexOf('"ev":"file"') >= 0) && !(raw.length < TPHOTO_MAX_B64 + 2000 && raw.indexOf('"ev":"team-photo"') >= 0)) return J({ ok: false, error: 'too big' }, 413);
+  if (raw.length > (raw.indexOf('"ev":"tasks"') >= 0 || raw.indexOf('"ev":"migrate"') >= 0 ? 120000 : 30000) && !(raw.length < FILE_MAX_B64 + 2000 && raw.indexOf('"ev":"file"') >= 0) && !(raw.length < TPHOTO_MAX_B64 + 2000 && raw.indexOf('"ev":"team-photo"') >= 0) && !(raw.length < TVIDEO_MAX_B64 + 2000 && raw.indexOf('"ev":"team-video"') >= 0)) return J({ ok: false, error: 'too big' }, 413);
   let b; try { b = JSON.parse(raw); } catch (e) { return J({ ok: false, error: 'json' }, 400); }
-  if (raw.length > (b.ev === 'tasks' || b.ev === 'migrate' ? 120000 : 30000) && b.ev !== 'file' && b.ev !== 'team-photo') return J({ ok: false, error: 'too big' }, 413);  /* 큰 한도는 작업목록·사진 두 종류만(글자 속 흉내 막기). 작업목록은 지시 #68 로 결정 설명 2,400자 × 여러 건이라 6만→12만 */
+  if (raw.length > (b.ev === 'tasks' || b.ev === 'migrate' ? 120000 : 30000) && b.ev !== 'file' && b.ev !== 'team-photo' && b.ev !== 'team-video') return J({ ok: false, error: 'too big' }, 413);  /* 큰 한도는 작업목록·사진 두 종류만(글자 속 흉내 막기). 작업목록은 지시 #68 로 결정 설명 2,400자 × 여러 건이라 6만→12만 */
   const now = Date.now();
   const test = b.test ? 1 : 0;
   /* [132-5 보강] 지시 번호를 받는 ev 는 옮겨진 옛 행(moved)이면 새 번호(moved_to)를 따라간다(최대 5번) — 바꿔 탄 뒤에도 켜져 있던 옛 채널이 옛 번호로 계속 일하게.
@@ -310,6 +314,26 @@ async function handleLog(request, env) {
     const old = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind('tphoto-' + a).first();
     await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind('tphoto-' + a, String(r.id), now, pc).run();
     if (old && num(old.v)) await env.DB.prepare('DELETE FROM agent_file WHERE id = ?1').bind(num(old.v)).run();
+    return J({ ok: true, id: r.id });
+  }
+  /* [137] 팀 카드 영상 바꾸기·빼기(team-video.mjs) — 사진과 같은 방식: D1 에만, 로그인 뒤 서명 붙은 주소로만 내려준다.
+     sha 가 지금 것과 같으면 다시 넣지 않는다(같은 파일을 여러 번 돌려도 주소가 안 바뀜). del:true 면 그 팀 영상을 뺀다 */
+  if (b.ev === 'team-video') {
+    const a = String(b.a || '');
+    if (!AGENT_LIST.some(function (x) { return x[0] === a; })) return J({ ok: false, error: 'a' }, 400);
+    const old = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind('tvideo-' + a).first();
+    let ov = {}; try { ov = old ? JSON.parse(old.v) : {}; } catch (e) { ov = {}; }
+    if (b.del) {
+      if (old) await env.DB.prepare('DELETE FROM agent_tasks WHERE k = ?1').bind('tvideo-' + a).run();
+      if (num(ov.id)) await env.DB.prepare('DELETE FROM agent_file WHERE id = ?1').bind(num(ov.id)).run();
+      return J({ ok: true, del: !!old });
+    }
+    const data = String(b.data || ''), sha = String(b.sha || '').replace(/[^0-9a-f]/g, '').slice(0, 64);
+    if (String(b.mime || '') !== 'video/mp4' || !data || data.length > TVIDEO_MAX_B64 || /[^A-Za-z0-9+\/=]/.test(data)) return J({ ok: false, error: 'data' }, 400);
+    if (sha && ov.sha === sha && num(ov.id)) return J({ ok: true, id: ov.id, same: true });
+    const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, NULL, ?2, ?3) RETURNING id').bind(now, 'video/mp4', data).first();
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind('tvideo-' + a, JSON.stringify({ id: r.id, sha: sha }), now, pc).run();
+    if (num(ov.id)) await env.DB.prepare('DELETE FROM agent_file WHERE id = ?1').bind(num(ov.id)).run();
     return J({ ok: true, id: r.id });
   }
   /* 결정 답 가져가기 — 이 컴퓨터가 맡았던 지시의 답 중 아직 안 넘긴 것 1건 */
@@ -2325,10 +2349,12 @@ export async function agentsData(env) {
     inbox.push({ decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', team: r.pc ? t : '', team_label: r.pc ? teamLabel(t) : '', wait_why: why, taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test, stopped: isStopped(r, ctls[t]), steps: stepsOf(r.steps) });
   }
   const chat = await chatRows(env, null);
-  const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'thb-%' OR k LIKE 'busy-%' OR k LIKE 'tphoto-%'").all();
+  const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'thb-%' OR k LIKE 'busy-%' OR k LIKE 'tphoto-%' OR k LIKE 'tvideo-%'").all();
   /* 사장님 팀 사진이 바뀌면 화면이 다시 받게 사진 번호 묶음을 같이 보낸다(지시 #50) */
   const tp = ((hr && hr.results) || []).filter(function (r) { return r.k.indexOf('tphoto-') === 0; }).map(function (r) { return r.k.slice(7) + ':' + r.v; }).sort().join(',');
   const hrs = (hr && hr.results) || [];
+  /* [137] 팀 영상 묶음(팀:파일번호) — 바뀌면 화면이 영상 주소를 다시 받는다 */
+  const tv = hrs.filter(function (r) { return r.k.indexOf('tvideo-') === 0; }).map(function (r) { let id = ''; try { id = JSON.parse(r.v).id; } catch (e) {} return r.k.slice(7) + ':' + id; }).sort().join(',');
   /* 바쁨 신호: 팀 → 컴퓨터 → 시각. 'busy-<pc>' 는 본부1팀, 'busy-<pc>-<팀>' 은 그 팀 */
   const busyBy = {}, busyPc = {};
   hrs.forEach(function (r) {
@@ -2373,7 +2399,7 @@ export async function agentsData(env) {
   const dtAns = await taskAnswers(env, tasksTs);
   /* [132] 한 목록 스위치·목록 판 번호(화면 [132-4] 가 쓴다) */
   let itemsFlag = 0, lv = 0; try { itemsFlag = (await itemsOn(env)) ? 1 : 0; lv = await lvGet(env); } catch (e) {}
-  const out = { ok: true, ver: PAGE_VER, tp: tp, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
+  const out = { ok: true, ver: PAGE_VER, tp: tp, tv: tv, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
   /* [132-4] 스위치가 켜져 있으면 한 목록(화면이 지시와 보고·할 일 칸·업무처리 결정 대신 이것으로 그린다). 꺼져 있으면 응답에 list 가 없다 */
   if (itemsFlag) {
     const tl = {}; cards.forEach(function (c) { if (c.team) tl[c.team] = c.last_act || 0; });
@@ -2383,6 +2409,76 @@ export async function agentsData(env) {
 }
 
 /* 라우터: 처리했으면 Response, 아니면 null */
+/* ===== [137] 팀 카드 영상·목소리 ===== */
+function hexOf(buf) { return Array.from(new Uint8Array(buf)).map(function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
+async function tvSig(env, id) {
+  const k = await crypto.subtle.importKey('raw', new TextEncoder().encode('tv|' + String((env && env.DASH_PW) || '')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return hexOf(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode('tv:' + id))).slice(0, 32);
+}
+async function tvResp(request, env, id) {
+  const H = { 'X-Robots-Tag': 'noindex, nofollow' };
+  if (!env.DASH_PW || !env.DB || !id) return new Response('not found', { status: 404, headers: Object.assign({ 'Cache-Control': 'no-store' }, H) });
+  const t = new URL(request.url).searchParams.get('t') || '';
+  if (!same(t, await tvSig(env, id))) return new Response('forbidden', { status: 403, headers: Object.assign({ 'Cache-Control': 'no-store' }, H) });
+  /* 풀린 바이트는 서버 캐시에도 둔다(D1 을 매번 읽지 않게). 캐시 열쇠는 서명 뒤 안쪽 주소라 밖에서 바로 못 꺼낸다 */
+  const ck = new Request(new URL(request.url).origin + '/__tv-cache/' + id + '-' + t);
+  const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  let bin = null;
+  if (cache) { const hit = await cache.match(ck).catch(function () { return null; }); if (hit) bin = new Uint8Array(await hit.arrayBuffer()); }
+  if (!bin) {
+    const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1').bind(id).first();
+    if (!f || f.mime !== 'video/mp4') return new Response('not found', { status: 404, headers: Object.assign({ 'Cache-Control': 'no-store' }, H) });
+    const s = atob(f.data); bin = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) bin[i] = s.charCodeAt(i);
+    if (cache) await cache.put(ck, new Response(bin, { headers: { 'Content-Type': 'video/mp4', 'Cache-Control': 'public, max-age=2592000' } })).catch(function () {});
+  }
+  const n = bin.length, base = Object.assign({ 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=31536000, immutable' }, H);
+  const rg = request.headers.get('Range');
+  if (rg) {
+    const m = rg.match(/^bytes=(\d*)-(\d*)$/);
+    let a = m && m[1] !== '' ? Number(m[1]) : null, z = m && m[2] !== '' ? Number(m[2]) : null;
+    if (m && a == null && z != null) { a = Math.max(0, n - z); z = n - 1; }
+    if (m && a != null && (z == null || z >= n)) z = n - 1;
+    if (!m || a == null || a > z || a >= n) return new Response(null, { status: 416, headers: Object.assign({ 'Content-Range': 'bytes */' + n }, base) });
+    const part = bin.slice(a, z + 1);
+    return new Response(request.method === 'HEAD' ? null : part, { status: 206, headers: Object.assign({ 'Content-Range': 'bytes ' + a + '-' + z + '/' + n, 'Content-Length': String(part.length) }, base) });
+  }
+  return new Response(request.method === 'HEAD' ? null : bin, { headers: Object.assign({ 'Content-Length': String(n) }, base) });
+}
+function ttsEsc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;'); }
+/* 유튜브 azure.mjs 와 같은 SSML(문장 사이 0.25초 쉼, 빠르기 그대로) */
+function ttsSsml(text) {
+  const body = text.split(/(?<=[.?!])\s+/).filter(Boolean).map(ttsEsc).join('<break time="250ms"/>');
+  return '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="ko-KR"><voice name="' + TTS_VOICE + '"><prosody rate="+0%">' + body + '</prosody></voice></speak>';
+}
+function ttsNo(why) { return J({ ok: false, fallback: true, error: why }); }
+/* 화면 글 → mp3 응답. 같은 글은 서버 캐시(30일)로 다시 부르지 않는다. 키(AZURE_TTS_KEY)는 본부팀이 시크릿으로 등록 */
+export async function ttsResp(env, text0, origin) {
+  const text = String(text0 == null ? '' : text0).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!text) return J({ ok: false, error: '읽을 글이 없습니다' });
+  if (text.length > TTS_MAX) return J({ ok: false, error: TTS_MAX + '자까지 읽을 수 있습니다' });
+  if (!env.AZURE_TTS_KEY) return ttsNo('nokey');
+  const hd = { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' };
+  const ck = new Request(origin + '/__tts-cache/' + hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(TTS_VOICE + '|' + text))));
+  const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  if (cache) { const hit = await cache.match(ck).catch(function () { return null; }); if (hit) return new Response(hit.body, { headers: Object.assign({ 'X-Tts': 'cache' }, hd) }); }
+  /* 연타 막기: 최근 60초 부른 시각을 D1 한 칸에 둔다 */
+  const now = Date.now();
+  const rl = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'tts-rl'").first();
+  let ts = []; try { ts = JSON.parse((rl && rl.v) || '[]').filter(function (x) { return now - x < TTS_RL_MS; }); } catch (e) { ts = []; }
+  if (ts.length >= TTS_RL_N) return ttsNo('busy');
+  ts.push(now);
+  await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('tts-rl', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(JSON.stringify(ts), now).run();
+  const region = String(env.AZURE_TTS_REGION || 'koreacentral').replace(/[^a-z0-9]/g, '');
+  let r = null;
+  try {
+    r = await fetch('https://' + region + '.tts.speech.microsoft.com/cognitiveservices/v1', { method: 'POST', headers: { 'Ocp-Apim-Subscription-Key': env.AZURE_TTS_KEY, 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'User-Agent': 'company-tts' }, body: ttsSsml(text) });
+  } catch (e) { return ttsNo('fetch'); }
+  if (!r || !r.ok) return ttsNo('azure ' + (r ? r.status : 0));
+  const buf = await r.arrayBuffer();
+  if (buf.byteLength < 1000) return ttsNo('empty');
+  if (cache) await cache.put(ck, new Response(buf, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=2592000' } })).catch(function () {});
+  return new Response(buf, { headers: Object.assign({ 'X-Tts': 'azure' }, hd) });
+}
 export async function agentsRoute(request, env, path) {
   if (path === '/api/agentlog' && request.method === 'POST') {
     try { return await handleLog(request, env); } catch (e) { return J({ ok: false, error: 'server' }, 500); }
@@ -2477,6 +2573,15 @@ export async function agentsRoute(request, env, path) {
         const map = {}; ((r && r.results) || []).forEach(function (x) { const id = num(x.v); if (id) map[x.k.slice(7)] = id; });
         return J({ ok: true, map: map });
       }
+      /* [137] 팀 영상: 팀 → {id, t(서명)}. 영상은 GET /dashboard/company/tv/<id>.mp4?t= 로 받는다(브라우저 캐시·구간 요청이 되게) */
+      if (b.op === 'tvideos') {
+        const r = await env.DB.prepare("SELECT k, v FROM agent_tasks WHERE k LIKE 'tvideo-%'").all();
+        const map = {};
+        for (const x of ((r && r.results) || [])) { let id = null; try { id = num(JSON.parse(x.v).id); } catch (e) {} if (id) map[x.k.slice(7)] = { id: id, t: await tvSig(env, id) }; }
+        return J({ ok: true, map: map });
+      }
+      /* [137] 팀 인사 목소리: 화면이 만든 글(200자까지) → mp3. 키가 없거나 막히면 JSON {fallback:true} → 화면이 브라우저 음성으로 */
+      if (b.op === 'tts') return await ttsResp(env, b.text, new URL(request.url).origin);
       /* 결정 시안 사진 한 장(base64) */
       if (b.op === 'file') {
         const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1').bind(num(b.id)).first();
@@ -2514,6 +2619,11 @@ export async function agentsRoute(request, env, path) {
         { src: '/dashboard/company/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
       ]
     }), { headers: { 'Content-Type': 'application/manifest+json; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow', 'Cache-Control': 'public, max-age=86400' } });
+  }
+  /* [137] 팀 카드 영상 — 로그인 때 받은 서명(t)이 맞아야 준다. 파일 번호가 곧 판(바뀌면 주소가 바뀜)이라 브라우저 캐시 1년. 아이폰이 쓰는 구간 요청(Range) 지원 */
+  const __tv = path.match(/^\/dashboard\/company\/tv\/(\d{1,9})\.mp4$/);
+  if (__tv && (request.method === 'GET' || request.method === 'HEAD')) {
+    try { return await tvResp(request, env, Number(__tv[1])); } catch (e) { return new Response('error', { status: 500, headers: { 'Cache-Control': 'no-store' } }); }
   }
   const __im = path.match(/^\/dashboard\/company\/icon-(180|192|512)\.png$/);
   if (__im) {
@@ -2850,6 +2960,21 @@ button,input,textarea{font-family:inherit}
 @keyframes tmTe{from{transform:rotate(-14deg)}to{transform:rotate(8deg)}}
 /* 팀 사진(실사, team-photos.mjs). 일하는 중: 컬러·팀 색 테두리 빛남·아주 느린 확대·작업 중 배지. 쉬는 중: 흑백·어둡게·Zzz. 사진 없는 팀은 위 SVG */
 .tm-ph{position:relative;display:block}
+/* [137] 팀 영상: 일하는 중에만 소리 없이 반복(휴대폰 데이터 접속·움직임 줄이기 설정이면 사진). 영상이 실제로 돌기 시작해야(.tv-on) 사진 위로 보인다 — 불러오는 동안 검은 화면 없음 */
+.tm-pb .tm-cl{position:relative}
+.tm-cl video{position:absolute;left:0;top:0;display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;opacity:0;transition:opacity .35s;pointer-events:none}
+.tm-cl video.tv-on{opacity:1}
+.tm-pm .tm-cl video{object-fit:fill;width:calc(var(--z,1.5) * 133.333%);height:calc(var(--z,1.5) * 100%);left:clamp(calc(100% - var(--z,1.5) * 133.333%),calc(50% - var(--fx,.5) * var(--z,1.5) * 133.333%),0%);top:clamp(calc(100% - var(--z,1.5) * 100%),calc(50% - var(--fy,.3) * var(--z,1.5) * 100%),0%)}
+/* [137] 카드를 누르면 인사(목소리 + 영상 처음부터). 말하는 동안 사진 위에 자막 */
+.ag-card.tk-hi{position:relative;cursor:pointer}
+.ag-card.tk-hi:focus-visible{outline:3px solid #1d4ed8;outline-offset:2px}
+.tm-hib{position:absolute;top:20px;right:20px;z-index:2;display:flex;align-items:center;justify-content:center;width:44px;height:44px;padding:0;border:2px solid #fff;border-radius:50%;background:rgba(15,23,42,.78);color:#fff;cursor:pointer}
+.tm-hib svg{width:22px;height:22px;display:block}
+.tm-hib.talk{background:var(--c,#15803d)}
+.tm-say{position:relative;display:block;margin:2px 0 0;padding:8px 10px;border-radius:10px;background:#0f172a;color:#fff;font-size:14px;font-weight:700;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.tm-say::before{content:'';position:absolute;left:22px;top:-7px;border:7px solid transparent;border-top:0;border-bottom-color:#0f172a}
+.ag-card .tm-scn{position:relative}
+.tm-cl.tm-tmp{position:absolute;left:0;top:0;right:0;bottom:0;width:auto;height:auto}
 .tm-cl{display:block;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:#cbd5e1}
 .tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 30%}
 /* 지시 #71: 카드 띠는 사진 원본 비율 4:3 그대로(확대·자르기 없음). 사진도 4:3(1104×828)으로 올린다 */
@@ -3043,6 +3168,7 @@ body{padding:10px}
 .dc{padding:12px 10px}
 .ag-cards{gap:8px}
 .ag-card{padding:11px 10px 10px;gap:7px}
+.tm-hib{top:17px;right:16px}
 .ag-av{width:26px;height:26px}.ag-name{font-size:16px}.ag-head{gap:7px}
 .tm-scn{height:96px}
 .ag-title{font-size:15px}
@@ -3213,8 +3339,12 @@ function drawTeamCtl(d,now){
   });
 }
 function card(c,now){
-  var w=el('div','ag-card '+(c.working?'on':'off'));w.style.borderLeftColor=color(c.agent);
+  var w=el('div','ag-card tk-hi '+(c.working?'on':'off'));w.style.borderLeftColor=color(c.agent);w.setAttribute('data-a',c.agent);
   w.appendChild(tmPic(c.agent,!!c.working,false));
+  /* [137] 카드를 누르면 그 팀 인사(목소리 + 영상 처음부터). 버튼은 키보드·화면 읽기용으로도 */
+  var hb=el('button','tm-hib'+(HI.k===c.agent?' talk':''));hb.type='button';hb.style.setProperty('--c',color(c.agent));hb.innerHTML=SPK_SVG;
+  hb.setAttribute('aria-label',(c.label||c.agent)+(HI.k===c.agent?' 인사 멈추기':' 인사 듣기'));hb.onclick=function(e){e.stopPropagation();hello(c.agent);};w.appendChild(hb);
+  w.onclick=function(e){if(e.target.closest&&e.target.closest('a,button,input,textarea,select,summary,details'))return;var sel=window.getSelection&&String(window.getSelection());if(sel)return;hello(c.agent);};
   var h=el('div','ag-head');var av=el('span','ag-av',c.team&&/\d/.test(c.label||'')?(c.label||'').replace(/\D/g,''):(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
   var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':(c.online?'wait':'off')));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':(c.online?(c.agent==='secretary'?'켜짐, 대화 기다리는 중':'켜짐, 지시 기다리는 중'):(c.team||c.agent==='secretary'?'꺼짐':'쉬는 중'))));st.appendChild(b);
@@ -3339,16 +3469,17 @@ function tmPhoto(a,on,mini){
   var s=el('span','tm tm-ph '+(mini?'tm-pm':'tm-pb')+' '+(on?'on':'off'));s.setAttribute('aria-hidden','true');
   s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
   var F=faceOf(a);if(mini&&F){s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);if(F[2])s.style.setProperty('--z',F[2]);}
-  var cl=el('span','tm-cl'),im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);
+  var cl=el('span','tm-cl');if(TEAM_PHOTOS[a]){var im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);}s.appendChild(cl);  /* [137] 사진 없이 영상만 있는 팀도 일하는 중엔 이 틀(영상) */
+  if(on&&tvAuto(a))cl.appendChild(tvMake(a,mini,true));
   var bd=el('span','tm-bd');
   if(on){if(!mini)bd.appendChild(document.createTextNode('작업 중'));var dt=el('span','tm-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));bd.appendChild(dt);}
   else bd.appendChild(document.createTextNode(mini?'Zz':'쉬는 중 Zzz'));
   s.appendChild(bd);return s;
 }
 function tmPic(a,on,mini){
-  var k=a+'|'+(on?1:0)+'|'+(mini?1:0);
+  var k=a+'|'+(on?1:0)+'|'+(mini?1:0)+'|'+(on&&tvAuto(a)?tvSrc(a):'');
   /* 사진: 같은 상태면 만든 요소를 그대로 다시 붙인다(사진을 다시 읽지 않아 깜빡이지 않음) */
-  if(TEAM_PHOTOS[a]){var p=TM_EL[k]||(TM_EL[k]=tmPhoto(a,on,mini));var t0=((window.performance&&performance.now)?performance.now():0)/1000;p.style.setProperty('--t',(-t0).toFixed(2)+'s');return p;}
+  if(TEAM_PHOTOS[a]||(on&&tvAuto(a))){var p=TM_EL[k]||(TM_EL[k]=tmPhoto(a,on,mini));var t0=((window.performance&&performance.now)?performance.now():0)/1000;p.style.setProperty('--t',(-t0).toFixed(2)+'s');tvKick(p);return p;}
   if(!TM_CACHE[k])TM_CACHE[k]=tmSvg(COLORS[a]?a:'',on,mini);
   var s=el(mini?'span':'div','tm '+(mini?'tm-mini':'tm-scn')+' '+(on?'on':'off'));s.innerHTML=TM_CACHE[k];
   var t=((window.performance&&performance.now)?performance.now():0)/1000;s.style.setProperty('--t',(-t).toFixed(2)+'s');
@@ -3366,6 +3497,102 @@ function foldBtn(open,title,sub,on,fn){
 /* 사장님 사진(로그인 뒤 서버에서 받음, 지시 #45) — 있으면 기본 사진 대신 쓴다 */
 var TP_DONE=false,TP_SEEN=null;
 function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());if(a==='secretary')drawFab(SEC_N);});});}).catch(function(){TP_DONE=false;});}
+/* [137] 팀 카드 영상: 서버가 준 주소(파일 번호 + 서명). 일하는 팀 카드에서만 그때 만들고 불러온다 */
+var TEAM_VIDEOS={},TV_SEEN=null,SRV_OFF=0;
+var TV_FACE={main:[.58,.3],bonbu2:[.6,.21,2.5]};  /* 접힌 줄 동그라미에서 영상 속 얼굴 위치(본부2팀 영상은 전신이라 2.5배) */
+function loadVideos(tv){
+  if(tv==null||tv===TV_SEEN)return;TV_SEEN=tv;
+  if(!tv){TEAM_VIDEOS={};TM_EL={};return;}
+  post({pw:PW,op:'tvideos'}).then(function(r){if(!r||!r.ok)return;TEAM_VIDEOS=r.map||{};TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());}).catch(function(){TV_SEEN=null;});
+}
+function tvSrc(a){var v=TEAM_VIDEOS[a];return v&&v.id&&v.t?'/dashboard/company/tv/'+v.id+'.mp4?t='+v.t:'';}
+/* 휴대폰 데이터 접속(데이터 절약·2g/3g·셀룰러)이면 영상 대신 사진(+ 원래 있던 천천히 확대) */
+function lowData(){var c=navigator.connection||navigator.mozConnection||navigator.webkitConnection;if(!c)return false;return !!(c.saveData||/2g|3g/.test(String(c.effectiveType||''))||c.type==='cellular');}
+function lessMotion(){return !!(window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches);}
+function tvAuto(a){return !!tvSrc(a)&&!lowData()&&!lessMotion();}
+function tvMake(a,mini,auto){
+  var v=document.createElement('video');
+  v.muted=true;v.defaultMuted=true;v.setAttribute('muted','');v.playsInline=true;v.setAttribute('playsinline','');v.setAttribute('webkit-playsinline','');
+  v.loop=true;v.preload='none';v.setAttribute('preload','none');v.setAttribute('aria-hidden','true');v.setAttribute('disablepictureinpicture','');v.tabIndex=-1;
+  if(auto){v.autoplay=true;v.setAttribute('autoplay','');}
+  v._want=true;
+  var F=TV_FACE[a];if(mini&&F){v.style.setProperty('--fx',F[0]);v.style.setProperty('--fy',F[1]);v.style.setProperty('--z',F[2]||1.5);}
+  v.addEventListener('playing',function(){v.classList.add('tv-on');});
+  v.addEventListener('error',function(){v.classList.remove('tv-on');v._want=false;});
+  v.src=tvSrc(a);return v;
+}
+/* 다시 그릴 때 떼었다 붙인 영상은 브라우저가 멈추므로 이어서 재생 */
+function tvKick(p){var v=p.querySelector('video');if(!v||!v._want)return;setTimeout(function(){if(v._want&&v.paused&&v.isConnected){var r=v.play();if(r&&r.catch)r.catch(function(){});}},0);}
+/* ---- 카드 인사(목소리): "안녕하세요, ○○입니다" + 지금 하는 일(쉬는 중이면 마지막 일) + 몇 분째. 16초 안 ---- */
+var HI={k:null,end:null,t:0,ac:null,src:null},TTS_SRV=true,HI_MAX=16;
+function sayTitle(t){
+  t=String(t||'').replace(/지시\s*#\s*\d+/g,' ').replace(/\[[^\]]*\]/g,' ').replace(/\([^)]*\)/g,' ').replace(/#\d+/g,' ')
+    .replace(/\s*[·→—–\/|]\s*/g,', ').replace(/[^0-9A-Za-z가-힣ㄱ-ㅎ%,.\s]/g,' ').replace(/\s+/g,' ').replace(/(,\s*)+/g,', ').replace(/^[,\s.]+|[,\s.]+$/g,'');
+  if(t.length>36){t=t.slice(0,36);var i=t.lastIndexOf(' ');if(i>20)t=t.slice(0,i);t=t.replace(/[,\s]+$/,'');}
+  return t;
+}
+function sayDur(ms){var m=Math.floor(Math.max(0,ms)/60000);if(m<1)return '';var h=Math.floor(m/60);if(!h)return m+'분';if(h>=24)return Math.floor(h/24)+'일';return h+'시간'+(m%60?' '+(m%60)+'분':'');}
+function helloText(c,now){
+  var t='안녕하세요, '+(c.label||c.agent)+'입니다. ',ti=sayTitle(c.title),n=(c.works||[]).length;
+  if(c.working){
+    if(ti)t+='지금 하는 일은 '+ti+(n>1?' 외 '+(n-1)+'건':'')+'입니다. ';else t+='지금 일하는 중입니다. ';
+    var d=c.since?sayDur(now-c.since):'';t+=d?d+'째 하고 있습니다.':'방금 시작했습니다.';
+  }else if(ti){
+    t+='지금은 쉬는 중이고, 마지막 일은 '+ti+'입니다. ';
+    var e=c.last_ts?sayDur(now-c.last_ts):'';t+=e?'쉰 지 '+e+'째입니다.':'방금 끝냈습니다.';
+  }else t+='지금은 쉬는 중이고, 아직 한 일이 없습니다.';
+  return t.slice(0,200);
+}
+function hiCard(k){var w=document.querySelector('.ag-card[data-a="'+k+'"]');return w;}
+function hiStop(){
+  if(HI.t){clearTimeout(HI.t);HI.t=0;}
+  if(HI.src){try{HI.src.onended=null;HI.src.stop();}catch(e){}HI.src=null;}
+  try{if(window.speechSynthesis)speechSynthesis.cancel();}catch(e){}
+  var f=HI.end;HI.end=null;HI.k=null;if(f)f();
+}
+/* 아이폰은 누른 순간에만 소리를 열어 준다 → 누를 때 소리 장치를 먼저 깨워 두고, 서버 음성이 오면 그걸로 */
+function acGet(){var C=window.AudioContext||window.webkitAudioContext;if(!C)return null;try{if(!HI.ac)HI.ac=new C();if(HI.ac.state==='suspended'&&HI.ac.resume)HI.ac.resume();}catch(e){return null;}return HI.ac;}
+function sayLocal(text,done){
+  var S=window.speechSynthesis;if(!S||!window.SpeechSynthesisUtterance){done();return;}
+  try{S.cancel();var u=new SpeechSynthesisUtterance(text);u.lang='ko-KR';u.rate=1.05;
+    var vs=(S.getVoices&&S.getVoices())||[],v=null;for(var i=0;i<vs.length;i++){if(/^ko/i.test(vs[i].lang)){v=vs[i];break;}}if(v)u.voice=v;
+    u.onend=function(){done();};u.onerror=function(){done();};S.speak(u);}catch(e){done();}
+}
+function sayServer(text,ok,fail){
+  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'tts',text:text})}).then(function(r){
+    var ct=r.headers.get('Content-Type')||'';
+    if(r.ok&&ct.indexOf('audio/')===0)return r.arrayBuffer().then(ok);
+    return r.json().then(function(j){if(j&&j.error==='nokey')TTS_SRV=false;fail();});
+  }).catch(function(){fail();});
+}
+function hello(k){
+  var c=null;((LAST_D&&LAST_D.cards)||[]).forEach(function(x){if(x.agent===k)c=x;});if(!c)return;
+  var again=HI.k===k;hiStop();if(again)return;  /* 말하는 카드를 다시 누르면 멈춤 */
+  var now=Date.now()+SRV_OFF,text=helloText(c,now),my={};HI.k=k;HI.my=my;
+  var w=hiCard(k),ph=w&&(w.querySelector('.tm-pb')||w.querySelector('.tm-scn')),cl=ph&&ph.querySelector('.tm-cl'),btn=w&&w.querySelector('.tm-hib'),tmp=null;
+  /* 사진이 없는 팀(그림 카드)은 말하는 동안만 그림 위에 영상 칸을 덮는다 */
+  if(ph&&!cl&&tvSrc(k)&&!lowData()){tmp=cl=el('span','tm-cl tm-tmp');ph.appendChild(cl);}
+  /* 자막: 사진 바로 아래 말풍선(좁은 휴대폰 칸에서도 이름·글을 가리지 않게) */
+  var cap=null;if(ph&&ph.parentNode){cap=el('div','tm-say',text);cap.setAttribute('aria-live','polite');ph.parentNode.insertBefore(cap,ph.nextSibling);}
+  if(btn){btn.classList.add('talk');btn.setAttribute('aria-label',(c.label||k)+' 인사 멈추기');}
+  /* 영상: 처음부터(일하는 중이면 돌던 영상을 되감고, 쉬는 중이면 말하는 동안만 꺼내 튼다). 데이터 접속이면 목소리만 */
+  var v=null,made=false;
+  if(cl&&tvSrc(k)&&!lowData()){v=cl.querySelector('video');if(!v){v=tvMake(k,false,false);cl.appendChild(v);made=true;}
+    v._want=true;try{v.currentTime=0;}catch(e){}var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}
+  HI.end=function(){if(cap&&cap.parentNode)cap.parentNode.removeChild(cap);if(btn){btn.classList.remove('talk');btn.setAttribute('aria-label',(c.label||k)+' 인사 듣기');}
+    if(made&&v){v._want=false;try{v.pause();}catch(e){}if(v.parentNode)v.parentNode.removeChild(v);}if(tmp&&tmp.parentNode)tmp.parentNode.removeChild(tmp);};
+  HI.t=setTimeout(hiStop,HI_MAX*1000+400);
+  var fin=function(){if(HI.my===my)hiStop();};
+  if(!TTS_SRV){sayLocal(text,fin);return;}
+  var ac=acGet();
+  try{if(window.speechSynthesis&&window.SpeechSynthesisUtterance)speechSynthesis.speak(new SpeechSynthesisUtterance(''));}catch(e){}
+  sayServer(text,function(buf){
+    if(HI.my!==my)return;
+    if(!ac){var au=new Audio(URL.createObjectURL(new Blob([buf],{type:'audio/mpeg'})));au.onended=fin;au.play().catch(fin);return;}
+    ac.decodeAudioData(buf,function(ab){if(HI.my!==my)return;var s=ac.createBufferSource();s.buffer=ab;s.connect(ac.destination);s.onended=fin;HI.src=s;s.start(0,0,Math.min(ab.duration,HI_MAX));},function(){if(HI.my===my)sayLocal(text,fin);});
+  },function(){if(HI.my===my)sayLocal(text,fin);});
+}
+var SPK_SVG='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 function drawTeam(d,now){
   var w=document.getElementById('team');w.textContent='';
   var cs=d.cards||[];var wk=cs.filter(function(c){return c.working;}).map(function(c){return short(c.label||c.agent);});
@@ -4038,7 +4265,7 @@ function load(){return post({pw:PW}).then(function(d){
   var open=d.items&&d.list?d.list.some(function(x){return x.k==='doing'||x.k==='todo'||x.k==='next';}):(d.inbox||[]).some(ibOpen);
   /* 지시 #48: 열어 둔 화면이 옛 코드면(배포 뒤) 한 번 다시 연다 — 자동 새로고침은 자료만 받아서 새 기능이 안 보였다 */
   if(d.ver&&PAGE_VER.indexOf('__')!==0&&d.ver!==PAGE_VER){try{if(sessionStorage.getItem('verReload')!==d.ver){sessionStorage.setItem('verReload',d.ver);location.reload();return;}}catch(e){}}
-  msg('');loadOwnPhotos(d.tp);try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 본부팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
+  msg('');loadOwnPhotos(d.tp);loadVideos(d.tv);SRV_OFF=d.now?Number(d.now)-Date.now():0;try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 본부팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
   sched(open?15000:60000);
 }).catch(function(){msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');sched(60000);});}
 document.getElementById('go').onclick=function(){PW=document.getElementById('pw').value;load();};
