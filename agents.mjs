@@ -1052,6 +1052,160 @@ async function itemNote(env, b, pc, now) {
   await lvBump(env);
   return { ok: true, id: id, no: refNo(id) };
 }
+/* ===================== [132-4] 화면 한 목록 (2026-12-18, 설계 ⑤) =====================
+   - agentsData.list(스위치가 켜졌을 때만): 열린 항목 전부 + 끝난 항목(134 이상) 최근 200. 화면이 상태별로 묶어 itemRow 하나로 그린다.
+   - 화면 op 'item' {id, act, note, choice, pos} → 상태가 바뀌는 건 전부 itemSet(또는 itemSet 을 쓰는 inboxRestart·ctlSet). 스위치가 꺼져 있으면 거절.
+     act: up·down·top·pos(끌어 옮기기, pos=같은 묶음 안 1부터) / later·now(나중에·대기로) / out(빼기) / note(메모) / restart(다시 시작) / stop(즉시 멈춤 = 그 팀) / answer(결정 답)
+   - 화면 op 'item-find' {q}: 옛 번호 찾기(끝난 옛 지시·보관함 줄까지). 읽기만. */
+const ITEM_DONE_MAX = 200, ITEM_STALL_MS = 30 * 60 * 1000;
+const ITEM_SEL = 'id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, answer_note, answer_ts, touch_ts, kind, parent, test';
+function itemTitle(x) { return x.title || cut(first(x.text), 60); }
+function itemBody(x) {
+  if (x.body != null) return String(x.body);
+  const t = String(x.text || ''), f = cut(first(t), 60);
+  return t.trim() !== f ? t : '';
+}
+async function itemsList(env, now, locks, teamLast) {
+  await ordEnsure(env);
+  const a = await env.DB.prepare('SELECT ' + ITEM_SEL + " FROM agent_inbox WHERE status NOT IN ('moved', 'done', 'cancel') ORDER BY id LIMIT 300").all();
+  const d = await env.DB.prepare('SELECT ' + ITEM_SEL + " FROM agent_inbox WHERE status IN ('done', 'cancel') AND id >= ?1 ORDER BY COALESCE(done_ts, ts) DESC LIMIT ?2").bind(ITEM_BASE, ITEM_DONE_MAX).all();
+  const rows = ((a && a.results) || []).concat((d && d.results) || []);
+  /* 대기 차례: 나중에가 아닌 대기만, 가져갈 순서대로 1, 2, 3… */
+  const q = {}; rows.filter(function (x) { return x.status === 'sent' && !x.later; }).sort(function (x, y) { return (x.ord == null ? x.id : x.ord) - (y.ord == null ? y.id : y.ord) || x.id - y.id; }).forEach(function (x, i) { q[x.id] = i + 1; });
+  const out = [];
+  for (const x of rows) {
+    const s = st6(x), t = rowTeam(x);
+    let dj = null; if (x.decide_json) { try { dj = JSON.parse(x.decide_json); } catch (e) {} }
+    let why = '';
+    if (x.status === 'wait') { if (x.wait_on) { try { why = (await waitWhy(env, x.id, parseWo(x.wait_on), locks)) || ''; } catch (e) {} } if (!why) why = x.result || '앞 일이 끝나길 기다리는 중'; why = why.replace(/지시 #(\d+)/g, function (m, n) { return Number(n) >= ITEM_BASE ? '[' + n + ']' : m; }); }
+    const last = Math.max(num(x.touch_ts) || 0, num(x.taken_ts) || 0, (teamLast && teamLast[t]) || 0);
+    const body = itemBody(x);
+    out.push({
+      id: x.id, title: itemTitle(x), body: body.length > 2000 ? body.slice(0, 1999) + '…' : body,
+      refs: String(x.old_refs || '').split(',').map(function (r) { return r.trim(); }).filter(Boolean),
+      owner: x.owner || '', owner_label: x.owner ? (OWNER_LABEL[x.owner] || clean(x.owner, 20)) : '',
+      k: s.k, label: s.label, end: s.end || '', later: x.later ? 1 : 0, status: x.status, ord: x.ord == null ? x.id : x.ord, q: q[x.id] || 0,
+      pc: x.pc ? (PC_LABEL[x.pc] || x.pc) : '', team: x.pc ? t : '', team_label: x.pc ? teamLabel(t) : '',
+      ts: x.ts, taken_ts: x.taken_ts, touch_ts: x.touch_ts, done_ts: x.done_ts, result: x.result || '', why: why,
+      steps: stepsOf(x.steps), stall: s.k === 'doing' && !!last && now - last > ITEM_STALL_MS,
+      decide: dj, answer: x.answer || '', answer_note: x.answer_note || '', answer_ts: x.answer_ts || null,
+      kind: x.kind || '', parent: x.parent || '', test: !!x.test
+    });
+  }
+  return out;
+}
+/* 대기 순서 바꾸기(같은 묶음 — 대기끼리, 나중에끼리). 순서 값 묶음은 그대로 두고 자리만 바꿔 다시 나눠 준다 */
+async function itemMove(env, cur, act, pos) {
+  if (cur.status !== 'sent') return { ok: false, error: '시작했거나 대기가 아닌 항목은 순서를 바꿀 수 없습니다' };
+  const rows = ((await env.DB.prepare("SELECT id, ord FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = ?1 " + ORD_BY + ' LIMIT 300').bind(cur.later ? 1 : 0).all()).results) || [];
+  const i = rows.findIndex(function (r) { return r.id === cur.id; });
+  if (i < 0) return { ok: false, error: '대기 줄에서 찾지 못했습니다' };
+  const n = rows.length;
+  const j = act === 'top' ? 0 : act === 'up' ? Math.max(0, i - 1) : act === 'down' ? Math.min(n - 1, i + 1) : Math.max(0, Math.min(n - 1, (pos || 1) - 1));
+  if (j === i) return { ok: true, id: cur.id, pos: i + 1, moved: false };
+  const keys = rows.map(function (r) { return r.ord == null ? r.id : r.ord; });
+  for (let k = 1; k < keys.length; k++) if (keys[k] <= keys[k - 1]) keys[k] = keys[k - 1] + 1;
+  const ids = rows.map(function (r) { return r.id; });
+  ids.splice(i, 1); ids.splice(j, 0, cur.id);
+  await env.DB.batch(ids.map(function (x, k) { return env.DB.prepare("UPDATE agent_inbox SET ord = ?1 WHERE id = ?2 AND status = 'sent'").bind(keys[k], x); }));
+  await lvBump(env);
+  return { ok: true, id: cur.id, pos: j + 1, moved: true };
+}
+/* 본문·글 끝에 한 줄(상태는 그대로). 글(text)에도 붙여야 팀이 가져갈 때 본다 */
+async function itemAppend(env, cur, line, now) {
+  let base = cur.body;
+  if (base == null) base = itemBody(cur);
+  const nb = (base ? String(base).replace(/\s+$/, '') + '\n' : '') + line;
+  const nt = String(cur.text || '').replace(/\s+$/, '') + '\n' + line;
+  if (nb.length > 8000 || nt.length > 8000) return false;
+  await env.DB.prepare('UPDATE agent_inbox SET body = ?1, text = ?2, touch_ts = ?3 WHERE id = ?4').bind(nb, nt, now, cur.id).run();
+  return true;
+}
+async function itemAct(env, b) {
+  if (!(await itemsOn(env))) return { ok: false, error: '한 목록이 아직 꺼져 있습니다' };
+  await ordEnsure(env);
+  const id = num(b.id), act = String(b.act || ''), now = Date.now();
+  const cur = id ? await env.DB.prepare('SELECT id, text, title, body, status, pc, team, later, decide_json, test FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
+  if (!cur || cur.status === 'moved') return { ok: false, error: '그 번호가 없습니다' };
+  const no = refNo(id), note = clean(b.note, 200);
+  if (['up', 'down', 'top', 'pos'].indexOf(act) >= 0) return await itemMove(env, cur, act, num(b.pos));
+  if (act === 'later' || act === 'now') {
+    if (cur.status !== 'sent') return { ok: false, error: '대기 중인 항목만 나중에로 바꿀 수 있습니다' };
+    const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['sent'], set: { later: act === 'later' ? 1 : 0 }, now: now });
+    if (!u.ok) return u;
+    await chatAdd(env, 'me', id, no + (act === 'later' ? ' 나중에로 미룸' : ' 다시 대기로'), '', cur.test);
+    return { ok: true, id: id };
+  }
+  if (act === 'out') {
+    const set = { done_ts: now, end_kind: 'out' }; if (note) set.result = note;
+    const u = await itemSet(env, id, 'cancel', 'web', { on: true, from: ['sent', 'wait', 'stop'], set: set, now: now });
+    if (!u.ok) return { ok: false, error: '대기·다음 단계 대기·멈춤 항목만 뺄 수 있습니다' };
+    await lockRelease(env, id);
+    await chatAdd(env, 'me', id, no + ' 목록에서 뺌' + (note ? ' — ' + note : ''), '', cur.test);
+    return { ok: true, id: id };
+  }
+  if (act === 'note') {
+    if (!note) return { ok: false, error: '메모를 적어 주세요' };
+    if (END_ST.indexOf(cur.status) >= 0) return { ok: false, error: '끝난 항목에는 메모를 붙이지 않습니다' };
+    if (!(await itemAppend(env, cur, '메모(' + kstDay(now).slice(5) + ' ' + kstHm(now) + ' 대표님): ' + note, now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
+    await lvBump(env);
+    await chatAdd(env, 'me', id, no + ' 메모: ' + note, '', cur.test);
+    return { ok: true, id: id };
+  }
+  if (act === 'restart') return await inboxRestart(env, id, 'me');
+  if (act === 'stop') {
+    if (IN_PROG.indexOf(cur.status) < 0) return { ok: false, error: '진행 중인 항목만 멈출 수 있습니다' };
+    /* 한 팀은 세션 하나로 일하므로 멈춤은 그 팀 전체(진행 중 일은 모두 멈춤으로) */
+    return await ctlSet(env, rowTeam(cur), 'stop', 'me');
+  }
+  if (act === 'answer') {
+    if (cur.status !== 'decide') return { ok: false, error: '결정을 기다리는 항목이 아닙니다' };
+    let keys = []; try { keys = (JSON.parse(cur.decide_json || '{}').options || []).map(function (o) { return o.key; }); } catch (e) {}
+    const choice = String(b.choice || '');
+    if (keys.length ? (choice !== '보류' && keys.indexOf(choice) < 0) : (choice !== '보류' && !note)) return { ok: false, error: keys.length ? '선택지가 맞지 않습니다' : '답을 한 줄 적어 주세요' };
+    const ch = choice || '메모대로', said = ch === '보류' ? '보류' : keys.length ? ch + '안' : '메모대로';
+    if (cur.pc) {
+      /* 맡은 팀이 있는 결정: 예전 op answer 와 같다(채널이 가져가 그 팀에 넘김) */
+      const u = await itemSet(env, id, 'answered', 'web', { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 0 }, now: now });
+      if (!u.ok) return { ok: false, error: '이미 답했습니다' };
+    } else if (ch === '보류') {
+      const u = await itemSet(env, id, 'cancel', 'web', { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 1, done_ts: now, end_kind: 'hold', result: '보류' + (note ? ' — ' + note : '') }, now: now });
+      if (!u.ok) return { ok: false, error: '이미 답했습니다' };
+    } else {
+      /* 맡은 팀이 없는 결정(옛 작업목록 결정): 답을 글 끝에 붙이고 대기 맨 위로 — 다음에 가져가는 팀이 답대로 이어서 한다 */
+      if (!(await itemAppend(env, cur, '결정 답(' + kstDay(now).slice(5) + ' ' + kstHm(now) + ' 대표님): ' + said + (note ? ' — ' + note : ''), now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
+      const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = 0").first();
+      const top = Math.min(num(mn && mn.m) || id, id) - 1;
+      const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 1, later: 0, ord: top, done_ts: null }, now: now });
+      if (!u.ok) return { ok: false, error: '이미 답했습니다' };
+    }
+    await chatAdd(env, 'me', id, '결정: ' + said + (note ? ' — ' + note : ''), '', cur.test);
+    return { ok: true, id: id };
+  }
+  return { ok: false, error: 'act 가 맞지 않습니다' };
+}
+/* 옛 번호 찾기: "#101"·"[128]"·"134"·글자. 목록 행(옮겨졌으면 새 번호) + 보관함 줄(agent_tasks 'archive') */
+async function itemFind(env, q) {
+  await ordEnsure(env);
+  const s = clean(q, 40);
+  if (!s) return { ok: false, error: '찾을 번호를 적어 주세요' };
+  const rows = [], seen = {};
+  const add = function (x) { if (!x || seen[x.id] || x.status === 'moved') return; seen[x.id] = 1; const st = st6(x); rows.push({ id: x.id, title: itemTitle(x), label: st.label, k: st.k, refs: String(x.old_refs || '') }); };
+  const id = await resolveNo(env, s);
+  if (id) add(await env.DB.prepare('SELECT ' + ITEM_SEL + ' FROM agent_inbox WHERE id = ?1').bind(id).first());
+  const m = s.match(/^[#\[]?\s*([0-9]{1,4}(?:-[A-Za-z0-9]{1,4})?)\s*\]?$/);
+  if (m) {
+    const r = await env.DB.prepare('SELECT ' + ITEM_SEL + " FROM agent_inbox WHERE status != 'moved' AND (',' || REPLACE(COALESCE(old_refs, ''), ' ', '') || ',') LIKE ?1 ORDER BY id DESC LIMIT 5").bind('%' + (s.charAt(0) === '#' ? '#' + m[1] : '[' + m[1] + ']') + ',%').all();
+    ((r && r.results) || []).forEach(add);
+  }
+  let arch = [];
+  try {
+    const ar = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'archive'").first();
+    const tok = m ? (s.charAt(0) === '#' ? '#' + m[1] : '[' + m[1] + ']') : s;
+    arch = String((ar && ar.v) || '').split('\n').filter(function (l) { return l.indexOf(tok) >= 0; }).slice(0, 5).map(function (l) { return clean(l, 200); });
+  } catch (e) {}
+  return { ok: true, q: s, rows: rows.slice(0, 8), arch: arch };
+}
 /* 일정 칸 줄(앞 "- " 없이). agent_tasks 'sched' 가 없으면 옛 작업목록(훅이 보낸 'list')의 일정 칸 */
 async function schedLines(env) {
   const sr = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'sched'").first();
@@ -1789,7 +1943,13 @@ export async function agentsData(env) {
   const dtAns = await taskAnswers(env, tasksTs);
   /* [132] 한 목록 스위치·목록 판 번호(화면 [132-4] 가 쓴다) */
   let itemsFlag = 0, lv = 0; try { itemsFlag = (await itemsOn(env)) ? 1 : 0; lv = await lvGet(env); } catch (e) {}
-  return { ok: true, ver: PAGE_VER, tp: tp, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
+  const out = { ok: true, ver: PAGE_VER, tp: tp, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
+  /* [132-4] 스위치가 켜져 있으면 한 목록(화면이 지시와 보고·할 일 칸·업무처리 결정 대신 이것으로 그린다). 꺼져 있으면 응답에 list 가 없다 */
+  if (itemsFlag) {
+    const tl = {}; cards.forEach(function (c) { if (c.team) tl[c.team] = c.last_act || 0; });
+    try { out.list = await itemsList(env, now, locks, tl); } catch (e) { out.list_err = 1; }
+  }
+  return out;
 }
 
 /* 라우터: 처리했으면 Response, 아니면 null */
@@ -1870,6 +2030,9 @@ export async function agentsRoute(request, env, path) {
         const team = teamOf(b);
         return J(await ctlSet(env, team, String(b.action || ''), 'me'));
       }
+      /* [132-4] 한 목록 버튼(스위치가 켜진 뒤에만) · 옛 번호 찾기 */
+      if (b.op === 'item') return J(await itemAct(env, b));
+      if (b.op === 'item-find') { if (!(await itemsOn(env))) return J({ ok: false, error: '한 목록이 아직 꺼져 있습니다' }); return J(await itemFind(env, b.q)); }
       /* [127] 멈춘 지시 다시 시작 */
       if (b.op === 'restart') return J(await inboxRestart(env, b.id, 'me'));
       /* [127] 대기 지시 순서 바꾸기(화면 버튼은 [129]) */
@@ -2387,6 +2550,51 @@ button,input,textarea{font-family:inherit}
 @media(max-width:420px){.tm-row{grid-template-columns:repeat(9,minmax(0,1fr));padding:8px 3px 6px}.tm-pm,.tm-m svg{width:38px;height:38px}.sec-fab .tm-pm{width:100%;height:100%}}
 @media(max-width:460px){.tm-row{grid-template-columns:repeat(5,minmax(0,1fr));row-gap:6px}}  /* [128] 9명: 좁은 휴대폰은 두 줄(5+4) — 한 줄이면 사진·이름이 칸보다 커짐 */
 @media(prefers-reduced-motion:reduce){.pc-row.work .ag-dot,.ag-badge.on .ag-dot,.ib-st.doing .ag-dot,.ch-new,.sq-dots i{animation:none}.ib-item{transition:none}.tm *{animation:none!important}.tm.tm-ph{animation:none!important}}
+/* [132-4] 한 목록(스위치 켜졌을 때만 보임): 상태별 묶음 카드 + 한 줄 모양(itemRow). 색은 예전 상태 색 그대로 */
+.it-find{display:flex;gap:8px;margin:0 0 12px;flex-wrap:wrap}
+.it-q{flex:1 1 240px;min-width:0;min-height:48px;border:2px solid #64748b;border-radius:10px;padding:10px 12px;font-size:16px;background:#fff;color:#0f172a}
+.it-q:focus{outline:2px solid #4338ca;outline-offset:0;border-color:#4338ca}
+.it-found{background:#fff;border:2px solid #4338ca;border-radius:12px;padding:10px 12px;margin:-4px 0 12px;display:flex;flex-direction:column;gap:8px}
+.it-found[hidden]{display:none}
+.it-fh{font-size:15px;font-weight:800;color:#312e81}
+.it-fr{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;width:100%;min-height:44px;text-align:left;background:#eef2ff;border:2px solid #c7d2fe;border-radius:10px;padding:8px 12px;font-size:16px;font-weight:700;color:#0f172a;cursor:pointer;overflow-wrap:anywhere}
+.it-fr:hover{border-color:#4338ca}
+.it-fa{font-size:15px;color:#334155;padding:6px 10px;border-left:4px solid #94a3b8;background:#f8fafc;border-radius:0 8px 8px 0;overflow-wrap:anywhere}
+.it-qon{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;font-size:15px;font-weight:800;color:#312e81;margin:0 0 10px}
+.it-grp{--c:#475569;background:#fff;border:2px solid var(--c);border-radius:12px;overflow:hidden;margin-bottom:12px}
+.it-gh{display:flex;align-items:center;flex-wrap:wrap;gap:2px 10px;width:100%;background:var(--c);color:#fff;border:0;padding:11px 14px;font-size:17px;font-weight:900;text-align:left}
+button.it-gh{min-height:52px;cursor:pointer}
+.it-gn{font-size:15px;font-weight:800;border-radius:999px;padding:0 10px;line-height:26px;background:#fff;color:var(--c);white-space:nowrap}
+.it-gs{flex-basis:100%;font-size:14px;font-weight:700;color:#fff}
+.it-row{border-bottom:1px solid #cbd5e1}
+.it-row:last-child{border-bottom:0}
+.it-l{display:flex;flex-direction:column;align-items:center;gap:8px}
+.it-drag{width:44px;height:44px;border:2px dashed #94a3b8;border-radius:10px;background:#fff;color:#334155;font-size:20px;font-weight:900;line-height:1;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.it-drag:hover{border-color:#334155}
+.it-row.it-dragging{background:#eef2ff;box-shadow:inset 0 0 0 3px #4338ca;position:relative;z-index:2}
+.it-row.it-dragging .it-drag{cursor:grabbing;border-style:solid;border-color:#4338ca;color:#4338ca}
+.it-sub{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:4px;font-size:14px;font-weight:700;color:#334155}
+.it-own{font-size:14px;font-weight:800;color:#fff;border-radius:6px;padding:0 8px;line-height:22px;white-space:nowrap}
+.ib-st.stop{background:#b45309}
+.ib-st.end{background:#64748b}
+.ib-st.tw{background:#475569}  /* 대기: .todo 는 업무처리 칸 이름이라 쓰지 않음 */
+.it-stall{font-size:14px;font-weight:900;color:#fff;background:#b91c1c;border-radius:999px;padding:0 10px;line-height:24px;white-space:nowrap}
+.it-why{font-size:15px;font-weight:700;color:#92400e;background:#fffbeb;border:2px solid #fcd34d;border-radius:10px;padding:6px 10px;margin-top:8px;overflow-wrap:anywhere}
+.it-warn{font-size:15px;font-weight:800;color:#b91c1c;margin-top:6px}
+.it-body{margin-top:8px;padding:10px 12px;border:1px solid #94a3b8;border-left:5px solid #334155;border-radius:8px;font-size:16px;line-height:1.6;white-space:pre-line;color:#0f172a;overflow-wrap:anywhere}
+.it-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.it-b{min-height:44px;padding:8px 14px;border-radius:10px;border:2px solid #334155;background:#fff;color:#0f172a;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
+.it-b:hover{border-color:#4338ca;color:#4338ca}
+.it-b.mv{min-width:48px;padding:8px 10px;font-size:16px}
+.it-b.out{border-color:#b91c1c;color:#b91c1c}
+.it-b.go{background:#15803d;border-color:#15803d;color:#fff}
+.it-b.stop{background:#b91c1c;border-color:#b91c1c;color:#fff}
+.it-b.go:hover,.it-b.stop:hover{color:#fff;filter:brightness(.92)}
+.it-b.tg{border-color:#94a3b8;color:#334155}
+.it-b:disabled{opacity:.5;cursor:default}
+.it-memo{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.it-note{flex:1 1 220px;min-width:0;min-height:48px;border:2px solid #64748b;border-radius:10px;padding:10px 12px;font-size:16px;background:#fff;color:#0f172a}
+.it-pend{font-size:15px;font-weight:800;color:#312e81;margin-top:6px}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){
 body{padding:10px}
@@ -2417,6 +2625,9 @@ body{padding:10px}
 .ib-right{width:100%;margin-left:0;padding-right:64px} /* [133] 비서실장 둥근 버튼(오른쪽 아래 16+56px)이 보내기 버튼 끝을 덮지 않게 */
 #main{padding-bottom:76px}
 .ib-send{flex:1}
+.it-acts{padding-right:52px}.it-find{padding-right:64px} /* [132-4] 비서실장 둥근 버튼(오른쪽 16~72px)이 줄 버튼·찾기 버튼을 덮지 않게 */
+.it-q{flex-basis:160px}
+.it-gh{padding:11px 12px}
 .ib-item{padding:12px;gap:4px 8px}
 .fold{padding:12px 14px}
 .fold-t{font-size:18px}
@@ -2448,8 +2659,13 @@ body{padding:10px}
       <p id="ibErr" class="ib-err" style="display:none"></p>
     </div>
   </section>
-  <section class="ag-sec"><h2>지시와 보고<span id="urH2" class="ur-n" hidden></span></h2><div id="inbox" class="ib-list"></div></section>
-  <section class="ag-sec"><h2>할 일 목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
+  <section class="ag-sec" id="ibSec"><h2>지시와 보고<span id="urH2" class="ur-n" hidden></span></h2><div id="inbox" class="ib-list"></div></section>
+  <section class="ag-sec" id="colSec"><h2>할 일 목록 <small id="tasksAt"></small></h2><div id="cols" class="ag-cols"></div></section>
+  <section class="ag-sec" id="itSec" style="display:none"><h2>할 일 목록<span id="urH2b" class="ur-n" hidden></span></h2>
+    <form id="itFind" class="it-find" autocomplete="off" role="search"><input id="itQ" class="it-q" type="search" maxlength="40" enterkeyhint="search" aria-label="번호로 찾기" placeholder="옛 번호로 찾기 예: #101, [128], 134"><button id="itGo" class="it-b" type="submit">찾기</button></form>
+    <div id="itFound" class="it-found" aria-live="polite" hidden></div>
+    <div id="items"></div>
+  </section>
   <section class="ag-sec" id="team"></section>
   <section class="ag-sec" id="logsec"></section>
   <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="비서실장에게 말하기, 오늘 브리핑" title="비서실장에게"></button>
@@ -2482,7 +2698,9 @@ function post(b){return fetch('/api/agents',{method:'POST',headers:{'Content-Typ
 function lsGet(k){try{return JSON.parse(localStorage.getItem(k)||'{}')||{};}catch(e){return {};}}
 function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 /* 입력 중인 칸이 있으면 그 구역은 다시 그리지 않는다(쓰던 글이 지워지지 않게) */
-function typing(){var a=document.activeElement;return !!(a&&/(^| )(dc-note|dt-note|tk-note)( |$)/.test(a.className||''));}
+function typing(){if(IT_DRAG)return true;var a=document.activeElement;return !!(a&&/(^| )(dc-note|dt-note|tk-note|it-note|it-q)( |$)/.test(a.className||''));}
+var IT_ON=false,IT_DRAG=false;  /* [132-4] 한 목록 스위치(서버 d.items·d.list), 끌어 옮기는 중엔 다시 그리지 않음 */
+function reList(){if(IT_ON)renderItems(IB_LAST);else renderInbox(IB_LAST);}
 var SHOW_TEST=false;
 function vis(x){return SHOW_TEST||!x.test;}
 /* 컴퓨터 상태 줄(맨 위): 일함 초록, 켜짐 파랑, 꺼짐 회색. 설명은 꺼짐일 때만 */
@@ -2962,7 +3180,7 @@ function renderChat(arr,append){
   /* 이미 받은 보고는 '안 봄(u)' 표시만 새로 받는다 — 다른 기기에서 본 것도 여기서 꺼진다 */
   arr.forEach(function(m){if(m.id<=CH_LAST){var o=CH_BY[m.id];if(o)o.u=m.u;return;}CH_ALL.push(m);CH_BY[m.id]=m;CH_LAST=m.id;got++;});
   if(CH_ALL.length>200)CH_ALL=CH_ALL.slice(-200);
-  if(append&&got&&!typing())renderInbox(IB_LAST);
+  if(append&&got&&!typing())reList();
 }
 /* 안 본 보고(지시 #93): 서버가 준 u + 이 화면에서 방금 본 것(UR_MARK). 본 기록은 서버(agent_seen)에 둬서 휴대폰·PC 가 같이 쓴다.
    UR_KEEP: 이번에 빨갛게 보였던 보고·지시는 새로고침 전까지 자리를 지킨다(보는 중에 목록이 접혀 사라지지 않게) */
@@ -2999,7 +3217,7 @@ function urWatch(w,id){
 /* 개수: 제목 옆·위 탭·브라우저 탭 이름·접힌 단추·비서실장 버튼 */
 function urTotals(){
   var u=urMap(),t=u.tot;
-  var h=document.getElementById('urH2');if(h){h.hidden=!t;h.textContent=t>99?'99+':String(t);h.setAttribute('aria-label','안 본 보고 '+t+'건');h.title='안 본 보고 '+t+'건';}
+  ['urH2','urH2b'].forEach(function(i){var h=document.getElementById(i);if(h){h.hidden=!t;h.textContent=t>99?'99+':String(t);h.setAttribute('aria-label','안 본 보고 '+t+'건');h.title='안 본 보고 '+t+'건';}});
   var a=document.querySelector('#main nav a[aria-current]');
   if(a){var s=document.getElementById('urTab');if(!s){s=el('span','ur-n');s.id='urTab';s.style.marginLeft='6px';a.appendChild(s);}s.hidden=!t;s.textContent=t>99?'99+':String(t);s.setAttribute('aria-label','안 본 보고 '+t+'건');}
   document.title=(t?'('+t+') ':'')+'나의 회사';
@@ -3009,7 +3227,7 @@ function urTotals(){
   drawFab(SEC_N);
 }
 function urBadge(k,n){var s=el('span','ur-n','안 본 보고 '+n);s.setAttribute('data-k',k);if(!n)s.hidden=true;return s;}
-document.addEventListener('visibilitychange',function(){if(!document.hidden&&PW&&!typing())renderInbox(IB_LAST);});
+document.addEventListener('visibilitychange',function(){if(!document.hidden&&PW&&!typing())reList();});
 var RP_OPEN={};
 function rpFor(id){return CH_ALL.filter(function(m){return m.inbox_id==id&&m.who!=='me';});}
 /* [128] 보고한 팀 이름: who 는 팀 카드 키(본부1팀 'main', 본부2팀 'bonbu2') */
@@ -3025,7 +3243,7 @@ function rpBlock(x){
     if(u)t.appendChild(el('i','ur-dot'));
     t.appendChild(document.createTextNode(whoName(m.who)+' 보고 · '+kst(m.ts)+(m.pc?' · '+m.pc:'')));
     r.appendChild(t);r.appendChild(document.createTextNode(m.text||''));b.appendChild(r);});
-  if(rs.length>1&&(open||rs.length>shown.length)){var tg=el('button','rp-tg',open?'▲ 보고 접기':'▼ 보고 '+rs.length+'건 모두 보기');tg.type='button';tg.onclick=function(){RP_OPEN[x.id]=!RP_OPEN[x.id];renderInbox(IB_LAST);};b.appendChild(tg);}
+  if(rs.length>1&&(open||rs.length>shown.length)){var tg=el('button','rp-tg',open?'▲ 보고 접기':'▼ 보고 '+rs.length+'건 모두 보기');tg.type='button';tg.onclick=function(){RP_OPEN[x.id]=!RP_OPEN[x.id];reList();};b.appendChild(tg);}
   return b;
 }
 function chatPoll(){clearTimeout(CH_T);CH_T=setTimeout(function(){
@@ -3074,7 +3292,7 @@ function ibItem(x){
 }
 /* 결정 펼침: 정할 것·선택지(시안 사진)·추천·선택 버튼+메모. 답 안 한 것은 기본 펼침 */
 var DC_OPEN={},DC_NOTE={},IMG={};
-function redrawDc(){renderInbox(IB_LAST);renderTodo(LAST_D);}
+function redrawDc(){if(IT_ON){renderItems(IB_LAST);renderTodoIt(LAST_D);return;}renderInbox(IB_LAST);renderTodo(LAST_D);}
 function dcImg(fid,wrap){
   var im=el('img','dc-img');im.alt='시안 사진';im.loading='lazy';wrap.appendChild(im);
   var show=function(u){im.src=u;im.onclick=function(){var o=el('div','lb');var b=el('img');b.src=u;b.alt='시안 크게';o.appendChild(b);o.onclick=function(){document.body.removeChild(o);};document.body.appendChild(o);};};
@@ -3098,7 +3316,7 @@ function dcBlock(x){
       b.onclick=function(){
         var lab=o.key==='보류'?'보류':o.key+'안';if(!confirm(lab+'(으)로 보낼까요? 바로 본부팀에 전달됩니다.'))return;
         [].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=true;});
-        post({pw:PW,op:'answer',id:x.id,choice:o.key,note:note.value}).then(function(d){
+        post(IT_ON?{pw:PW,op:'item',act:'answer',id:x.id,choice:o.key,note:note.value}:{pw:PW,op:'answer',id:x.id,choice:o.key,note:note.value}).then(function(d){
           if(!d.ok){alert(d.error||'보내지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});return;}
           delete DC_NOTE[x.id];load();
         }).catch(function(){alert('서버에 연결하지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});});
@@ -3151,15 +3369,226 @@ function renderInbox(arr){
   if(IB_MORE)past.forEach(function(x){box.appendChild(ibItem(x));});
   urTotals();
 }
+/* ===== [132-4] 한 목록(스위치 켜졌을 때만): 업무처리 결정·할 일 목록을 한 줄 모양(itemRow) 하나로 =====
+   서버 d.list 한 행 = { id, title, body, refs[], owner, owner_label, k(todo|doing|next|decide|stop|done), label, end, later, ord, q, team_label, pc, ts, taken_ts, done_ts, result, why, steps, stall, decide, answer… }
+   버튼은 모두 op 'item' {id, act} → 서버 itemSet 한 길. 끝나면 다시 읽는다 */
+var IT_GROUPS=[['doing','진행 중','#1d4ed8','시작한 일은 순서를 바꿀 수 없어요'],['stop','멈춤','#b45309','다시 시작을 누르면 대기 맨 위로 가서 이어서 해요'],['decide','결정 필요','#c2410c','맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'],['next','다음 단계 대기','#7e22ce','앞 일이 끝나면 저절로 시작해요'],['todo','대기','#475569','위에서부터 차례로 가져가요. ▲▼ 버튼이나 ≡ 를 끌어서 순서를 바꿔요'],['done','끝난 일','#15803d','']];
+var IT_ST={doing:'doing',stop:'stop',decide:'decide',next:'wait',todo:'tw'};
+var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DONE_OPEN=false,IT_DONE_N=20,IT_Q='';
+function itNo(x){return x.id>=134?'['+x.id+']':'#'+x.id;}
+function itRefs(x){return (x.refs||[]).join('·');}
+/* 옛 번호로 거르기: "#101" = 옛 지시, "[128]"·"128" = 번호·옛 작업목록, 글자는 제목 */
+function itHit(x,q){
+  q=String(q||'').trim();if(!q)return true;
+  var refs=(x.refs||[]).map(function(r){return String(r).replace(/\s/g,'');});
+  var m=q.match(/^(#)?\[?\s*(\d{1,4}(?:-[A-Za-z0-9]{1,4})?)\s*\]?$/);
+  if(m){var n=m[2];if(m[1])return refs.indexOf('#'+n)>=0||(Number(n)<134&&String(x.id)===n);return String(x.id)===n||refs.indexOf('['+n+']')>=0||refs.indexOf('#'+n)>=0;}
+  return String(x.title||'').toLowerCase().indexOf(q.toLowerCase())>=0;
+}
+function itPost(x,act,extra,btns,ask,onOk){
+  if(ask&&!confirm(ask))return Promise.resolve(null);
+  var b={pw:PW,op:'item',id:x.id,act:act};Object.keys(extra||{}).forEach(function(k){b[k]=extra[k];});
+  IT_BUSY[x.id]=act;(btns||[]).forEach(function(z){z.disabled=true;});
+  return post(b).then(function(d){delete IT_BUSY[x.id];if(!d||!d.ok)alert((d&&d.error)||'바꾸지 못했습니다');else if(onOk)onOk(d);load();return d;})
+    .catch(function(){delete IT_BUSY[x.id];alert('서버에 연결하지 못했습니다');load();return null;});
+}
+/* 휴대폰·PC: ≡ 를 누른 채 위아래로 끌면 같은 묶음(대기끼리, 나중에끼리) 안에서 자리를 바꾸고, 놓으면 서버에 새 자리(pos)를 보낸다 */
+function itDrag(h,w,x){
+  h.addEventListener('pointerdown',function(e){
+    if(e.button>0||IT_BUSY[x.id])return;e.preventDefault();
+    var par=w.parentNode,lt=w.getAttribute('data-lt');
+    var sib=function(){return [].filter.call(par.querySelectorAll('.it-row'),function(r){return r.getAttribute('data-lt')===lt;});};
+    var start=sib().indexOf(w);if(start<0)return;
+    /* 움직임·놓기는 창(window)에서 받는다 — 줄을 옮기면(insertBefore) 손잡이의 포인터 잡기가 풀리기 때문 */
+    IT_DRAG=true;w.classList.add('it-dragging');
+    var mv=function(ev){
+      var y=ev.clientY;
+      if(y<70)window.scrollBy(0,-14);else if(y>window.innerHeight-70)window.scrollBy(0,14);
+      var rs=sib();
+      for(var i=0;i<rs.length;i++){var r=rs[i];if(r===w)continue;var bx=r.getBoundingClientRect();
+        if(y>bx.top&&y<bx.bottom){if(y>bx.top+bx.height/2){if(r.nextSibling!==w)par.insertBefore(w,r.nextSibling);}else if(r.previousSibling!==w)par.insertBefore(w,r);break;}}
+    };
+    var up=function(){
+      window.removeEventListener('pointermove',mv);window.removeEventListener('pointerup',up);window.removeEventListener('pointercancel',up);
+      w.classList.remove('it-dragging');IT_DRAG=false;
+      var end=sib().indexOf(w);
+      if(end===start){renderItems(IB_LAST);return;}
+      itPost(x,'pos',{pos:end+1},[]);
+    };
+    window.addEventListener('pointermove',mv);window.addEventListener('pointerup',up);window.addEventListener('pointercancel',up);
+  });
+}
+function itSub(x){
+  var refs=itRefs(x);if(!refs&&!x.owner_label)return null;
+  var sb=el('div','it-sub');if(refs)sb.appendChild(el('span',null,'옛 '+refs));
+  if(x.owner_label){var o=el('span','it-own',x.owner_label);o.style.background=color(x.owner);sb.appendChild(o);}
+  return sb;
+}
+function itemRow(x,now){
+  var k=x.k,w=el('div','ib-item it-row k-'+k+(x.test?' test':''));w.id='it-'+x.id;w.setAttribute('data-lt',x.later?'1':'0');
+  var L=el('div','it-l');L.appendChild(el('span','ib-id',itNo(x)));
+  if(k==='todo'&&!IT_Q&&x._n>1){var h=el('button','it-drag','≡');h.type='button';h.title='끌어서 순서 옮기기';h.setAttribute('aria-label',itNo(x)+' 끌어서 순서 옮기기');itDrag(h,w,x);L.appendChild(h);}
+  w.appendChild(L);
+  var m=el('div','ib-main');
+  m.appendChild(el('div','ib-text',x.title||''));
+  var sb=itSub(x);if(sb)m.appendChild(sb);
+  var meta=el('div','ib-meta');
+  var b=el('span','ib-st '+(k==='done'?(x.end==='done'?'done':'end'):(IT_ST[k]||'tw')));if(k==='doing')b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(x.label||''));meta.appendChild(b);
+  if(x.test)meta.appendChild(testTag());
+  if(k==='todo'&&x.q)meta.appendChild(el('span','ib-q',x.q+'번째'));
+  if(x.stall)meta.appendChild(el('span','it-stall','멈춤 의심'));
+  if(k==='doing'){if(x.team_label)meta.appendChild(el('span','ib-pc',x.team_label+(x.pc?' · '+x.pc:'')+'에서 하는 중'));var sp=x.taken_ts?span(now-Number(x.taken_ts)):'';meta.appendChild(el('span',null,sp?sp+'째':'방금 시작'));}
+  else if(k==='done')meta.appendChild(el('span',null,kst(x.done_ts||x.ts)+' 끝남'));
+  else if(k==='stop'&&x.team_label)meta.appendChild(el('span','ib-pc',x.team_label+'이 하다 멈춤'));
+  else meta.appendChild(el('span',null,kst(x.ts)+' 넣음'));
+  m.appendChild(meta);
+  /* 상태마다 한 줄 */
+  if(k==='doing'){if(x.steps)m.appendChild(stepBar(x.steps,now,'',true));if(x.stall)m.appendChild(el('div','it-warn','30분 넘게 움직임이 없어요. 필요하면 즉시 멈춤을 눌러 주세요'));}
+  else if(k==='stop'){var why=String(x.result||'').replace(/^\s*멈춤\s*[:：]?\s*/,'');m.appendChild(el('div','it-why','멈춘 이유: '+(why||'직접 멈춤')));}
+  else if(k==='next')m.appendChild(el('div','ib-why','기다리는 이유: '+(x.why||'앞 일이 끝나길 기다리는 중')));
+  else if(k==='decide'&&!x.answer)m.appendChild(el('div','ib-go','↑ 맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'));
+  else if(k==='done'){
+    var r=el('div','ib-res'),dd=(x.end==='done'&&x.taken_ts&&x.done_ts)?dur(Number(x.done_ts)-Number(x.taken_ts)):'';
+    var lb=el('b',null,(x.label||'완료')+(dd?' · '+dd+' 걸림':''));if(x.end!=='done'){r.style.borderColor='#64748b';lb.style.background='#64748b';}
+    r.appendChild(lb);r.appendChild(document.createTextNode(x.result||(x.end==='done'?'결과 없음':'')));m.appendChild(r);
+  }
+  if(x.decide&&x.answer)m.appendChild(dcBlock(x));
+  /* 버튼: 대기 ▲▼·맨 위로·나중에·빼기·메모 / 다음 단계 대기 빼기 / 진행 중 즉시 멈춤 / 멈춤 다시 시작·빼기 */
+  var acts=el('div','it-acts'),bs=[],nm=itNo(x)+' '+(x.title||'');
+  var B=function(t,cls,fn,lab,off){var bt=el('button','it-b'+(cls?' '+cls:''),t);bt.type='button';if(lab)bt.setAttribute('aria-label',lab);bt.disabled=!!IT_BUSY[x.id]||!!off;bt.onclick=fn;acts.appendChild(bt);bs.push(bt);return bt;};
+  var go=function(act,extra,ask){itPost(x,act,extra||{},bs,ask);};
+  if(k==='todo'){
+    if(!IT_Q&&x._n>1){B('▲','mv',function(){go('up');},nm+' 한 칸 위로',x._i===0);B('▼','mv',function(){go('down');},nm+' 한 칸 아래로',x._i===x._n-1);B('맨 위로','',function(){go('top');},'',x._i===0);}
+    if(x.later)B('대기로','',function(){go('now');});else B('나중에','',function(){go('later');});
+    B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
+    B(IT_MEMO[x.id]?'메모 닫기':'메모','tg',function(){IT_MEMO[x.id]=!IT_MEMO[x.id];renderItems(IB_LAST);});
+  }else if(k==='next')B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
+  else if(k==='doing'){var tn=IB_LAST.filter(function(z){return z.k==='doing'&&z.team===x.team;}).length;
+    B('즉시 멈춤','stop',function(){go('stop',{},(x.team_label||'본부팀')+'이 하던 일을 지금 멈출까요?\n이 팀이 하던 일 '+tn+'건이 모두 멈춤으로 바뀝니다. 다시 시작을 누르면 이어서 합니다.');});}
+  else if(k==='stop'){B('다시 시작','go',function(){go('restart',{},nm+'\n다시 시작할까요? 대기 맨 위로 가서 본부팀이 이어서 합니다.');});B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});}
+  /* 내용(본문)은 접어 두고 버튼 줄 끝의 '내용 보기'로 */
+  var op=!!IT_OPEN[x.id];
+  if(x.body&&k!=='done'){var tg=B(op?'▲ 내용 접기':'▼ 내용 보기','tg',function(){IT_OPEN[x.id]=!op;renderItems(IB_LAST);});tg.disabled=false;tg.setAttribute('aria-expanded',op?'true':'false');}
+  if(bs.length)m.appendChild(acts);
+  if(op&&x.body&&k!=='done')m.appendChild(el('div','it-body',x.body));
+  if(IT_BUSY[x.id])m.appendChild(el('div','it-pend','바꾸는 중…'));
+  if(k==='todo'&&IT_MEMO[x.id]){
+    var mm=el('div','it-memo'),nt=el('input','it-note');nt.type='text';nt.maxLength=200;nt.placeholder='메모 예: 이번 주 안에, 글은 짧게';nt.setAttribute('aria-label',itNo(x)+' 메모');nt.value=IT_NOTE[x.id]||'';
+    var sv=el('button','it-b','메모 붙이기');sv.type='button';sv.disabled=!nt.value.trim();
+    nt.oninput=function(){IT_NOTE[x.id]=nt.value;sv.disabled=!nt.value.trim();};
+    nt.onkeydown=function(e){if(e.key==='Enter'&&!e.isComposing&&!sv.disabled)sv.click();};
+    sv.onclick=function(){var v=nt.value.trim();if(!v)return;nt.blur();itPost(x,'note',{note:v},[sv],'',function(){delete IT_NOTE[x.id];IT_MEMO[x.id]=false;});};
+    mm.appendChild(nt);mm.appendChild(sv);m.appendChild(mm);
+  }
+  var rpb=rpBlock(x);if(rpb)m.appendChild(rpb);
+  var un=urRows(x.id).length;
+  if(un){w.classList.add('ur');UR_KEEPI[x.id]=1;var pl=el('span','ur-pill');pl.appendChild(el('i','ur-dot'));pl.appendChild(document.createTextNode('안 본 보고 '+un+'건'));meta.insertBefore(pl,meta.firstChild);urWatch(w,x.id);}
+  w.appendChild(m);return w;
+}
+function renderItems(arr){
+  IB_LAST=arr||[];var box=document.getElementById('items');if(!box)return;box.textContent='';urClear();
+  var now=Number((LAST_D||{}).now)||Date.now(),q=IT_Q,G={};
+  IT_GROUPS.forEach(function(g){G[g[0]]=[];});
+  IB_LAST.filter(vis).forEach(function(x){if(q&&!itHit(x,q))return;(G[x.k]||G.todo).push(x);});
+  ['doing','stop','decide','next'].forEach(function(k){G[k].sort(function(a,b){return a.id-b.id;});});
+  G.todo.sort(function(a,b){return (a.later-b.later)||(a.ord-b.ord)||(a.id-b.id);});
+  G.done.sort(function(a,b){return (Number(b.done_ts||b.ts)-Number(a.done_ts||a.ts))||(b.id-a.id);});
+  var cnt=[0,0];G.todo.forEach(function(x){x._i=cnt[x.later?1:0]++;});G.todo.forEach(function(x){x._n=cnt[x.later?1:0];});
+  var any=0;IT_GROUPS.forEach(function(g){any+=G[g[0]].length;});
+  if(q){var qb=el('div','it-qon');qb.appendChild(el('span',null,'"'+q+'" 로 거른 목록 · '+any+'건'));var cl=el('button','it-b tg','거르기 지우기');cl.type='button';
+    cl.onclick=function(){IT_Q='';document.getElementById('itQ').value='';renderItems(IB_LAST);};qb.appendChild(cl);box.appendChild(qb);}
+  if(!any){var e=el('div','it-grp');e.appendChild(el('div','ib-empty',q?'목록에서 찾지 못했어요. 찾기를 누르면 끝난 옛 일·보관함까지 찾아봐요.':'목록이 비어 있어요. 위 칸에 지시를 보내 보세요.'));box.appendChild(e);urTotals();return;}
+  IT_GROUPS.forEach(function(g){
+    var a=G[g[0]];if(!a.length)return;
+    var w=el('div','it-grp k-'+g[0]);w.style.setProperty('--c',g[2]);
+    if(g[0]==='done'){
+      var open=IT_DONE_OPEN||!!q;
+      var hb=el('button','it-gh');hb.type='button';hb.setAttribute('aria-expanded',open?'true':'false');
+      hb.appendChild(document.createTextNode(g[1]+(open?' ▲ 접기':' ▼ 펼치기')));hb.appendChild(el('span','it-gn',a.length+'건'));
+      hb.onclick=function(){IT_DONE_OPEN=!IT_DONE_OPEN;IT_DONE_N=20;renderItems(IB_LAST);};w.appendChild(hb);
+      if(open){
+        a.slice(0,IT_DONE_N).forEach(function(x){w.appendChild(itemRow(x,now));});
+        if(a.length>IT_DONE_N){var mb=el('button','ib-more','▼ 끝난 일 '+Math.min(20,a.length-IT_DONE_N)+'건 더 보기 (남은 '+(a.length-IT_DONE_N)+'건)');mb.type='button';mb.style.borderTop='1px solid #cbd5e1';mb.onclick=function(){IT_DONE_N+=20;renderItems(IB_LAST);};w.appendChild(mb);}
+      }else a.filter(function(x){return urRows(x.id).length||UR_KEEPI[x.id];}).forEach(function(x){w.appendChild(itemRow(x,now));}); /* 접혀 있어도 안 본 보고가 있는 일은 보인다 */
+    }else{
+      var h=el('div','it-gh');h.appendChild(document.createTextNode(g[1]));h.appendChild(el('span','it-gn',a.length+'건'));
+      var hint=g[0]==='todo'&&q?'거르는 중에는 순서를 바꿀 수 없어요':g[3];if(hint)h.appendChild(el('span','it-gs',hint));w.appendChild(h);
+      a.forEach(function(x){w.appendChild(itemRow(x,now));});
+    }
+    box.appendChild(w);
+  });
+  urTotals();
+}
+/* 업무처리(맨 위): 결정 필요 중 아직 답하지 않은 것. 선택지가 있으면 dcBlock, 없으면 한 줄 답·보류 */
+function todoIt(x){
+  var li=el('li','td-item');li.id='td-i-'+x.id;
+  var hd=el('div','td-hd');hd.appendChild(el('span','td-src',itNo(x)));hd.appendChild(el('span','td-t',x.title||''));li.appendChild(hd);
+  var sb=itSub(x);if(sb)li.appendChild(sb);
+  if(x.result)li.appendChild(el('div','td-res',x.result));
+  if(x.decide&&(x.decide.options||[]).length){li.appendChild(dcBlock(x));return li;}
+  if(x.body)li.appendChild(el('div','dt-body',x.body));
+  var nt=el('input','dc-note');nt.type='text';nt.maxLength=200;nt.placeholder='답을 한 줄로 적어 주세요';nt.setAttribute('aria-label',itNo(x)+' 답');nt.value=DC_NOTE[x.id]||'';nt.oninput=function(){DC_NOTE[x.id]=nt.value;};
+  var row=el('div','dt-btns'),s1=el('button','dt-btn dt-go','답 보내기'),s2=el('button','dt-btn','보류');s1.type='button';s2.type='button';
+  var send=function(choice){var v=nt.value.trim();if(choice!=='보류'&&!v){nt.focus();return;}li.style.opacity='.5';
+    itPost(x,'answer',{choice:choice,note:v},[s1,s2],choice==='보류'?itNo(x)+' 보류로 둘까요?':'',function(){delete DC_NOTE[x.id];}).then(function(){li.style.opacity='1';});};
+  s1.onclick=function(){send('');};s2.onclick=function(){send('보류');};
+  row.appendChild(nt);row.appendChild(s1);row.appendChild(s2);li.appendChild(row);
+  return li;
+}
+function renderTodoIt(d){
+  if(!d)return;
+  var box=document.getElementById('todo');box.textContent='';
+  var items=(d.list||[]).filter(function(x){return x.k==='decide'&&!x.answer&&vis(x);}).sort(function(a,b){return (Number(a.done_ts||a.ts)-Number(b.done_ts||b.ts))||(a.id-b.id);});
+  box.className='todo'+(items.length?'':' none');
+  var h=el('div','todo-h');h.appendChild(el('span',null,'다니엘 대표님 업무처리'+(items.length?' ('+items.length+'건)':'')));
+  h.appendChild(el('b',null,items.length?'답을 기다리는 중':'지금 답할 것 없음'));box.appendChild(h);
+  SEC_N=items.length;drawFab(SEC_N);
+  if(!items.length)return;
+  var ul=el('ul','todo-list');items.forEach(function(x){ul.appendChild(todoIt(x));});box.appendChild(ul);
+}
+/* 옛 번호 찾기: 칠 때마다 목록을 거르고, 찾기(엔터)는 서버에서 끝난 옛 일·보관함까지 */
+function itJump(r){
+  IT_Q='';document.getElementById('itQ').value='';
+  if(r.k==='done'){IT_DONE_OPEN=true;IT_DONE_N=Math.max(IT_DONE_N,ITEM_DONE_ALL());}
+  renderItems(IB_LAST);
+  var t=document.getElementById('it-'+r.id);
+  if(!t){alert('목록에 보이지 않는 항목입니다. 끝난 옛 지시는 보관함에만 남아 있어요.');return;}
+  var rm=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  t.scrollIntoView({behavior:rm?'auto':'smooth',block:'center'});t.classList.add('sec-flash');setTimeout(function(){t.classList.remove('sec-flash');},1800);
+}
+function ITEM_DONE_ALL(){return IB_LAST.filter(function(z){return z.k==='done';}).length;}
+function itFound(d){
+  var f=document.getElementById('itFound');f.textContent='';f.hidden=false;
+  f.appendChild(el('div','it-fh','"'+d.q+'" 찾은 결과'));
+  (d.rows||[]).forEach(function(r){var b=el('button','it-fr');b.type='button';b.appendChild(el('span','ib-id',r.id>=134?'['+r.id+']':'#'+r.id));
+    b.appendChild(el('span',null,r.title+' — '+r.label+(r.refs?' (옛 '+String(r.refs).split(',').join('·')+')':'')));b.onclick=function(){itJump(r);};f.appendChild(b);});
+  (d.arch||[]).forEach(function(l){f.appendChild(el('div','it-fa','보관함: '+l));});
+  if(!(d.rows||[]).length&&!(d.arch||[]).length)f.appendChild(el('div','it-fa','찾지 못했어요. 번호를 다시 확인해 주세요 (예: #101, [128], 134)'));
+  var c=el('button','it-b tg','닫기');c.type='button';c.style.alignSelf='flex-start';c.onclick=function(){f.hidden=true;};f.appendChild(c);
+}
+(function(){
+  var q=document.getElementById('itQ'),f=document.getElementById('itFind');if(!q||!f)return;
+  q.oninput=function(){IT_Q=q.value.trim();if(IT_ON)renderItems(IB_LAST);};
+  f.onsubmit=function(e){e.preventDefault();var v=q.value.trim();if(!v||!PW)return;
+    post({pw:PW,op:'item-find',q:v}).then(function(d){if(d&&d.ok)itFound(d);else alert((d&&d.error)||'찾지 못했습니다');}).catch(function(){alert('서버에 연결하지 못했습니다');});};
+})();
 var LAST_D=null;
 function render(d){
   LAST_D=d;
   var now=Number(d.now)||Date.now();
-  IB_LAST=d.inbox||[];renderChat(d.chat,!!CH_LAST);chatPoll();
+  /* [132-4] 스위치가 켜져 있으면 지시와 보고·할 일 칸 대신 한 목록. 꺼져 있으면 예전 그대로 */
+  IT_ON=!!(d.items&&d.list);
+  IB_LAST=IT_ON?d.list:(d.inbox||[]);renderChat(d.chat,!!CH_LAST);chatPoll();
   drawPcBar(d,now);
   drawTeamCtl(d,now);
-  if(!typing()){renderTodo(d);renderInbox(d.inbox);drawCols(d);}
-  document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+ago(now-d.tasks_ts)+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
+  if(IT_ON){
+    document.getElementById('ibSec').style.display='none';document.getElementById('colSec').style.display='none';document.getElementById('itSec').style.display='';
+    if(!typing()){renderTodoIt(d);renderItems(d.list);}
+  }else{
+    if(document.getElementById('itSec').style.display!=='none'){document.getElementById('ibSec').style.display='';document.getElementById('colSec').style.display='';document.getElementById('itSec').style.display='none';}
+    if(!typing()){renderTodo(d);renderInbox(d.inbox);drawCols(d);}
+    document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+ago(now-d.tasks_ts)+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
+  }
   drawTeam(d,now);
   renderLog(d.log);
 }
@@ -3172,7 +3601,7 @@ function load(){return post({pw:PW}).then(function(d){
   if(!d.ok&&!d.error){toLogin();return;}
   try{sessionStorage.setItem('dpw',PW);}catch(e){}document.getElementById('login').style.display='none';document.getElementById('main').style.display='block';
   if(!d.ok){msg('자료를 읽지 못했습니다('+d.error+'). 1분 뒤 다시 읽습니다.');sched(60000);return;}
-  var open=(d.inbox||[]).some(ibOpen);
+  var open=d.items&&d.list?d.list.some(function(x){return x.k==='doing'||x.k==='todo'||x.k==='next';}):(d.inbox||[]).some(ibOpen);
   /* 지시 #48: 열어 둔 화면이 옛 코드면(배포 뒤) 한 번 다시 연다 — 자동 새로고침은 자료만 받아서 새 기능이 안 보였다 */
   if(d.ver&&PAGE_VER.indexOf('__')!==0&&d.ver!==PAGE_VER){try{if(sessionStorage.getItem('verReload')!==d.ver){sessionStorage.setItem('verReload',d.ver);location.reload();return;}}catch(e){}}
   msg('');loadOwnPhotos(d.tp);try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 본부팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
