@@ -132,6 +132,10 @@ async function handleLog(request, env) {
   if (raw.length > (b.ev === 'tasks' || b.ev === 'migrate' ? 120000 : 30000) && b.ev !== 'file' && b.ev !== 'team-photo') return J({ ok: false, error: 'too big' }, 413);  /* 큰 한도는 작업목록·사진 두 종류만(글자 속 흉내 막기). 작업목록은 지시 #68 로 결정 설명 2,400자 × 여러 건이라 6만→12만 */
   const now = Date.now();
   const test = b.test ? 1 : 0;
+  /* [132-5 보강] 지시 번호를 받는 ev 는 옮겨진 옛 행(moved)이면 새 번호(moved_to)를 따라간다(최대 5번) — 바꿔 탄 뒤에도 켜져 있던 옛 채널이 옛 번호로 계속 일하게.
+     가져간 컴퓨터·팀 검사는 새 행 기준. 응답에 now_id·note("(이제 [136])")를 싣는다 */
+  const MV_KEY = { 'inbox-update': 'id', say: 'inbox_id', lock: 'inbox_id', 'deploy-lock': 'inbox_id', progress: 'inbox_id', file: 'inbox_id' }[b.ev];
+  if (MV_KEY && num(b[MV_KEY])) { const fm = await followMoved(env, b[MV_KEY]); if (fm.from) { b[MV_KEY] = fm.id; b._moved = fm; } }
   if (b.ev === 'tasks') {
     const t = cleanTasks(b.tasks || {});
     /* [132-5] 한 목록이 켜진 뒤에는 옛 훅(작업목록.md 를 읽어 보내는 것)이 보낸 목록을 'list-legacy' 에 보관만 한다(서버 목록을 덮지 않게) */
@@ -175,6 +179,8 @@ async function handleLog(request, env) {
       /* [133] 대기(wait)는 빼기 — 채널이 대기 지시를 '맡은 지시'로 세면 대기 3건에 새 지시를 못 가져감. 결정 답(answered)은 넘겨받아 일하는 중이라 남긴다 */
       const rs = await env.DB.prepare("SELECT id FROM agent_inbox WHERE pc = ?1 AND COALESCE(team, 'bonbu1') = ?2 AND status IN ('taken', 'doing', 'answered')").bind(pc, team).all();
       open = ((rs && rs.results) || []).map(function (x) { return x.id; });
+      /* [132-5 보강] 옛 채널이 옛 번호로 들고 있는 일도 '맡은 일'로 남게 옛 번호를 같이 싣는다 */
+      if (open.length) { try { const mv = await env.DB.prepare("SELECT id FROM agent_inbox WHERE status = 'moved' AND moved_to IN (" + open.map(function (_, k) { return '?' + (k + 1); }).join(', ') + ')').bind(...open).all(); ((mv && mv.results) || []).forEach(function (x) { open.push(x.id); }); } catch (e) {} }
     } catch (e) {}
     /* [132] 채널이 켤 때마다 새로 만드는 boot 값 — 바뀌면 그 팀·컴퓨터의 진행 중 일을 멈춤으로(스위치가 꺼져 있으면 값만 기록) */
     let bootStopped = 0, on = false, lv = 0;
@@ -185,8 +191,8 @@ async function handleLog(request, env) {
     if (bootStopped) cr.boot_stopped = bootStopped;
     return J(cr);
   }
-  if (b.ev === 'lock') return J(await lockTake(env, b, pc, now));
-  if (b.ev === 'deploy-lock') return J(await deployLock(env, b, pc, now));
+  if (b.ev === 'lock') return J(mvNote(b, await lockTake(env, b, pc, now)));
+  if (b.ev === 'deploy-lock') return J(mvNote(b, await deployLock(env, b, pc, now)));
   if (b.ev === 'ctl-ack') {
     /* [133] 세션 다시 켜기 확인(rseq) — 본부팀 채널·비서실장 채널 */
     if (b.rseq != null) return J(await respawnAck(env, b.team === 'secretary' ? 'secretary' : teamOf(b), b.rseq, pc, b.err));
@@ -270,7 +276,7 @@ async function handleLog(request, env) {
     const st = { step: step, total: total, label: clean(b.label, 40) || names[step - 1] || '', eta_min: eta, names: names, ts: now };
     await env.DB.prepare('UPDATE agent_inbox SET steps = ?1 WHERE id = ?2').bind(JSON.stringify(st), id).run();
     await lvBump(env);
-    return J({ ok: true, steps: st, text: stepsText(st, now) });
+    return J(mvNote(b, { ok: true, steps: st, text: stepsText(st, now) }));
   }
   /* 텔레그램 웹훅 등록(한 번): 다른 주소가 이미 걸려 있으면 바꾸지 않고 알려만 준다. 토큰·비밀 값은 응답에 싣지 않는다 */
   if (b.ev === 'tg-setup') {
@@ -293,7 +299,7 @@ async function handleLog(request, env) {
     if (!data || data.length > FILE_MAX_B64 || /[^A-Za-z0-9+\/=]/.test(data)) return J({ ok: false, error: 'data' }, 400);
     if (iid) { const cur = await env.DB.prepare('SELECT pc FROM agent_inbox WHERE id = ?1').bind(iid).first(); if (!cur || cur.pc !== pc) return J({ ok: false, error: 'inbox' }, 409); }
     const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, ?2, ?3, ?4) RETURNING id').bind(now, iid, mime, data).first();
-    return J({ ok: true, id: r && r.id });
+    return J(mvNote(b, { ok: true, id: r && r.id }));
   }
   /* 팀 카드 사진 바꾸기(지시 #45) — 사장님이 준 사진은 공개 HTML 에 넣지 않고 D1 에만, 비밀번호 로그인 뒤에만 내려준다 */
   if (b.ev === 'team-photo') {
@@ -320,8 +326,9 @@ async function handleLog(request, env) {
     if (!text) return J({ ok: false, error: 'text' }, 400);
     /* [132-5] 켜진 뒤에는 본부팀 보고 글의 "지시 #134" 를 "[134]" 로(134 미만 옛 번호는 그대로) */
     if (await itemsOn(env)) text = noTxt(text);
+    if (b._moved && text.indexOf('[' + b._moved.id + ']') < 0) text = cleanLines(text + '\n(이제 [' + b._moved.id + '])', CHAT_MAX_TEXT);
     await chatAdd(env, cardOf(teamOf(b)), num(b.inbox_id), text, pc, test);
-    return J({ ok: true });
+    return J(mvNote(b, { ok: true }));
   }
   /* ===== [132] 한 목록: 상태 바꾸기(스위치 켜진 뒤만)·옮기기(자리만)·작업목록 사본 글 ===== */
   if (b.ev === 'item-set') {
@@ -379,9 +386,9 @@ async function handleLog(request, env) {
       await chatAdd(env, cardOf(team), id, st === 'doing' ? lb + '시작했어요.' : st === 'wait' ? lb + '앞 일이 끝나면 이어서 할게요.' + (result ? ' (' + result + ')' : '') : st === 'done' ? lb + '끝났어요. ' + result : st === 'decide' ? lb + '결정이 필요해요. ' + result : lb + st, pc, cur.test);
     }
     if (st === 'doing' || fin) {
-      await logAdd(env, [now, pc, cardOf(team), fin ? 'end' : 'start', 'inbox-' + id, clean(noLb(id, on) + ' ' + (on ? itemTitle(cur) : cur.text), 100), fin ? (st === 'decide' ? '결정 필요: ' : '') + result : '', cur.taken_ts || null, fin && cur.taken_ts ? now - cur.taken_ts : null, cur.test ? 1 : 0], team);
+      await logAdd(env, [now, pc, cardOf(team), fin ? 'end' : 'start', 'inbox-' + (b._moved ? b._moved.from : id), clean(noLb(id, on) + ' ' + (on ? itemTitle(cur) : cur.text), 100), fin ? (st === 'decide' ? '결정 필요: ' : '') + result : '', cur.taken_ts || null, fin && cur.taken_ts ? now - cur.taken_ts : null, cur.test ? 1 : 0], team);
     }
-    return J({ ok: true });
+    return J(mvNote(b, { ok: true }));
   }
   if (b.ev !== 'start' && b.ev !== 'end') return J({ ok: false, error: 'ev' }, 400);
   const agent = String(b.agent || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 30);
@@ -990,6 +997,18 @@ export async function itemsMd(env, now) {
      plan.items → 새 행(id 134 부터 차례로), 옛 지시 행 → moved(+moved_to), plan.close → 완료(빼기면 뺌). 전부 한 묶음(batch)이라 중간에 실패하면 아무것도 안 바뀜.
    - 스위치(ev 'items-switch' {on}): apply 와 따로. 켜기는 'migrated' 가 있어야 한다. */
 function noLb(id, on) { return on ? refNo(id) : '지시 #' + id; }
+/* 옮겨진 옛 행이면 새 번호까지 따라간다(최대 5번). { id: 최종 번호, from: 처음 받은 옛 번호(옮겨졌을 때만) } */
+async function followMoved(env, id0) {
+  const id = num(id0); if (!id) return { id: null, from: null };
+  let cur = id;
+  for (let hop = 0; hop < 5; hop++) {
+    let x = null; try { x = await env.DB.prepare('SELECT status, moved_to FROM agent_inbox WHERE id = ?1').bind(cur).first(); } catch (e) { break; }
+    if (!x || x.status !== 'moved' || !x.moved_to) break;
+    cur = x.moved_to;
+  }
+  return { id: cur, from: cur !== id ? id : null };
+}
+function mvNote(b, o) { if (b && b._moved && o && typeof o === 'object') { o.now_id = b._moved.id; o.note = '(이제 [' + b._moved.id + '])'; } return o; }
 function noTxt(s) { return String(s == null ? '' : s).replace(/지시\s*#\s*(\d{3,7})/g, function (m, n) { return Number(n) >= ITEM_BASE ? '[' + n + ']' : m; }); }
 async function legacyTasks(env, now) {
   const on = await itemsOn(env);
@@ -1128,21 +1147,27 @@ async function migrateApply(env, plan, archive, pc, now) {
   });
   const rowOf = {};
   for (const id of allIds) {
-    const x = await env.DB.prepare('SELECT id, ts, status, team, pc, steps, decide_json, result, test FROM agent_inbox WHERE id = ?1').bind(id).first();
+    const x = await env.DB.prepare('SELECT id, ts, status, team, pc, taken_ts, steps, decide_json, answer, answer_note, answer_ts, answer_sent, result, test FROM agent_inbox WHERE id = ?1').bind(id).first();
     if (!x || ['done', 'cancel', 'moved'].indexOf(x.status) >= 0) errors.push('#' + id + ' 이 계획 뒤에 끝났거나 옮겨짐(' + (x ? x.status : '없음') + ') — dry 를 다시');
     else rowOf[id] = x;
   }
   if (errors.length) return { ok: false, error: '적용 전 검사에서 ' + errors.length + '건 걸렸습니다', errors: errors.slice(0, 30) };
   const OPEN_OLD = ['sent', 'taken', 'doing', 'wait', 'decide', 'answered', 'stop'];
   const stmts = [];
-  const lockIds = [];
+  const lockIds = [], lockMap = [];
+  let kept = 0;
   for (let i = 0; i < n; i++) {
     const it = items[i], no = ITEM_BASE + i;
-    let T = ITEM_TO[String(it.to || '').trim()];
-    let st = T.st === 'doing' ? 'stop' : T.st;
+    const T = ITEM_TO[String(it.to || '').trim()];
+    let st = T.st;
     const ids = (Array.isArray(it.from_ids) ? it.from_ids : []).map(num).filter(Boolean).slice(0, 10);
     const rows = ids.map(function (x) { return rowOf[x]; }).filter(Boolean);
     const withTeam = rows.find(function (r) { return r.pc; }) || null;
+    /* [132-5 보강] 진행 중(팀이 지금 하고 있는 일): 그 옛 행의 상태·컴퓨터·팀·받은 시각·단계·결정 답을 그대로 새 행으로 — 켜져 있던 옛 채널이 옛 번호로 계속 일한다(서버가 moved_to 를 따라감).
+       계획 뒤에 진행 중이 아니게 됐으면 멈춤으로 */
+    const prog = st === 'doing' ? rows.find(function (r) { return IN_PROG.indexOf(r.status) >= 0; }) || null : null;
+    if (st === 'doing' && !prog) st = 'stop';
+    if (prog) st = prog.status;
     const title = clean(it.title, 120), body = migBody(it.body);
     const text = (title + (body ? '\n' + body : '')).slice(0, 8000);
     const needs = (Array.isArray(it.needs) ? it.needs : []).map(num).filter(function (x) { return x && x >= first && x <= last && x !== no; });
@@ -1156,21 +1181,26 @@ async function migrateApply(env, plan, archive, pc, now) {
       result = '멈춤: ' + (was ? '바꿔 탈 때 진행 중이던 일' : '바꿔 타기 전부터 멈춘 일');
     }
     if (st === 'decide') { const r0 = rows.find(function (r) { return r.result; }); if (r0) result = clean(r0.result, 100); }
+    if (prog && prog.result) result = clean(prog.result, 100);
     let dj = null;
-    if (typeof it.decide_json === 'string' && it.decide_json) { try { const d = cleanDecide(JSON.parse(it.decide_json)); if (d) dj = JSON.stringify(d); } catch (e) {} }
+    if (prog && prog.decide_json) dj = prog.decide_json;
+    if (!dj && typeof it.decide_json === 'string' && it.decide_json) { try { const d = cleanDecide(JSON.parse(it.decide_json)); if (d) dj = JSON.stringify(d); } catch (e) {} }
     if (!dj && st === 'decide') {
       const to = taskOpts(body);
       if (to.opts.length) dj = JSON.stringify({ what: [cut(first(body) || title, 200)], options: to.opts.map(function (o) { return { key: o.key, title: o.title, desc: '', rec: !!o.rec }; }), task: it.md_n ? String(it.md_n) : '' });
     }
-    const steps = (rows.find(function (r) { return r.steps; }) || {}).steps || null;
+    const steps = prog && prog.steps ? prog.steps : (rows.find(function (r) { return r.steps; }) || {}).steps || null;
     const owner = ownerKey(it.owner) || null;
     const kind = ['order', 'task', 'decide'].indexOf(it.kind) >= 0 ? it.kind : (ids.length ? 'order' : 'task');
     const ts = rows.length ? Math.min.apply(null, rows.map(function (r) { return r.ts; })) : now;
-    stmts.push(env.DB.prepare('INSERT INTO agent_inbox (id, ts, text, status, pc, team, result, test, decide_json, wait_on, steps, title, body, old_refs, kind, parent, later, owner, touch_ts, src) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)')
-      .bind(no, ts, text, st, withTeam ? rowTeam(withTeam) : null, result, dj, waitOn, steps, title, body, clean(it.old_refs, 200) || null, kind, clean(it.parent, 20) || null, T.later ? 1 : 0, owner, now, 'migrate'));
+    stmts.push(env.DB.prepare('INSERT INTO agent_inbox (id, ts, text, status, pc, team, result, test, decide_json, wait_on, steps, title, body, old_refs, kind, parent, later, owner, touch_ts, src, taken_ts, answer, answer_note, answer_ts, answer_sent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)')
+      .bind(no, ts, text, st, prog ? prog.pc : null, prog ? rowTeam(prog) : withTeam ? rowTeam(withTeam) : null, result, dj, waitOn, steps, title, body, clean(it.old_refs, 200) || null, kind, clean(it.parent, 20) || null, T.later ? 1 : 0, owner, now, 'migrate',
+        prog ? prog.taken_ts : null, prog ? prog.answer : null, prog ? prog.answer_note : null, prog ? prog.answer_ts : null, prog ? prog.answer_sent || 0 : 0));
+    if (prog) kept++;
     for (const x of ids) {
       stmts.push((await itemSet(env, x, 'moved', 'sys', { on: false, from: OPEN_OLD, set: { moved_to: no }, now: now, stmt: true })).stmt);
-      lockIds.push(x);
+      /* 진행 중으로 넘긴 행의 잠금(저장소·배포)은 새 번호로 남기고, 나머지 옛 행 잠금은 푼다 */
+      if (prog && x === prog.id) lockMap.push([x, no]); else lockIds.push(x);
     }
   }
   /* 작업이 끝났는데 열려 있던 지시 → 완료(빼기 버튼이면 뺌) */
@@ -1182,6 +1212,7 @@ async function migrateApply(env, plan, archive, pc, now) {
       lockIds.push(x); closed++;
     }
   }
+  lockMap.forEach(function (p) { stmts.push(env.DB.prepare('UPDATE agent_lock SET inbox_id = ?1 WHERE inbox_id = ?2').bind(p[1], p[0])); });
   if (lockIds.length) stmts.push(env.DB.prepare('DELETE FROM agent_lock WHERE inbox_id IN (' + lockIds.map(function (_, k) { return '?' + (k + 1); }).join(', ') + ')').bind(...lockIds));
   /* 일정 칸을 서버 칸('sched')으로 한 번 옮겨 둔다(옛 목록 'list' 는 그대로 보관) */
   const hasSched = await env.DB.prepare("SELECT k FROM agent_tasks WHERE k = 'sched'").first();
@@ -1192,7 +1223,7 @@ async function migrateApply(env, plan, archive, pc, now) {
     stmts.push(env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('archive', ?1, ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind(al.join('\n'), now, pc));
   }
   /* 한 번만: 표시를 같은 묶음에 넣는다(이미 있으면 묶음 전체가 실패 → 아무것도 안 바뀜) */
-  const mark = JSON.stringify({ ts: now, pc: pc, n: n, first: first, last: last, moved: allIds.length, closed: closed });
+  const mark = JSON.stringify({ ts: now, pc: pc, n: n, first: first, last: last, moved: allIds.length, closed: closed, kept: kept });
   stmts.push(env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('migrated', ?1, ?2, ?3, 0)").bind(mark, now, pc));
   try { await env.DB.batch(stmts); } catch (e) { return { ok: false, error: '적용 실패 — 아무것도 바뀌지 않았습니다(' + clean(e && e.message, 120) + ')' }; }
   /* 확인: 새 행 수·옮겨진 행 수 */
@@ -1201,8 +1232,8 @@ async function migrateApply(env, plan, archive, pc, now) {
   const lo = await env.DB.prepare("SELECT id FROM agent_inbox WHERE id < ?1 AND test = 0 AND status IN ('sent', 'taken', 'doing', 'wait', 'decide', 'answered', 'stop') ORDER BY id LIMIT 50").bind(first).all();
   const leftOpen = ((lo && lo.results) || []).map(function (x) { return x.id; });
   await lvBump(env);
-  await chatAdd(env, 'main', null, '한 목록으로 옮겼어요: [' + first + ']~[' + last + '] ' + n + '건, 옛 지시 ' + allIds.length + '건은 새 번호로 옮김' + (closed ? ', ' + closed + '건은 닫음' : '') + (leftOpen.length ? '. 옮기지 않은 옛 지시 ' + leftOpen.length + '건은 옛 번호로 남음' : ''), pc, 0);
-  return { ok: true, mode: 'apply', n: n, first: first, last: last, inserted: (cn && cn.n) || 0, moved: (mv && mv.n) || 0, moved_want: allIds.length, closed: closed, left_open: leftOpen };
+  await chatAdd(env, 'main', null, '한 목록으로 옮겼어요: [' + first + ']~[' + last + '] ' + n + '건, 옛 지시 ' + allIds.length + '건은 새 번호로 옮김' + (kept ? '(하던 일 ' + kept + '건은 진행 중 그대로 — 옛 번호로 보고해도 새 번호에 들어감)' : '') + (closed ? ', ' + closed + '건은 닫음' : '') + (leftOpen.length ? '. 옮기지 않은 옛 지시 ' + leftOpen.length + '건은 옛 번호로 남음' : ''), pc, 0);
+  return { ok: true, mode: 'apply', n: n, first: first, last: last, inserted: (cn && cn.n) || 0, moved: (mv && mv.n) || 0, moved_want: allIds.length, closed: closed, kept: kept, left_open: leftOpen };
 }
 async function itemsSwitch(env, on, pc, now) {
   on = on === true || on === 1 || on === '1';
@@ -1228,7 +1259,9 @@ async function migrateSrc(env, now) {
   const rc = await env.DB.prepare('SELECT id, ts, status, substr(text, 1, 200) head FROM agent_inbox WHERE test = 0 AND ts >= ?1 ORDER BY id LIMIT 400').bind(now - 7 * 86400000).all();
   const mx = await env.DB.prepare('SELECT COALESCE(MAX(id), 0) m FROM agent_inbox').first();
   const mk = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'migrated'").first(); /* [132-5] 바꿔 타기 스크립트가 "이미 옮김"을 알아보게 */
-  return { ok: true, mode: 'src', now: now, max_id: (mx && mx.m) || 0, items_on: (await itemsOn(env)) ? 1 : 0, migrated: mk ? mk.v : null, open: (rs && rs.results) || [], recent: (rc && rc.results) || [] };
+  /* [132-5 보강] 팀 켜짐 신호(thb-팀) — 진행 중 일을 그대로 넘길지(3분 안) 멈춤으로 할지 계획이 정한다 */
+  const team_hb = {}; for (const t of Object.keys(TEAMS)) { const h = await env.DB.prepare('SELECT ts FROM agent_tasks WHERE k = ?1').bind('thb-' + t).first(); team_hb[t] = h ? h.ts : null; }
+  return { ok: true, mode: 'src', now: now, max_id: (mx && mx.m) || 0, items_on: (await itemsOn(env)) ? 1 : 0, migrated: mk ? mk.v : null, team_hb: team_hb, open: (rs && rs.results) || [], recent: (rc && rc.results) || [] };
 }
 /* 번호 여러 개(needs) → 번호. 134·"134" = 그 번호(옮겨졌으면 새 번호), "#101"·"[128]"·"132-D1" 은 resolveNo */
 async function resolveNeeds(env, arr, self) {
