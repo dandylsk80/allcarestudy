@@ -2,7 +2,7 @@ import { COMPANY_ICON_PNG } from './company-icons.mjs';
 import { TEAM_PHOTOS } from './team-photos.mjs';
 /* ===================== 나의 회사 (/dashboard/company, 옛 /dashboard/agents 는 301) =====================
    2026-12-15 지시 #2: 탭 이름 "담당"→"나의 회사", 주소 변경, 홈 화면 추가(manifest·아이콘 180/192/512).
-   Claude Code 훅(두 컴퓨터)이 담당 시작·끝, 메인 작업 끝, 작업목록 변경을 /api/agentlog 로 보낸다.
+   Claude Code 훅(두 컴퓨터)이 담당 시작·끝, 본부팀 작업 끝, 작업목록 변경을 /api/agentlog 로 보낸다.
    - 보내는 것: 담당 이름·일 제목(100자)·시작/끝 시각·걸린 시간·결과 한 줄·작업목록 제목/상태뿐. 코드·파일 내용·키는 받지 않는다.
    - 받는 쪽 키: 시크릿 AGENTLOG_KEY_HOME(집 컴)·AGENTLOG_KEY_OFFICE(사무실 컴). 어느 키로 왔는지로 컴퓨터를 정한다(본문의 컴퓨터 값은 믿지 않음).
    - 저장: D1 agent_log(기록 한 줄씩)·agent_tasks(작업목록 마지막 모습 1행). 기록은 최근 3,000줄만 남긴다.
@@ -48,7 +48,7 @@ function cleanDecide(d) {
   const task = clean(d.task, 12).replace(/[^0-9A-Za-z-]/g, '');
   return task ? { what: what, options: options, task: task } : { what: what, options: options };
 }
-/* 메인팀 보고(채팅) 한 줄 — agent_chat 표가 없으면 조용히 넘어간다(지시·기록 처리는 막지 않음) */
+/* 본부팀 보고(채팅) 한 줄 — agent_chat 표가 없으면 조용히 넘어간다(지시·기록 처리는 막지 않음) */
 async function chatAdd(env, who, inboxId, text, pc, test) {
   try {
     await env.DB.prepare('INSERT INTO agent_chat (ts, pc, who, inbox_id, text, test) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
@@ -73,7 +73,7 @@ function same(a, b) {
   return d === 0;
 }
 /* 글자 정리: 줄바꿈·연속 공백을 하나로, 메일·긴 토큰 모양은 가린다, 길이 제한 */
-/* 줄바꿈은 살리는 clean(메인팀 보고용): 줄마다 clean, 빈 줄은 하나까지 */
+/* 줄바꿈은 살리는 clean(본부팀 보고용): 줄마다 clean, 빈 줄은 하나까지 */
 function cleanLines(s, max) {
   const out = [];
   String(s == null ? '' : s).replace(/\r/g, '').split('\n').forEach(function (l) {
@@ -251,14 +251,14 @@ async function handleLog(request, env) {
       .bind(pc, teamOf(b)).first();
     return J({ ok: true, item: r || null, pc: pc });
   }
-  /* 메인팀 보고 한 줄(채널 도구 inbox_say) */
+  /* 본부팀 보고 한 줄(채널 도구 inbox_say) */
   if (b.ev === 'say') {
     const text = cleanLines(b.text, CHAT_MAX_TEXT);
     if (!text) return J({ ok: false, error: 'text' }, 400);
     await chatAdd(env, cardOf(teamOf(b)), num(b.inbox_id), text, pc, test);
     return J({ ok: true });
   }
-  /* 지시함 — 가져간 컴퓨터만 상태를 바꿀 수 있다. 진행 중·끝·결정 필요는 담당 기록(메인)에도 한 줄 남긴다 */
+  /* 지시함 — 가져간 컴퓨터만 상태를 바꿀 수 있다. 진행 중·끝·결정 필요는 담당 기록(본부팀)에도 한 줄 남긴다 */
   if (b.ev === 'inbox-update') {
     const id = num(b.id), st = INBOX_STATUS[b.status] ? b.status : '';
     if (!id || !st || st === 'sent' || st === 'cancel') return J({ ok: false, error: 'id/status' }, 400);
@@ -415,7 +415,7 @@ export async function buildBrief(env, now, max) {
   return { day: today, day_ko: dayKo(today), at: now, notes: notes, sections: sections, empty: empty, tasks_ts: tasksTs };
 }
 /* ===================== 비서실장에게 묻기 (2026-12-17 지시 #94 [123], 결정 C 의 앞 절반) =====================
-   서버가 작업목록·지시 기록(브리핑과 같은 재료)만 보고 바로 답한다. 유료 인공지능 없음, 아무것도 저장하지 않는다(메인팀 보고에도 안 씀).
+   서버가 작업목록·지시 기록(브리핑과 같은 재료)만 보고 바로 답한다. 유료 인공지능 없음, 아무것도 저장하지 않는다(본부팀 보고에도 안 씀).
    답 모양: { head: 첫 줄, groups: [{ key, title, items:[{text, sub, go}], more }], notes: [], unknown: 모르는 질문이면 true([124] 넘기기 버튼 자리) }
    글자는 화면에서 textContent 로만 넣는다(HTML 로 넣지 않음). */
 const ASK_MAX = 200, ASK_LIST = 10;
@@ -532,7 +532,7 @@ export async function askAnswer(env, q, now) {
   }
   return { head: head, groups: groups, notes: br.notes || [] };
 }
-/* 메인팀 보고에 올릴 글(줄글). 빈 칸은 빼고, 다 비면 "오늘 급한 건 없습니다" */
+/* 본부팀 보고에 올릴 글(줄글). 빈 칸은 빼고, 다 비면 "오늘 급한 건 없습니다" */
 export function briefText(br) {
   const L = ['비서실장 아침 브리핑, ' + br.day_ko];
   (br.notes || []).forEach(function (t) { L.push(t); });
@@ -566,7 +566,7 @@ export async function postMorningBrief(env, now) {
      ev 'sec-reply' 로 답한다. 비서실장 세션이 30초 넘게 안 오면(꺼짐) 서버가 기본 답(askAnswer)으로 대신 답한다.
    - 팀 멈춤: agent_tasks 'ctl-<팀>' = {seq, ack, ack_ts, ack_pc, stop_ts, paused, paused_ts}. 화면 op 'ctl'·비서실장 ev 'ctl-set' 이 바꾸고,
      본부팀 채널(inbox-channel.mjs)이 3초마다 ev 'ctl' 로 읽는다. 새 seq 면 하던 일을 끊고 ev 'ctl-ack'. paused 면 새 지시를 안 가져간다.
-   - 멈춤 의심: 진행 중 지시가 있는데 10분 넘게 활동(바쁨 신호·담당 기록·메인팀 보고)이 없으면 화면에 빨간 표시 + 텔레그램 한 번.
+   - 멈춤 의심: 진행 중 지시가 있는데 10분 넘게 활동(바쁨 신호·담당 기록·본부팀 보고)이 없으면 화면에 빨간 표시 + 텔레그램 한 번.
    - 순서 바꾸기: agent_inbox.ord(없으면 id). 가져가기는 ORDER BY COALESCE(ord, id), id. 'sent'·'wait' 만 옮긴다. 화면 버튼은 [129]. */
 const SEC_ON_MS = 30 * 1000, SEC_LATE_MS = 90 * 1000, SEC_MAX_TEXT = 500, SEC_ANS_MAX = 3000, SEC_HIST = 20;
 const STALL_MS = 10 * 60 * 1000, CHECK_EVERY_MS = 60 * 1000, HB_EVERY_MS = 10 * 1000;
@@ -1739,7 +1739,7 @@ body{padding:10px}
 <script>
 var PW='',PAGE_VER='__PAGE_VER__';
 var COLORS={main:'#334155',bonbu2:'#1e3a8a',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e',secretary:'#854d0e'};
-/* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 메인은 merge-settings.mjs — 바꾸면 여기도) */
+/* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 본부팀은 merge-settings.mjs — 바꾸면 여기도) */
 var MODEL={main:'Opus · 높음',bonbu2:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Sonnet · 중간'};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
@@ -1988,7 +1988,7 @@ function drawTeam(d,now){
   }
   var g=el('div','ag-cards fold-in');cs.forEach(function(c){g.appendChild(card(c,now));});w.appendChild(g);
 }
-/* 사장님이 할 일: 지시 결정 + 작업목록 결정을 한 목록으로(오래된 것부터). 답하면 메인팀에 지시로 가고 목록에서 사라짐 */
+/* 사장님이 할 일: 지시 결정 + 작업목록 결정을 한 목록으로(오래된 것부터). 답하면 본부팀에 지시로 가고 목록에서 사라짐 */
 var DT_HIDE=lsGet('dcHide'),DT_SEEN=lsGet('dtSeen'),IB_HIDE=lsGet('ibDcHide');
 var DT_NOTE={};
 function dcSend(x,choice,note,li){
@@ -2023,7 +2023,7 @@ function dcTaskItem(x){
   li.appendChild(row);
   var ns=el('button','dt-btn','메모로 보내기');ns.type='button';ns.onclick=function(){if(nt.value.trim())dcSend(x,'메모대로',nt.value.trim(),li);else nt.focus();};
   var r2=el('div','dt-btns');r2.appendChild(nt);r2.appendChild(ns);li.appendChild(r2);
-  li.appendChild(el('div','dt-help','고르면 메인팀에 지시로 가고, 이 목록에서 사라집니다.'));
+  li.appendChild(el('div','dt-help','고르면 본부팀에 지시로 가고, 이 목록에서 사라집니다.'));
   return li;
 }
 function todoIb(x){
@@ -2194,7 +2194,7 @@ function ibCancel(id,btn){
     load();
   }).catch(function(){alert('서버에 연결하지 못했습니다');btn.disabled=false;});
 }
-/* 메인팀 보고: 5초마다 새 것만 받아 지시 아래에 붙인다 */
+/* 본부팀 보고: 5초마다 새 것만 받아 지시 아래에 붙인다 */
 var CH_LAST=0,CH_T=null,CH_ALL=[],CH_BY={};
 function renderChat(arr,append){
   arr=arr||[];if(!append){CH_ALL=[];CH_LAST=0;CH_BY={};}
@@ -2303,7 +2303,7 @@ function ibItem(x){
     m.appendChild(r);
   }
   if(x.decide&&x.answer)m.appendChild(dcBlock(x));
-  else if(st==='decide'&&!x.answer)m.appendChild(el('div','ib-go',IB_HIDE[x.id]?'답을 보냈습니다. 메인팀이 이어서 합니다.':'↑ 맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'));
+  else if(st==='decide'&&!x.answer)m.appendChild(el('div','ib-go',IB_HIDE[x.id]?'답을 보냈습니다. 본부팀이 이어서 합니다.':'↑ 맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'));
   var rpb=rpBlock(x);if(rpb)m.appendChild(rpb);
   /* 안 본 보고가 있으면 왼쪽 빨간 띠 + 빨간 점(지시 #93) */
   var un=urRows(x.id).length;
@@ -2338,7 +2338,7 @@ function dcBlock(x){
   });
   s2.appendChild(g);p.appendChild(s2);
   var s3=el('div','dc-ans');
-  if(ans){s3.appendChild(el('div','dc-done','내 답: '+(ans==='보류'?'보류':ans+'안')+(x.answer_note?' — '+x.answer_note:'')+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+', 메인팀에 보냈습니다'));}
+  if(ans){s3.appendChild(el('div','dc-done','내 답: '+(ans==='보류'?'보류':ans+'안')+(x.answer_note?' — '+x.answer_note:'')+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+', 본부팀에 보냈습니다'));}
   else{
     s3.appendChild(el('h4',null,'선택하기'));
     var note=el('input','dc-note');note.type='text';note.maxLength=200;note.placeholder='한 줄 메모(선택) 예: 철거 문구는 빼 주세요';note.value=DC_NOTE[x.id]||'';note.oninput=function(){DC_NOTE[x.id]=note.value;};s3.appendChild(note);
@@ -2346,7 +2346,7 @@ function dcBlock(x){
     (D.options||[]).concat([{key:'보류'}]).forEach(function(o){
       var b=el('button','dc-btn'+(o.rec?' rec':'')+(o.key==='보류'?' hold':''),o.key==='보류'?'보류':o.key+'안으로'+(o.rec?' (추천)':''));b.type='button';
       b.onclick=function(){
-        var lab=o.key==='보류'?'보류':o.key+'안';if(!confirm(lab+'(으)로 보낼까요? 바로 메인팀에 전달됩니다.'))return;
+        var lab=o.key==='보류'?'보류':o.key+'안';if(!confirm(lab+'(으)로 보낼까요? 바로 본부팀에 전달됩니다.'))return;
         [].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=true;});
         post({pw:PW,op:'answer',id:x.id,choice:o.key,note:note.value}).then(function(d){
           if(!d.ok){alert(d.error||'보내지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});return;}
@@ -2410,7 +2410,7 @@ function load(){return post({pw:PW}).then(function(d){
   var open=(d.inbox||[]).some(ibOpen);
   /* 지시 #48: 열어 둔 화면이 옛 코드면(배포 뒤) 한 번 다시 연다 — 자동 새로고침은 자료만 받아서 새 기능이 안 보였다 */
   if(d.ver&&PAGE_VER.indexOf('__')!==0&&d.ver!==PAGE_VER){try{if(sessionStorage.getItem('verReload')!==d.ver){sessionStorage.setItem('verReload',d.ver);location.reload();return;}}catch(e){}}
-  msg('');loadOwnPhotos(d.tp);try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 메인팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
+  msg('');loadOwnPhotos(d.tp);try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 본부팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
   sched(open?15000:60000);
 }).catch(function(){msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');sched(60000);});}
 document.getElementById('go').onclick=function(){PW=document.getElementById('pw').value;load();};
@@ -2482,7 +2482,7 @@ function secClose(back){
   document.getElementById('secPanel').hidden=true;document.getElementById('secBg').hidden=true;
   var fb=document.getElementById('secFab');fb.setAttribute('aria-expanded','false');if(back!==false)fb.focus();
 }
-/* 비서실장에게 묻기(지시 #94 [123]): 서버(op ask)가 작업목록·지시 기록으로 바로 답한다. 대화는 이 창 안에만(메인팀 보고에 안 씀).
+/* 비서실장에게 묻기(지시 #94 [123]): 서버(op ask)가 작업목록·지시 기록으로 바로 답한다. 대화는 이 창 안에만(본부팀 보고에 안 씀).
    글자는 전부 textContent 로 넣는다. 모르는 질문이면 말풍선에 data-unknown — [124] "비서실장에게 넘기기" 버튼 자리 */
 var SQ_BUSY=false,SQ_MAX=200;
 function sqScroll(n){var box=document.getElementById('secIn');if(!n||!box)return;box.scrollTop=Math.max(0,n.offsetTop-8);}
