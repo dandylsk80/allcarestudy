@@ -170,14 +170,18 @@ async function handleLog(request, env) {
     try {
       await lockTouch(env, team, pc, now);
       locks = await lockList(env, now);
-      const rs = await env.DB.prepare("SELECT id FROM agent_inbox WHERE pc = ?1 AND COALESCE(team, 'bonbu1') = ?2 AND status IN ('taken', 'doing', 'wait', 'answered')").bind(pc, team).all();
+      /* [133] 대기(wait)는 빼기 — 채널이 대기 지시를 '맡은 지시'로 세면 대기 3건에 새 지시를 못 가져감. 결정 답(answered)은 넘겨받아 일하는 중이라 남긴다 */
+      const rs = await env.DB.prepare("SELECT id FROM agent_inbox WHERE pc = ?1 AND COALESCE(team, 'bonbu1') = ?2 AND status IN ('taken', 'doing', 'answered')").bind(pc, team).all();
       open = ((rs && rs.results) || []).map(function (x) { return x.id; });
     } catch (e) {}
-    return J({ ok: true, team: team, seq: c.seq, ack: c.ack, paused: c.paused, locks: locks, open: open });
+    /* [133] 세션 다시 켜기 번호: 그 팀이 마지막으로 켜져 있던 컴퓨터에만 알려 준다(두 컴퓨터가 함께 다시 켜지 않게) */
+    return J({ ok: true, team: team, seq: c.seq, ack: c.ack, paused: c.paused, locks: locks, open: open, rseq: c.rseq_pc && c.rseq_pc !== pc ? 0 : c.rseq });
   }
   if (b.ev === 'lock') return J(await lockTake(env, b, pc, now));
   if (b.ev === 'deploy-lock') return J(await deployLock(env, b, pc, now));
   if (b.ev === 'ctl-ack') {
+    /* [133] 세션 다시 켜기 확인(rseq) — 본부팀 채널·비서실장 채널 */
+    if (b.rseq != null) return J(await respawnAck(env, b.team === 'secretary' ? 'secretary' : teamOf(b), b.rseq, pc, b.err));
     const team = teamOf(b);
     return J({ ok: true, ctl: await ctlAck(env, team, b.seq, pc) });
   }
@@ -188,7 +192,8 @@ async function handleLog(request, env) {
     try { await stallCheck(env, now); } catch (e) {}
     const rs = await env.DB.prepare("UPDATE agent_sec SET status = 'taken', taken_ts = ?1 WHERE id IN (SELECT id FROM agent_sec WHERE status = 'sent' AND ts > ?2 ORDER BY id LIMIT 3) AND status = 'sent' RETURNING id, ts, src, text, test").bind(now, now - 600000).all();
     const items = ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; });
-    return J({ ok: true, items: items, pc: pc });
+    let rseq = 0; try { const sc = await ctlGet(env, 'secretary'); rseq = sc.rseq_pc && sc.rseq_pc !== pc ? 0 : sc.rseq; } catch (e) {}
+    return J({ ok: true, items: items, pc: pc, rseq: rseq });
   }
   if (b.ev === 'sec-reply') {
     if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
@@ -209,6 +214,51 @@ async function handleLog(request, env) {
   }
   if (b.ev === 'move') return J(await inboxMove(env, b.id, String(b.where || '')));
   if (b.ev === 'restart') return J(await inboxRestart(env, b.id, 'secretary'));
+  /* [133] 비서실장: 대표님 말씀대로 결정 답 기록 / 작업 지시 대신 넣기 */
+  /* [133] 비서실장: 지시 취소(화면 op cancel 과 같은 규칙) / 세션 다시 켜기 / 오늘 숫자 */
+  if (b.ev === 'sec-cancel') {
+    if (!(await secAuth(env, b.sec_id, now))) return J({ ok: false, error: '대표님이 대화칸·텔레그램에서 한 말(1시간 안)에만 취소할 수 있습니다' });
+    return J(await inboxCancel(env, b.id, 'secretary'));
+  }
+  if (b.ev === 'respawn') {
+    if (!(await secAuth(env, b.sec_id, now))) return J({ ok: false, error: '대표님이 대화칸·텔레그램에서 한 말(1시간 안)에만 다시 켤 수 있습니다' });
+    return J(await respawnSet(env, String(b.team || ''), now));
+  }
+  if (b.ev === 'sec-stats') {
+    if (!SEC_STATS) return J({ ok: false, error: '숫자 조회를 아직 못 합니다' });
+    try { return J(Object.assign({ ok: true }, await SEC_STATS(env))); } catch (e) { return J({ ok: false, error: '숫자를 읽지 못했습니다' }); }
+  }
+  if (b.ev === 'sec-decide') { await ordEnsure(env); return J(await secDecide(env, b, now)); }
+  if (b.ev === 'sec-inbox-add') {
+    const sm = await secAuth(env, b.sec_id, now);
+    if (!sm) return J({ ok: false, error: '대표님이 대화칸·텔레그램에서 한 말(1시간 안)에만 대신 넣을 수 있습니다' });
+    const text = String(b.text == null ? '' : b.text).trim();
+    /* 같은 말을 두 번 넣지 않게: 10분 안에 같은 글이 있으면 그 번호를 돌려준다 */
+    const dup = text ? await env.DB.prepare("SELECT id FROM agent_inbox WHERE text = ?1 AND ts > ?2 AND status != 'cancel' ORDER BY id DESC LIMIT 1").bind(text, now - 600000).first() : null;
+    if (dup) return J({ ok: true, id: dup.id, dup: 1 });
+    const r = await inboxInsert(env, text, sm.test);
+    if (!r.ok) return J(r);
+    await chatAdd(env, 'me', r.id, r.text + '\n(비서실장이 대신 넣음)', '', sm.test);
+    return J({ ok: true, id: r.id });
+  }
+  /* [133] 단계 표시: 그 지시를 가져간 컴퓨터·팀만 */
+  if (b.ev === 'progress') {
+    await ordEnsure(env);
+    const id = num(b.inbox_id);
+    const cur = id ? await env.DB.prepare('SELECT id, pc, status, team, steps FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
+    if (!cur) return J({ ok: false, error: 'none' }, 404);
+    if (cur.pc !== pc) return J({ ok: false, error: 'other pc' }, 409);
+    if (rowTeam(cur) !== teamOf(b)) return J({ ok: false, error: 'other team' }, 409);
+    if (cur.status === 'done' || cur.status === 'cancel') return J({ ok: false, error: '끝난 지시입니다' }, 409);
+    const total = Math.min(num(b.total) || 0, 30), step = Math.floor(Number(b.step));
+    if (!total || !(step >= 1 && step <= total)) return J({ ok: false, error: 'step 은 1~total(최대 30)' }, 400);
+    const old = stepsOf(cur.steps);
+    let names = Array.isArray(b.steps) ? b.steps.slice(0, total).map(function (x) { return clean(x, 40); }) : (old && Array.isArray(old.names) ? old.names.slice(0, total) : []);
+    const eta = b.eta_min == null || b.eta_min === '' ? null : Math.max(0, Math.min(1440, Math.round(Number(b.eta_min) || 0)));
+    const st = { step: step, total: total, label: clean(b.label, 40) || names[step - 1] || '', eta_min: eta, names: names, ts: now };
+    await env.DB.prepare('UPDATE agent_inbox SET steps = ?1 WHERE id = ?2').bind(JSON.stringify(st), id).run();
+    return J({ ok: true, steps: st, text: stepsText(st, now) });
+  }
   /* 텔레그램 웹훅 등록(한 번): 다른 주소가 이미 걸려 있으면 바꾸지 않고 알려만 준다. 토큰·비밀 값은 응답에 싣지 않는다 */
   if (b.ev === 'tg-setup') {
     if (!env.TG_TOKEN || !env.TG_CHAT) return J({ ok: false, error: '텔레그램 설정 없음' });
@@ -379,8 +429,9 @@ export async function buildBrief(env, now, max) {
     const rec = dj && (dj.options || []).find(function (o) { return o.rec; });
     add(S.decide, { text: cut(first(x.result) || first(x.text), 70), sub: rec ? '추천: ' + rec.key + '안 ' + cut(rec.title, 40) : '', go: { k: 'i', id: x.id } });
   });
+  const tAns = await taskAnswers(env, tasksTs); /* [133] 화면 버튼·비서실장이 이미 답한 작업목록 결정은 빼기 */
   (tasks.decide || []).forEach(function (x) {
-    if (linked[String(x.n).replace(/^\[|\]$/g, '')]) return;
+    if (linked[String(x.n).replace(/^\[|\]$/g, '')] || tAns[nUp(x.n)]) return;
     const r = recLine(x.d);
     add(S.decide, { text: cut(x.title, 70), sub: r ? '추천: ' + r : '', go: { k: 't', n: x.n } });
   });
@@ -590,7 +641,7 @@ async function ordEnsure(env) {
   const add = async function (t, cols, want) {
     for (const w of want) { if (cols && cols.indexOf(w[0]) >= 0) continue; try { await env.DB.prepare('ALTER TABLE ' + t + ' ADD COLUMN ' + w[0] + ' ' + w[1]).run(); } catch (e) {} }
   };
-  await add('agent_inbox', await has('agent_inbox'), [['ord', 'INTEGER'], ['rs', 'INTEGER'] /* 다시 시작한 지시 표시 */, ['team', 'TEXT'], ['wait_on', 'TEXT']]);
+  await add('agent_inbox', await has('agent_inbox'), [['ord', 'INTEGER'], ['rs', 'INTEGER'] /* 다시 시작한 지시 표시 */, ['team', 'TEXT'], ['wait_on', 'TEXT'], ['steps', 'TEXT'] /* [133] 단계 표시 */]);
   await add('agent_log', await has('agent_log'), [['team', 'TEXT']]);
   try { await env.DB.prepare('CREATE TABLE IF NOT EXISTS agent_lock (k TEXT PRIMARY KEY, kind TEXT NOT NULL, team TEXT NOT NULL, pc TEXT, inbox_id INTEGER, label TEXT, files TEXT, ts INTEGER NOT NULL, exp INTEGER NOT NULL)').run(); } catch (e) {}
   ORD_READY = true;
@@ -899,7 +950,8 @@ async function ctlRaw(env, team) {
   return v;
 }
 function ctlView(v) {
-  return { seq: num(v.seq) || 0, ack: num(v.ack) || 0, ack_ts: num(v.ack_ts), ack_pc: v.ack_pc ? (PC_LABEL[v.ack_pc] || v.ack_pc) : '', stop_ts: num(v.stop_ts), stop_by: v.stop_by === 'secretary' ? 'secretary' : 'me', paused: v.paused ? 1 : 0, paused_ts: num(v.paused_ts) };
+  return { seq: num(v.seq) || 0, ack: num(v.ack) || 0, ack_ts: num(v.ack_ts), ack_pc: v.ack_pc ? (PC_LABEL[v.ack_pc] || v.ack_pc) : '', stop_ts: num(v.stop_ts), stop_by: v.stop_by === 'secretary' ? 'secretary' : 'me', paused: v.paused ? 1 : 0, paused_ts: num(v.paused_ts),
+    rseq: num(v.rseq) || 0, rack: num(v.rack) || 0, rseq_ts: num(v.rseq_ts), rack_ts: num(v.rack_ts), rseq_pc: v.rseq_pc || '', rack_err: v.rack_err || '' };
 }
 async function ctlGet(env, team) { return ctlView(await ctlRaw(env, team)); }
 async function ctlPut(env, team, v) {
@@ -959,7 +1011,7 @@ async function hbPut(env, k, pc, now) {
 async function secState(env, now) {
   const q = await queueRows(env);
   await ordEnsure(env);
-  const dr = await env.DB.prepare("SELECT id, text, status, taken_ts, pc, team FROM agent_inbox WHERE status IN ('doing', 'taken', 'decide', 'answered') AND test = 0 ORDER BY id DESC LIMIT 20").all();
+  const dr = await env.DB.prepare("SELECT id, text, status, taken_ts, pc, team, steps FROM agent_inbox WHERE status IN ('doing', 'taken', 'wait', 'decide', 'answered') AND test = 0 ORDER BY id DESC LIMIT 20").all();
   const hr = await env.DB.prepare("SELECT k, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'thb-%'").all();
   const hrs = (hr && hr.results) || [];
   const on = hrs.filter(function (r) { return r.k.indexOf('hb-') === 0 && now - r.ts < ONLINE_MS; }).map(function (r) { return PC_LABEL[r.pc] || r.pc; });
@@ -971,13 +1023,203 @@ async function secState(env, now) {
       locked: locks.filter(function (l) { return l.team === t; }).map(function (l) { return (l.kind === 'deploy' ? '배포 ' : '') + (l.label || l.k.replace(/^repo:/, '')) + (l.inbox_id ? '(지시 #' + l.inbox_id + ')' : ''); }) });
   }
   let brief = ''; try { brief = briefText(await buildBrief(env, now)); } catch (e) {}
+  let dl = []; try { dl = await decisionList(env); } catch (e) {}
   return {
     ok: true, now_kst: kstDay(now) + ' ' + kstHm(now),
     queue: q.filter(function (x) { return !x.test; }).map(function (x, i) { return { pos: i + 1, id: x.id, status: INBOX_STATUS[x.status] || x.status, text: cut(first(x.text), 100) }; }),
-    working: ((dr && dr.results) || []).map(function (x) { return { id: x.id, team: x.pc ? teamLabel(rowTeam(x)) : '', status: INBOX_STATUS[x.status] || x.status, text: cut(first(x.text), 100), since_kst: x.taken_ts ? kstHm(x.taken_ts) : '' }; }),
+    working: ((dr && dr.results) || []).map(function (x) {
+      const st = stepsOf(x.steps), o = { id: x.id, team: x.pc ? teamLabel(rowTeam(x)) : '', status: INBOX_STATUS[x.status] || x.status, text: cut(first(x.text), 100), since_kst: x.taken_ts ? kstHm(x.taken_ts) : '' };
+      /* [133] 단계 정보: "얼마나 남았어?" 답 재료. 없으면 progress 칸이 없음 → "단계 정보가 아직 없습니다" */
+      if (st) { o.progress = stepsText(st, now); o.step_names = st.names || []; o.progress_updated_kst = kstHm(st.ts); const left = stepsLeft(st, now); if (left != null) o.minutes_left = Math.max(0, left); }
+      return o;
+    }),
+    /* [133] 답을 기다리는 결정(지시함 #번호·작업목록 번호) — decide_answer 의 target 은 여기 target 그대로 */
+    decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : ''); }), answered: x.answered ? '답함: ' + (x.answer || '') : '' }; }),
     teams: teams,
     brief: brief
   };
+}
+
+/* ===================== [133] 비서실장 결정 답 기록·지시 대신 넣기·단계 표시 (2026-12-18) =====================
+   - 결정 답(ev 'sec-decide' {sec_id, target, choice, note}): 대표님이 대화칸·텔레그램에서 비서실장에게 한 말(agent_sec 의 그 줄)이 있어야만 기록한다.
+     지시함 결정(#번호) = 화면 op 'answer' 와 같은 처리(answered → 채널이 가져가 본부팀에 전달). 선택지 없는 지시 결정은 화면처럼 "[결정] 지시 #n → 답" 지시를 넣는다.
+     작업목록 결정([번호], 예 132-D1) = 화면 작업목록 결정 버튼과 같은 "[결정] 작업목록 [번호] 제목 → A안(제목)" 지시를 넣는다.
+   - 지시 대신 넣기(ev 'sec-inbox-add' {sec_id, text}): 화면 op 'send' 와 같은 검사(500자·열린 지시 20건).
+   - 단계 표시(ev 'progress'): agent_inbox.steps = {step,total,label,eta_min,names,ts}. step = 지금 하는 단계(1부터), eta_min = 그때 본 남은 분. [132] 가 이 칸을 그대로 쓴다. */
+const SEC_AUTH_MS = 60 * 60 * 1000; /* 비서실장이 대신 기록할 수 있는 대표님 말: 1시간 안 */
+const SEC_ON_BEHALF = '(비서실장이 대표님 말씀 대신 기록)';
+const TASK_DC_RE = /^\[결정\] 작업목록 \[([^\]]+)\] /;
+function nUp(n) { return String(n == null ? '' : n).replace(/^\[|\]$/g, '').trim().toUpperCase(); }
+/* 작업목록 결정 본문에서 선택지(A …, B …)와 추천 키 */
+export function taskOpts(d) {
+  const opts = [], seen = {};
+  String(d || '').split('\n').forEach(function (l) {
+    const m = l.trim().match(/^([A-E])(?:\s+|[.)]\s*)(.+)$/);
+    if (!m || seen[m[1]]) return; seen[m[1]] = 1;
+    const r = m[2]; let c = r.search(/ [—–] /); if (!(c > 0 && c < 80)) c = r.indexOf(': '); if (!(c > 0 && c < 80)) c = r.indexOf(':');
+    opts.push({ key: m[1], title: cut(c > 0 && c < 80 ? r.slice(0, c) : r, 40) });
+  });
+  const rm = String(d || '').match(/(?:^|\n)\s*추천\s*[:：]\s*([A-E])(?![A-Za-z])/);
+  const rec = rm && seen[rm[1]] ? rm[1] : '';
+  opts.forEach(function (o) { if (o.key === rec) o.rec = true; });
+  return { opts: opts, rec: rec };
+}
+/* 화면 작업목록 결정 버튼과 같은 글자 — "A안(서버 한 곳)" */
+function taskChoiceLabel(o) { return o.key + '안(' + o.title + ')'; }
+/* 작업목록 결정에 이미 들어간 답(지시) — 번호 → {id, choice, status}. 끝났어도 작업목록이 그 뒤로 안 바뀌었으면 답한 것으로 본다 */
+async function taskAnswers(env, tasksTs) {
+  const out = {};
+  try {
+    const rs = await env.DB.prepare("SELECT id, ts, text, status, done_ts FROM agent_inbox WHERE text LIKE '[결정] 작업목록 [%' AND status != 'cancel' AND ts > ?1 ORDER BY id DESC LIMIT 100").bind(Date.now() - 14 * 86400000).all();
+    for (const x of (rs && rs.results) || []) {
+      const m = String(x.text || '').match(TASK_DC_RE); if (!m) continue;
+      const n = nUp(m[1]); if (out[n]) continue;
+      if (x.status === 'done' && tasksTs && (x.done_ts || x.ts) < tasksTs) continue; /* 처리 뒤 작업목록이 새로 왔는데 아직 결정 필요 = 다시 묻는 것 */
+      const c = String(x.text).split(' → ').slice(1).join(' → ').split(' / 메모:')[0];
+      out[n] = { id: x.id, choice: cut(c, 40), status: x.status, by_sec: String(x.text).indexOf(SEC_ON_BEHALF) >= 0 };
+    }
+  } catch (e) {}
+  return out;
+}
+/* 결정 목록(비서실장 company_state·검증용): 지시함 결정 + 작업목록 결정 */
+async function decisionList(env) {
+  let tasks = {}, tasksTs = null;
+  const tr = await env.DB.prepare('SELECT v, ts FROM agent_tasks WHERE k = ?1').bind('list').first();
+  if (tr) { try { tasks = JSON.parse(tr.v) || {}; } catch (e) {} tasksTs = tr.ts; }
+  const ir = await env.DB.prepare("SELECT id, text, status, result, decide_json, answer, test FROM agent_inbox WHERE status IN ('decide', 'answered') ORDER BY id DESC LIMIT 40").all();
+  const out = [], linked = {};
+  for (const x of (ir && ir.results) || []) {
+    let dj = null; if (x.decide_json) { try { dj = JSON.parse(x.decide_json); } catch (e) {} }
+    if (dj && dj.task) linked[nUp(dj.task)] = 1;
+    if (x.status !== 'decide' && !x.answer) continue;
+    out.push({ kind: 'i', target: '#' + x.id, id: x.id, title: cut(first(x.result) || first(x.text), 80), test: !!x.test,
+      options: dj ? (dj.options || []).map(function (o) { return { key: o.key, title: cut(o.title, 40), rec: !!o.rec }; }) : [],
+      answered: x.status !== 'decide' || !!x.answer, answer: x.answer || '' });
+  }
+  const ta = await taskAnswers(env, tasksTs);
+  (tasks.decide || []).forEach(function (x) {
+    const n = nUp(x.n); if (!n || linked[n]) return;
+    const o = taskOpts(x.d), a = ta[n];
+    out.push({ kind: 't', target: n, n: n, title: cut(x.title, 80), options: o.opts, answered: !!a, answer: a ? a.choice : '', answer_id: a ? a.id : null, raw: x });
+  });
+  return out;
+}
+/* 대표님이 한 말인지: 비서실장 대화 줄(화면·텔레그램)이 있고 1시간 안 */
+async function secAuth(env, secId, now) {
+  if (!(await secEnsure(env))) return null;
+  const id = num(secId);
+  const r = id ? await env.DB.prepare('SELECT id, ts, src, text, test FROM agent_sec WHERE id = ?1').bind(id).first() : null;
+  if (!r || (r.src !== 'web' && r.src !== 'tg') || now - r.ts > SEC_AUTH_MS) return null;
+  return r;
+}
+/* 지시 넣기(화면 op send·비서실장 공용): 500자·열린 지시 한도 */
+async function inboxInsert(env, text, test) {
+  text = String(text == null ? '' : text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim();
+  if (!text) return { ok: false, error: '지시가 비어 있습니다' };
+  if (text.length > INBOX_MAX_TEXT) return { ok: false, error: INBOX_MAX_TEXT + '자까지 보낼 수 있습니다' };
+  const open = await env.DB.prepare("SELECT COUNT(*) n FROM agent_inbox WHERE status IN ('sent','taken','doing')").first();
+  if (open && open.n >= INBOX_MAX_OPEN) return { ok: false, error: '끝나지 않은 지시가 너무 많습니다' };
+  const r = await env.DB.prepare("INSERT INTO agent_inbox (ts, text, status, test) VALUES (?1, ?2, 'sent', ?3) RETURNING id").bind(Date.now(), text, test ? 1 : 0).first();
+  return { ok: true, id: r && r.id, text: text };
+}
+/* 비서실장 결정 답 기록 */
+async function secDecide(env, b, now) {
+  const sm = await secAuth(env, b.sec_id, now);
+  if (!sm) return { ok: false, error: '대표님이 대화칸·텔레그램에서 한 말(1시간 안)에만 기록할 수 있습니다' };
+  const list = await decisionList(env);
+  let t = String(b.target || '').trim().replace(/^(지시|작업목록|작업)\s*/, '');
+  const choice0 = clean(b.choice, 100), note0 = clean(b.note, 150);
+  let cands = [];
+  if (/^#\s*\d+$/.test(t)) { const id = num(t.replace(/\D/g, '')); cands = list.filter(function (x) { return x.kind === 'i' && x.id === id; }); }
+  else {
+    const n = nUp(t);
+    if (!n) return { ok: false, error: '어느 결정인지 번호가 필요합니다' };
+    cands = list.filter(function (x) { return x.kind === 't' && x.n === n; });
+    if (!cands.length && /^\d+$/.test(n)) cands = list.filter(function (x) { return (x.kind === 'i' && String(x.id) === n) || (x.kind === 't' && x.n.indexOf(n + '-') === 0); });
+  }
+  const open = list.filter(function (x) { return !x.answered; }).map(function (x) { return x.target; });
+  if (!cands.length) return { ok: false, error: '그런 결정이 없습니다. 지금 답을 기다리는 결정: ' + (open.join(', ') || '없음') };
+  if (cands.length > 1) return { ok: false, error: '여러 결정이 맞습니다(' + cands.map(function (x) { return x.target; }).join(', ') + '). 결정마다 한 번씩 불러 주세요', candidates: cands.map(function (x) { return x.target; }) };
+  const D = cands[0];
+  if (D.answered) return { ok: false, error: D.target + ' 은(는) 이미 답했습니다' + (D.answer ? '(' + D.answer + ')' : '') };
+  /* 선택: 보류 / 추천대로 / 선택지 키 */
+  let key = '';
+  if (/보류/.test(choice0)) key = '보류';
+  else if (/추천/.test(choice0)) { const r = D.options.find(function (o) { return o.rec; }); if (!r) return { ok: false, error: D.target + ' 에는 추천 선택지가 없습니다. 선택지: ' + (D.options.map(function (o) { return o.key; }).join(', ') || '없음') }; key = r.key; }
+  else { const k = choice0.toUpperCase().replace(/\s*안.*$/, '').replace(/[^A-Z0-9]/g, ''); if (D.options.some(function (o) { return o.key === k; })) key = k; }
+  const note = (SEC_ON_BEHALF + ' ' + (note0 || ('대표님 말씀: ' + cut(sm.text, 100)))).slice(0, 200);
+  if (!key && D.options.length) return { ok: false, error: '선택지가 맞지 않습니다. ' + D.target + ' 선택지: ' + D.options.map(function (o) { return o.key + (o.rec ? '(추천)' : ''); }).join(', ') + ', 보류' };
+  if (D.kind === 'i' && D.options.length) {
+    const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'answered', answer = ?1, answer_note = ?2, answer_ts = ?3, answer_sent = 0 WHERE id = ?4 AND status = 'decide' RETURNING id").bind(key, note, now, D.id).first();
+    if (!r) return { ok: false, error: '이미 답했습니다' };
+    await chatAdd(env, 'me', D.id, '결정: ' + (key === '보류' ? '보류' : key + '안') + ' — ' + note, '', D.test);
+    return { ok: true, target: D.target, choice: key, kind: 'inbox' };
+  }
+  /* 선택지 없는 지시 결정·작업목록 결정: 화면 버튼처럼 결정 지시를 넣는다 */
+  let text;
+  if (D.kind === 'i') text = '[결정] 지시 #' + D.id + ' → ' + (key || choice0) + ' / 메모: ' + note;
+  else { const o = D.options.find(function (z) { return z.key === key; }); text = '[결정] 작업목록 [' + String(D.raw.n).replace(/^\[|\]$/g, '').trim() + '] ' + (D.raw.title || '') + ' → ' + (key === '보류' || !o ? (key || choice0 || '메모대로') : taskChoiceLabel(o)) + ' / 메모: ' + note; }
+  if (!key && !choice0) return { ok: false, error: '선택이 비어 있습니다' };
+  const ins = await inboxInsert(env, text.slice(0, INBOX_MAX_TEXT), sm.test);
+  if (!ins.ok) return ins;
+  await chatAdd(env, 'me', ins.id, ins.text, '', sm.test);
+  return { ok: true, target: D.target, choice: key || choice0, kind: 'order', inbox_id: ins.id };
+}
+/* 지시 취소: 아직 시작 안 한 '대기'·'기다림'만(화면 op cancel·비서실장 공용) */
+async function inboxCancel(env, id, by) {
+  id = num(id);
+  if (!id) return { ok: false, error: '지시 번호가 없습니다' };
+  const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel', done_ts = ?1 WHERE id = ?2 AND status IN ('sent', 'wait') RETURNING id").bind(Date.now(), id).first();
+  if (!r) {
+    const cur = await env.DB.prepare('SELECT status FROM agent_inbox WHERE id = ?1').bind(id).first();
+    if (!cur) return { ok: false, error: '그 지시가 없습니다' };
+    if (cur.status === 'cancel') return { ok: false, error: '이미 취소한 지시입니다' };
+    if (cur.status === 'done') return { ok: false, error: '이미 끝난 지시입니다' };
+    return { ok: false, error: '이미 시작해서 취소할 수 없습니다(' + (INBOX_STATUS[cur.status] || cur.status) + '). 멈추려면 먼저 즉시 멈춤을 쓰세요' };
+  }
+  await lockRelease(env, id);
+  await chatAdd(env, 'me', id, '지시 #' + id + ' 취소' + (by === 'secretary' ? ' (비서실장이 대신 함)' : ''), '', 0);
+  return { ok: true, id: r.id };
+}
+/* 세션 다시 켜기: 번호(rseq)를 올리면 그 팀 채널(비서실장은 비서실장 채널)이 company-start.sh respawn 을 돌리고 확인(rack)한다.
+   본부팀이면 먼저 진행 중 지시를 '멈춤'(대기 + 멈춤 글)으로 돌리고 잠금을 푼다 — 새 세션은 앞 일을 모르니 대표님·비서실장이 '다시 시작'으로 되돌린다 */
+async function respawnSet(env, team, now) {
+  if (team !== 'secretary' && !TEAMS[team]) return { ok: false, error: '팀은 bonbu1·bonbu2·secretary 중 하나입니다' };
+  const v = await ctlRaw(env, team);
+  if (num(v.rseq) > (num(v.rack) || 0) && now - (num(v.rseq_ts) || 0) < 3 * 60000) return { ok: false, error: '이미 다시 켜는 중입니다(' + Math.ceil((now - v.rseq_ts) / 1000) + '초 전 요청)' };
+  /* 마지막으로 켜져 있던 컴퓨터 */
+  const hb = await env.DB.prepare('SELECT pc FROM agent_tasks WHERE ' + (team === 'secretary' ? "k LIKE 'sechb-%'" : 'k = ?1') + ' ORDER BY ts DESC LIMIT 1').bind(...(team === 'secretary' ? [] : ['thb-' + team])).first();
+  if (!hb || !hb.pc) return { ok: false, error: (team === 'secretary' ? '비서실장' : teamLabel(team)) + '이 켜진 기록이 없어 다시 켤 컴퓨터를 모릅니다' };
+  let stopped = 0;
+  if (team !== 'secretary') {
+    await ordEnsure(env);
+    const rs = await env.DB.prepare("UPDATE agent_inbox SET status = 'wait', wait_on = NULL, result = '멈춤: 세션 다시 켜기 전에 멈춤' WHERE status IN ('doing', 'taken') AND COALESCE(team, 'bonbu1') = ?1 RETURNING id").bind(team).all();
+    for (const x of (rs && rs.results) || []) { stopped++; await lockRelease(env, x.id); }
+  }
+  v.rseq = (num(v.rseq) || 0) + 1; v.rseq_ts = now; v.rseq_pc = hb.pc; v.rack_err = '';
+  await ctlPut(env, team, v);
+  if (team !== 'secretary') await chatAdd(env, cardOf(team), null, teamLabel(team) + ' 세션 다시 켜기 요청(비서실장)' + (stopped ? ' — 진행 중이던 지시 ' + stopped + '건은 멈춤으로 돌림' : ''), hb.pc, 0);
+  return { ok: true, team: team, rseq: v.rseq, pc: PC_LABEL[hb.pc] || hb.pc, stopped: stopped };
+}
+async function respawnAck(env, team, rseq, pc, err) {
+  const v = await ctlRaw(env, team), s = num(rseq);
+  if (!s || s > (num(v.rseq) || 0) || s <= (num(v.rack) || 0)) return { ok: true, ctl: ctlView(v) };
+  v.rack = s; v.rack_ts = Date.now(); v.rack_err = clean(err, 100);
+  await ctlPut(env, team, v);
+  /* 비서실장 쪽 글은 보고 채팅에 남기지 않는다(비서실장 글 + 지시 번호 없음 = 아침 브리핑으로 보임) */
+  if (team !== 'secretary') await chatAdd(env, cardOf(team), null, teamLabel(team) + (v.rack_err ? ' 세션을 다시 켜지 못했습니다: ' + v.rack_err : ' 세션을 다시 켰습니다. 멈춘 지시는 다시 시작을 눌러 이어 주세요'), pc, 0);
+  return { ok: true, ctl: ctlView(v) };
+}
+/* 오늘 숫자(worker.js 가 대시보드 통계와 같은 거르기로 계산하는 함수를 넣어 준다) */
+let SEC_STATS = null;
+export function setSecStats(fn) { SEC_STATS = typeof fn === 'function' ? fn : null; }
+/* 단계 표시 정리·글자 */
+function stepsOf(s) { try { const o = JSON.parse(s || 'null'); return o && num(o.total) ? o : null; } catch (e) { return null; } }
+function stepsLeft(st, now) { if (!st || st.eta_min == null) return null; return Math.round(Number(st.eta_min) - (now - Number(st.ts || now)) / 60000); }
+function stepsText(st, now) {
+  if (!st) return '';
+  const left = stepsLeft(st, now);
+  return st.step + '/' + st.total + ' 단계' + (st.label ? ' · ' + st.label : '') + (left == null ? '' : left <= 0 ? ' · 곧 끝나요' : ' · 약 ' + left + ' 분 남음');
 }
 
 export async function agentsData(env) {
@@ -1016,7 +1258,7 @@ export async function agentsData(env) {
   const tr = await env.DB.prepare('SELECT v, ts, pc FROM agent_tasks WHERE k = ?1').bind('list').first();
   if (tr) { try { tasks = JSON.parse(tr.v); } catch (e) {} tasksTs = tr.ts; tasksPc = PC_LABEL[tr.pc] || tr.pc; }
   await ordEnsure(env);
-  const ir = await env.DB.prepare('SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test, decide_json, answer, answer_note, answer_ts, team, wait_on FROM agent_inbox ORDER BY id DESC LIMIT 20').all();
+  const ir = await env.DB.prepare('SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test, decide_json, answer, answer_note, answer_ts, team, wait_on, steps FROM agent_inbox ORDER BY id DESC LIMIT 20').all();
   /* 대기 순서: 아직 안 가져간 지시(sent)를 오래된 것부터 1, 2, 3… (컴퓨터는 이 순서대로 한 건씩 가져간다) */
   /* [127] 대표님이 바꾼 순서(ord)를 따른다 */
   const qpos = {}; (await queueRows(env)).filter(function (r) { return r.status === 'sent'; }).forEach(function (r, i) { qpos[r.id] = i + 1; });
@@ -1030,7 +1272,7 @@ export async function agentsData(env) {
     /* 기다리는 이유: 잠금·앞 지시 때문에 기다리는 지시는 지금 잠금으로 매번 새로 계산(풀렸으면 '곧 다시 시작') */
     let why = '';
     if (r.status === 'wait' && r.wait_on) { try { why = (await waitWhy(env, r.id, parseWo(r.wait_on), locks)) || '막힘이 풀렸어요. 곧 다시 시작합니다'; } catch (e) {} }
-    inbox.push({ decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', team: r.pc ? t : '', team_label: r.pc ? teamLabel(t) : '', wait_why: why, taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test, stopped: isStopped(r, ctls[t]) });
+    inbox.push({ decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', team: r.pc ? t : '', team_label: r.pc ? teamLabel(t) : '', wait_why: why, taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test, stopped: isStopped(r, ctls[t]), steps: stepsOf(r.steps) });
   }
   const chat = await chatRows(env, null);
   const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'thb-%' OR k LIKE 'busy-%' OR k LIKE 'tphoto-%'").all();
@@ -1068,11 +1310,18 @@ export async function agentsData(env) {
       tc.last_act = act.last; tc.open_n = act.open; tc.stall = stallOf(act, now);
       tc.stopped_n = (await stoppedRows(env, tc.ctl, t)).length;
     } catch (e) {}
+    /* [133] 단계 표시: 이 팀이 맡은 안 끝난 지시 중 단계 정보가 있는 것(최근 3건) */
+    try {
+      const pr = await env.DB.prepare("SELECT id, text, steps FROM agent_inbox WHERE steps IS NOT NULL AND status IN ('doing', 'taken', 'wait', 'answered') AND COALESCE(team, 'bonbu1') = ?1 ORDER BY id DESC LIMIT 3").bind(t).all();
+      tc.prog = ((pr && pr.results) || []).map(function (x) { const st = stepsOf(x.steps); return st ? Object.assign({ id: x.id, text: cut(first(x.text), 60) }, st) : null; }).filter(Boolean);
+    } catch (e) { tc.prog = []; }
   }
   /* [127] 비서실장 세션 켜짐(2초마다 오는 신호) */
   const secCard = cards.find(function (c) { return c.agent === 'secretary'; });
   if (secCard) { try { const hb = await secLastHb(env); secCard.online = now - hb < SEC_ON_MS; secCard.hb = hb || null; } catch (e) {} }
-  return { ok: true, ver: PAGE_VER, tp: tp, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks };
+  /* [133] 작업목록 결정에 이미 들어간 답(화면 버튼·비서실장 대신 기록 모두) — 휴대폰·PC 어디서나 "답함"으로 */
+  const dtAns = await taskAnswers(env, tasksTs);
+  return { ok: true, ver: PAGE_VER, tp: tp, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns };
 }
 
 /* 라우터: 처리했으면 Response, 아니면 null */
@@ -1115,15 +1364,7 @@ export async function agentsRoute(request, env, path) {
         return J({ ok: true, id: r && r.id });
       }
       /* 지시 취소: 아직 컴퓨터가 가져가지 않은 '대기'만 취소할 수 있다(2026-12-15 지시 #4) */
-      if (b.op === 'cancel') {
-        const id = num(b.id);
-        if (!id) return J({ ok: false, error: '지시 번호가 없습니다' });
-        const r = await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel', done_ts = ?1 WHERE id = ?2 AND status IN ('sent', 'wait') RETURNING id").bind(Date.now(), id).first();
-        if (!r) return J({ ok: false, error: '이미 시작해서 취소할 수 없습니다' });
-        await lockRelease(env, id);
-        await chatAdd(env, 'me', id, '지시 #' + id + ' 취소', '', 0);
-        return J({ ok: true, id: r.id });
-      }
+      if (b.op === 'cancel') return J(await inboxCancel(env, b.id, 'me'));
       if (b.op === 'chat') return J({ ok: true, chat: await chatRows(env, num(b.after)) });
       /* 안 본 보고 → 봄(지시 #93): 화면에 보였거나 누른 보고 번호들. 지워진 보고의 기록은 가끔 같이 정리 */
       if (b.op === 'seen') {
@@ -1365,12 +1606,29 @@ button,input,textarea{font-family:inherit}
 .tc-pz.tc-go{background:#15803d;color:#fff;border-color:#15803d}
 /* [128] 잠근 곳·기다리는 이유 */
 .tc-lk{font-size:14px;font-weight:700;color:#0f172a;overflow-wrap:anywhere}
-.tc-lk b{display:inline-block;font-size:13px;font-weight:900;color:#fff;background:#334155;border-radius:999px;padding:0 8px;margin-right:6px;line-height:20px;vertical-align:1px}
+.tc-lk b{display:inline-block;font-size:14px;font-weight:900;color:#fff;background:#334155;border-radius:999px;padding:0 8px;margin-right:6px;line-height:20px;vertical-align:1px}
 .tc-dp{display:block}
 .tc-lk b~.tc-dp{margin-top:4px}
 .tc-lk .tc-dp b{background:#b45309}
 .ib-why{font-size:14px;font-weight:700;color:#6b21a8;background:#faf5ff;border:2px solid #d8b4fe;border-radius:10px;padding:6px 10px;margin-top:8px;overflow-wrap:anywhere}
 .tc-pz.tc-go:hover{background:#166534;color:#fff;border-color:#166534}
+.sp-w{display:flex;flex-direction:column;gap:6px;margin:4px 0 2px}
+.sp{display:flex;flex-direction:column;gap:4px;min-width:0}
+.sp-bar{display:flex;gap:3px;max-width:260px}
+.sp-bar i{flex:1 1 0;height:9px;border-radius:5px;background:#fff;border:2px solid #94a3b8}
+.sp-bar i.d{background:#15803d;border-color:#15803d}
+.sp-bar i.c{background:#93c5fd;border-color:#1d4ed8}
+.sp-t{font-size:15px;font-weight:800;color:#1e3a8a;overflow-wrap:anywhere}
+.sp.sm .sp-bar{max-width:200px}.sp.sm .sp-bar i{height:7px}
+.sp.sm .sp-t{font-size:14px}
+.ib-main .sp{margin-top:4px}
+.dq{gap:12px}
+.dc-btn,.dt-btn{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 8px;text-align:left}
+.dc-bt{font-weight:700}
+.dc-br{font-size:14px;font-weight:900;line-height:20px;border-radius:999px;padding:0 8px;background:#fff;color:#4338ca}
+.dt-btn .dc-br{color:#9a3412}
+.dc-tg.sub{background:#fff;color:#9a3412;border:2px solid #c2410c}
+.dt-pick{margin-top:2px}
 .ib-pc{color:#0f172a;font-weight:700}
 .ib-res{font-size:16px;font-weight:600;line-height:1.55;color:#0f172a;margin-top:8px;padding:10px 12px;background:#fff;border:2px solid #15803d;border-left:6px solid #15803d;border-radius:10px;overflow-wrap:anywhere}
 .ib-res b{display:inline-block;font-size:14px;font-weight:800;color:#fff;background:#15803d;border-radius:999px;padding:1px 9px;margin:0 8px 2px 0;white-space:nowrap;vertical-align:1px}
@@ -1688,7 +1946,8 @@ body{padding:10px}
 .tc-b{width:100%}.tc-stop,.tc-pz{flex:1 1 0}
 .ib-box textarea{min-height:84px}
 .ib-hint,.ib-key{display:none}
-.ib-right{width:100%;margin-left:0}
+.ib-right{width:100%;margin-left:0;padding-right:64px} /* [133] 비서실장 둥근 버튼(오른쪽 아래 16+56px)이 보내기 버튼 끝을 덮지 않게 */
+#main{padding-bottom:76px}
 .ib-send{flex:1}
 .ib-item{padding:12px;gap:4px 8px}
 .fold{padding:12px 14px}
@@ -1792,6 +2051,16 @@ function lockLine(c){
   ls.filter(function(l){return l.kind==='deploy';}).slice(0,1).forEach(function(l){var s=el('span','tc-dp');s.appendChild(el('b',null,'배포 중'));s.appendChild(document.createTextNode(l.label?l.label+' 올리는 중':'올리는 중'));x.appendChild(s);});
   return x;
 }
+/* [133] 단계 표시: "3/6 단계 · 단계 이름 · 약 20분 남음". 남은 분 = 올린 때 남은 분 - 그 뒤 흐른 분(0 아래면 곧) */
+function stepLeft(p,now){if(p.eta_min==null)return null;return Math.round(Number(p.eta_min)-(now-Number(p.ts||now))/60000);}
+function stepText(p,now){var l=stepLeft(p,now);return p.step+'/'+p.total+' 단계'+(p.label?' · '+p.label:'')+(l==null?'':l<=0?' · 곧 끝나요':' · 약 '+l+' 분 남음');}
+function stepBar(p,now,pre,small){
+  var w=el('div','sp'+(small?' sm':''));
+  var bar=el('div','sp-bar');bar.setAttribute('role','img');bar.setAttribute('aria-label',p.total+'단계 중 '+p.step+'단계 진행 중');
+  for(var i=1;i<=p.total;i++){var s=el('i',i<p.step?'d':i===p.step?'c':'');if(p.names&&p.names[i-1])s.title=i+'. '+p.names[i-1];bar.appendChild(s);}
+  w.appendChild(bar);w.appendChild(el('span','sp-t',(pre||'')+stepText(p,now)));return w;
+}
+function stepBars(c,now,small){var ps=c.prog||[];if(!ps.length)return null;var w=el('div','sp-w');ps.slice(0,2).forEach(function(p){w.appendChild(stepBar(p,now,ps.length>1?'#'+p.id+' ':'',small));});return w;}
 function drawTeamCtl(d,now){
   var w=document.getElementById('teamCtl');if(!w)return;
   var cs=(d.cards||[]).filter(function(c){return c.team&&c.ctl;});
@@ -1808,6 +2077,7 @@ function drawTeamCtl(d,now){
       :c.online?'켜짐, 지시 기다리는 중':'꺼짐';
     i.appendChild(el('div','tc-s',st));
     if(c.working&&c.title)i.appendChild(el('div','tc-a','하는 일: '+c.title));
+    var sb=stepBars(c,now,false);if(sb)i.appendChild(sb);
     var lk=lockLine(c);if(lk)i.appendChild(lk);
     if(c.last_act)i.appendChild(el('div','tc-a','마지막 활동 '+ago(now-c.last_act)+' ('+kst(c.last_act)+')'));
     if(c.stopped_n&&!pend)i.appendChild(el('div','tc-a','멈춘 지시 '+c.stopped_n+'건 — 다시 시작을 누르면 이어서 합니다'));
@@ -1834,6 +2104,7 @@ function card(c,now){
   if(c.stall)w.appendChild(el('div','ag-stall','멈춤 의심: 진행 중인데 '+span(now-c.last_act)+'째 움직임 없음'));
   else if(c.last_act)w.appendChild(el('div','ag-k','마지막 활동 '+ago(now-c.last_act)+' ('+kst(c.last_act)+')'));
   var lk=lockLine(c);if(lk)w.appendChild(lk);
+  var sb=stepBars(c,now,true);if(sb)w.appendChild(sb);
   if(!c.last_ts&&!c.title){w.appendChild(el('div','ag-none','아직 기록이 없습니다'));if(MODEL[c.agent])w.appendChild(el('div','ag-foot','모델 '+MODEL[c.agent]));return w;}
   var bx=el('div');bx.appendChild(el('div','ag-k',c.working?'하고 있는 일':'마지막 일'));
   if(wk.length>1){var ul=el('ul','ag-works');wk.forEach(function(x){var li=el('li');var sp2=span(now-x.since);li.appendChild(el('span',null,sp2?sp2+'째':'방금'));li.appendChild(document.createTextNode(x.title||'(제목 없음)'));ul.appendChild(li);});bx.appendChild(ul);}
@@ -2016,15 +2287,35 @@ function dcTaskItem(x){
     else d=el('div','dt-ln',t);
     bx.appendChild(d);
   });
+  var nt=el('input','dt-note');nt.type='text';nt.placeholder='다른 선택이나 메모 (예: B안으로)';nt.maxLength=200;nt.setAttribute('aria-label','['+n+'] 메모');nt.value=DT_NOTE[n]||'';nt.oninput=function(){DT_NOTE[n]=nt.value;};
+  /* [133] 본문의 선택지(A …, B …)와 "추천: X" 를 읽어 버튼으로 — 펼치지 않아도 제목 바로 아래에. 선택지가 없으면 예전 세 버튼 */
+  var to=dtOpts(x.d),row=el('div','dt-btns dt-pick');
+  if(to.length){
+    to.concat([{key:'보류'}]).forEach(function(o){
+      var bt=el('button','dt-btn'+(o.rec?' dt-go':''));bt.type='button';
+      if(o.key==='보류'){bt.textContent='보류';bt.onclick=function(){dcSend(x,'보류',nt.value.trim(),li);};}
+      else{bt.appendChild(el('b',null,o.key+'안'));if(o.title)bt.appendChild(el('span','dc-bt',o.title));if(o.rec)bt.appendChild(el('span','dc-br','추천'));
+        bt.onclick=function(){if(!confirm(o.key+'안('+o.title+')으로 보낼까요? 바로 본부팀에 전달됩니다.'))return;dcSend(x,o.key+'안('+o.title+')',nt.value.trim(),li);};}
+      row.appendChild(bt);
+    });
+  }else{
+    [['추천대로 진행','추천대로 진행'],['하지 않음','하지 않음(목록에서 빼기)'],['보류','보류']].forEach(function(b){var bt=el('button','dt-btn'+(b[0]==='추천대로 진행'?' dt-go':''),b[0]);bt.type='button';bt.onclick=function(){dcSend(x,b[1],nt.value.trim(),li);};row.appendChild(bt);});
+  }
+  li.insertBefore(row,hd.nextSibling);
   li.appendChild(bx);
-  var nt=el('input','dt-note');nt.type='text';nt.placeholder='다른 선택이나 메모 (예: B안으로)';nt.maxLength=200;nt.value=DT_NOTE[n]||'';nt.oninput=function(){DT_NOTE[n]=nt.value;};
-  var row=el('div','dt-btns');
-  [['추천대로 진행','추천대로 진행'],['하지 않음','하지 않음(목록에서 빼기)'],['보류','보류']].forEach(function(b){var bt=el('button','dt-btn'+(b[0]==='추천대로 진행'?' dt-go':''),b[0]);bt.type='button';bt.onclick=function(){dcSend(x,b[1],nt.value.trim(),li);};row.appendChild(bt);});
-  li.appendChild(row);
   var ns=el('button','dt-btn','메모로 보내기');ns.type='button';ns.onclick=function(){if(nt.value.trim())dcSend(x,'메모대로',nt.value.trim(),li);else nt.focus();};
   var r2=el('div','dt-btns');r2.appendChild(nt);r2.appendChild(ns);li.appendChild(r2);
-  li.appendChild(el('div','dt-help','고르면 본부팀에 지시로 가고, 이 목록에서 사라집니다.'));
+  li.appendChild(el('div','dt-help','고르면 본부팀에 지시로 가고, 이 목록에서 사라집니다. 메모는 위 버튼을 누를 때 같이 갑니다.'));
   return li;
+}
+/* 작업목록 결정 본문의 선택지: "A 제목: 설명" 줄과 "추천: A" (서버 taskOpts 와 같은 규칙) */
+function dtOpts(d){
+  var out=[],seen={};
+  String(d||'').split('\n').forEach(function(l){var m=l.trim().match(/^([A-E])(?:\s+|[.)]\s*)(.+)$/);if(!m||seen[m[1]])return;seen[m[1]]=1;
+    var r=m[2],c=r.search(/ [—–] /);if(!(c>0&&c<80))c=r.indexOf(': ');if(!(c>0&&c<80))c=r.indexOf(':');var t=c>0&&c<80?r.slice(0,c):r;if(t.length>40)t=t.slice(0,39)+'…';out.push({key:m[1],title:t});});
+  var rm=String(d||'').match(/(?:^|\n)\s*추천\s*[:：]\s*([A-E])(?![A-Za-z])/);
+  out.forEach(function(o){if(rm&&o.key===rm[1])o.rec=true;});
+  return out;
 }
 function todoIb(x){
   var li=el('li','td-item');li.id='td-i-'+x.id;
@@ -2055,7 +2346,8 @@ function todoList(d){
   Object.keys(DT_SEEN).forEach(function(k){if(!live[k])delete DT_SEEN[k];});
   var items=[];
   inbox.forEach(function(x){if(x.status==='decide'&&!x.answer&&!IB_HIDE[x.id]&&vis(x))items.push({k:'i',x:x,t:Number(x.done_ts||x.ts)||0,i:0});});
-  td.forEach(function(x,i){var n=nn(x.n);if(!DT_SEEN[n])DT_SEEN[n]=now;if(DT_HIDE[n]||taskOf[n])return;items.push({k:'t',x:x,t:DT_SEEN[n],i:i});});
+  var dta=d.dt_ans||{};
+  td.forEach(function(x,i){var n=nn(x.n);if(!DT_SEEN[n])DT_SEEN[n]=now;if(DT_HIDE[n]||taskOf[n]||dta[n.toUpperCase()])return;items.push({k:'t',x:x,t:DT_SEEN[n],i:i});});
   lsSet('dtSeen',DT_SEEN);
   items.sort(function(a,b){return (a.t-b.t)||(a.i-b.i);});
   return items;
@@ -2293,6 +2585,8 @@ function ibItem(x){
   m.appendChild(meta);
   /* [128] 기다리는 이유(서버가 지금 잠금으로 매번 새로 계산) */
   if(st==='wait'&&x.wait_why)m.appendChild(el('div','ib-why','기다리는 이유: '+x.wait_why));
+  /* [133] 단계 표시(작게) */
+  if(x.steps&&ibOpen(x))m.appendChild(stepBar(x.steps,Number((LAST_D||{}).now)||Date.now(),'',true));
   var fin=st==='done'||st==='decide';
   if(fin||(x.result&&!(st==='wait'&&x.wait_why))){
     var r=el('div','ib-res');
@@ -2323,28 +2617,16 @@ function dcImg(fid,wrap){
 }
 function dcBlock(x){
   var D=x.decide,box=el('div');var ans=x.answer;var open=(x.id in DC_OPEN)?!!DC_OPEN[x.id]:!ans;
-  var tg=el('button','dc-tg'+(ans?' done':''),ans?((ans==='보류'?'보류':ans+'안')+' 선택함 '+(open?'▲ 접기':'▼ 내용 보기')):(open?'▲ 결정 내용 접기':'▼ 결정하기, 눌러서 펼치기'));tg.type='button';
-  tg.onclick=function(){DC_OPEN[x.id]=!open;redrawDc();};box.appendChild(tg);
-  if(!open)return box;
-  var p=el('div','dc');
-  var s1=el('div');s1.appendChild(el('h4',null,'무엇을 정해야 하나요'));var ul=el('ul','dc-what');(D.what||[]).forEach(function(t){ul.appendChild(el('li',null,t));});s1.appendChild(ul);p.appendChild(s1);
-  var s2=el('div');s2.appendChild(el('h4',null,'선택지'));var g=el('div','dc-opts');
-  (D.options||[]).forEach(function(o){
-    var c=el('div','dc-op'+(o.rec?' rec':'')+(ans===o.key?' pick':''));
-    var h=el('div','dc-oh');h.appendChild(el('span','dc-k',o.key));h.appendChild(el('span','dc-t',o.title||''));if(o.rec)h.appendChild(el('span','dc-rec','추천'));c.appendChild(h);
-    if(o.desc)c.appendChild(el('div','dc-d',o.desc));
-    var iw=el('div','dc-imgs');if(o.files&&o.files.length)o.files.forEach(function(f){dcImg(f,iw);});else iw.appendChild(el('div','dc-noimg','시안 사진 없음'));c.appendChild(iw);
-    g.appendChild(c);
-  });
-  s2.appendChild(g);p.appendChild(s2);
-  var s3=el('div','dc-ans');
-  if(ans){s3.appendChild(el('div','dc-done','내 답: '+(ans==='보류'?'보류':ans+'안')+(x.answer_note?' — '+x.answer_note:'')+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+', 본부팀에 보냈습니다'));}
-  else{
-    s3.appendChild(el('h4',null,'선택하기'));
-    var note=el('input','dc-note');note.type='text';note.maxLength=200;note.placeholder='한 줄 메모(선택) 예: 철거 문구는 빼 주세요';note.value=DC_NOTE[x.id]||'';note.oninput=function(){DC_NOTE[x.id]=note.value;};s3.appendChild(note);
+  /* [133] 답 안 한 결정: 정할 것 + 선택 버튼을 펼치지 않아도 늘 보여 준다. 접고 펼치는 건 선택지 설명·시안 사진만 */
+  if(!ans){
+    var q=el('div','dc dq');
+    var wl=el('ul','dc-what');(D.what||[]).forEach(function(t){wl.appendChild(el('li',null,t));});q.appendChild(wl);
+    var s0=el('div','dc-ans');s0.appendChild(el('h4',null,'선택하기'));
+    var note=el('input','dc-note');note.type='text';note.maxLength=200;note.placeholder='한 줄 메모(선택) 예: 철거 문구는 빼 주세요';note.setAttribute('aria-label','지시 #'+x.id+' 메모');note.value=DC_NOTE[x.id]||'';note.oninput=function(){DC_NOTE[x.id]=note.value;};
     var bs=el('div','dc-btns');
     (D.options||[]).concat([{key:'보류'}]).forEach(function(o){
-      var b=el('button','dc-btn'+(o.rec?' rec':'')+(o.key==='보류'?' hold':''),o.key==='보류'?'보류':o.key+'안으로'+(o.rec?' (추천)':''));b.type='button';
+      var b=el('button','dc-btn'+(o.rec?' rec':'')+(o.key==='보류'?' hold':''));b.type='button';
+      if(o.key==='보류')b.textContent='보류';else{b.appendChild(el('b',null,o.key+'안'));if(o.title)b.appendChild(el('span','dc-bt',o.title));if(o.rec)b.appendChild(el('span','dc-br','추천'));}
       b.onclick=function(){
         var lab=o.key==='보류'?'보류':o.key+'안';if(!confirm(lab+'(으)로 보낼까요? 바로 본부팀에 전달됩니다.'))return;
         [].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=true;});
@@ -2354,9 +2636,24 @@ function dcBlock(x){
         }).catch(function(){alert('서버에 연결하지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});});
       };bs.appendChild(b);
     });
-    s3.appendChild(bs);
+    s0.appendChild(bs);s0.appendChild(note);q.appendChild(s0);box.appendChild(q);
   }
-  p.appendChild(s3);box.appendChild(p);return box;
+  var tg=el('button','dc-tg'+(ans?' done':' sub'),ans?((ans==='보류'?'보류':ans+'안')+' 선택함 '+(open?'▲ 접기':'▼ 내용 보기')):(open?'▲ 선택지 설명 접기':'▼ 선택지 설명·시안 보기'));tg.type='button';tg.setAttribute('aria-expanded',open?'true':'false');
+  tg.onclick=function(){DC_OPEN[x.id]=!open;redrawDc();};box.appendChild(tg);
+  if(!open)return box;
+  var p=el('div','dc');
+  if(ans){var s1=el('div');s1.appendChild(el('h4',null,'무엇을 정해야 하나요'));var ul=el('ul','dc-what');(D.what||[]).forEach(function(t){ul.appendChild(el('li',null,t));});s1.appendChild(ul);p.appendChild(s1);}
+  var s2=el('div');s2.appendChild(el('h4',null,'선택지'));var g=el('div','dc-opts');
+  (D.options||[]).forEach(function(o){
+    var c=el('div','dc-op'+(o.rec?' rec':'')+(ans===o.key?' pick':''));
+    var h=el('div','dc-oh');h.appendChild(el('span','dc-k',o.key));h.appendChild(el('span','dc-t',o.title||''));if(o.rec)h.appendChild(el('span','dc-rec','추천'));c.appendChild(h);
+    if(o.desc)c.appendChild(el('div','dc-d',o.desc));
+    var iw=el('div','dc-imgs');if(o.files&&o.files.length)o.files.forEach(function(f){dcImg(f,iw);});else iw.appendChild(el('div','dc-noimg','시안 사진 없음'));c.appendChild(iw);
+    g.appendChild(c);
+  });
+  s2.appendChild(g);p.appendChild(s2);
+  if(ans){var s3=el('div','dc-ans');s3.appendChild(el('div','dc-done','내 답: '+(ans==='보류'?'보류':ans+'안')+(x.answer_note?' — '+x.answer_note:'')+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+', 본부팀에 보냈습니다'));p.appendChild(s3);}
+  box.appendChild(p);return box;
 }
 /* 지시와 보고: 진행 중인 지시는 늘 보이고, 끝난 지시만 "지난 지시 n건"으로 접힘 */
 function renderInbox(arr){

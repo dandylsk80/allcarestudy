@@ -1,4 +1,4 @@
-import { agentsRoute, dashTabs, postMorningBrief } from './agents.mjs';
+import { agentsRoute, dashTabs, postMorningBrief, setSecStats } from './agents.mjs';
 import { apCompare, ppCompare } from './ap-compare.mjs';  /* 올페이스토어 2주 자동 비교 [64] */  /* 담당 기록·/dashboard/agents (2026-12-15 [34]) */
 /* 2026-10-30 IndexNow 중지 — 재개는 사용자 지시가 있을 때만(날짜로 자동 재개하지 않는다).
    이 워커가 25곳 IndexNow 관문이다(indexnowGate · /api/indexnow-gate). 다른 워커는 IndexNow 요청을 여기로 보내고,
@@ -166,6 +166,30 @@ async function botSqlPrep(env){
     BOT_SQL_AT = Date.now();
   } catch (e) { /* 실패하면 직전 값(처음엔 UA 만으로 제외)을 쓴다 */ }
 }
+
+/* [133] 비서실장 숫자 조회(stats_today): 대시보드 위쪽 차트(v3 '오늘')와 같은 거르기(운영자·시험·봇·해외 제외)와 같은 방문 기준(외부 유입 6가지).
+   오늘 0시~지금 / 어제 같은 시각까지 / 어제 하루. 사이트 이름은 events.site 값 그대로(새 이름표 없음) */
+async function secStatsToday(env) {
+  await botSqlPrep(env);
+  const DAY = 864e5, nowMs = Date.now(), kst0 = Math.floor((nowMs + 9*36e5) / DAY) * DAY - 9*36e5;
+  const iso = x => new Date(x).toISOString();
+  const EXT = " AND type IN ('view','tel','sms','contact') AND (type <> 'view' OR source IN ('ai','naver','google','daum','etc','youtube')) ";
+  const F = DASH_SKIP_SQL + BOT_SQL + GEO_SQL + EXT;
+  const cs = kst0, ce = nowMs, ps = cs - (ce - cs), ys = kst0 - DAY;
+  const q = await env.DB.prepare("SELECT site, type, CASE WHEN ts >= ? THEN 'c' WHEN ts >= ? THEN 'p' ELSE 'y' END per, COUNT(*) cnt FROM events WHERE ts >= ? AND ts < ?" + F + " GROUP BY site, type, per")
+    .bind(iso(cs), iso(ps), iso(ys), iso(ce)).all();
+  const z = () => ({ view: 0, tel: 0, sms: 0, contact: 0 });
+  const tot = { today: z(), yesterday_same_time: z(), yesterday: z() }, by = {};
+  for (const r of q.results || []) {
+    const t = r.type, n = r.cnt || 0;
+    if (r.per === 'c') { tot.today[t] += n; (by[r.site] = by[r.site] || z())[t] += n; }
+    else { tot.yesterday[t] += n; if (r.per === 'p') tot.yesterday_same_time[t] += n; }
+  }
+  const top = Object.keys(by).map(k => Object.assign({ site: k }, by[k])).sort((a, b) => (b.tel + b.sms + b.contact) - (a.tel + a.sms + a.contact) || b.view - a.view).slice(0, 5);
+  const kh = new Date(nowMs + 9*36e5).toISOString();
+  return { now_kst: kh.slice(0, 10) + ' ' + kh.slice(11, 16), basis: '대시보드 통계와 같은 기준(운영자·시험·봇·해외 제외, 방문은 외부 유입만). 문의 = 전화(tel)+문자(sms)+상담(contact) 누른 수', totals: tot, top_sites_today: top };
+}
+setSecStats(secStatsToday);
 
 /* ===== 따로 기록되는 사이트(별도 D1) — 2026-12-01 부터 events 로 복사해 다른 사이트와 같은 줄로 본다 =====
    자기 D1 에만 방문·클릭·상담 접수를 남기는 사이트를 대시보드에서 다른 사이트와 똑같이(묶음 안 한 줄·합계 포함) 본다.
