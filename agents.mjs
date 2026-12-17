@@ -3347,7 +3347,8 @@ function card(c,now){
   w.appendChild(tmPic(c.agent,!!c.working,false));
   /* [137] 카드를 누르면 그 팀 인사(목소리 + 영상 처음부터). 버튼은 키보드·화면 읽기용으로도 */
   var hb=el('button','tm-hib'+(HI.k===c.agent?' talk':''));hb.type='button';hb.style.setProperty('--c',color(c.agent));hb.innerHTML=SPK_SVG;
-  hb.setAttribute('aria-label',(c.label||c.agent)+(HI.k===c.agent?' 인사 멈추기':' 인사 듣기'));hb.onclick=function(e){e.stopPropagation();hello(c.agent);};w.appendChild(hb);
+  hb.setAttribute('data-l',c.label||c.agent);hb.setAttribute('aria-label',(c.label||c.agent)+(HI.k===c.agent?' 인사 멈추기':' 인사 듣기'));hb.onclick=function(e){e.stopPropagation();hello(c.agent);};w.appendChild(hb);
+  if(HI.k===c.agent)hiAttach(w,false);  /* [137 보정2] 말하는 중에 새로 그려도 자막·버튼·영상 유지 */
   w.onclick=function(e){if(e.target.closest&&e.target.closest('a,button,input,textarea,select,summary,details'))return;var sel=window.getSelection&&String(window.getSelection());if(sel)return;hello(c.agent);};
   var h=el('div','ag-head');var av=el('span','ag-av',c.team&&/\d/.test(c.label||'')?(c.label||'').replace(/\D/g,''):(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
@@ -3536,25 +3537,43 @@ var HI={k:null,end:null,t:0,ac:null,src:null},TTS_SRV=true,HI_MAX=16;
    길면 낱말 단위로 자른 뒤 끝의 조사·연결 어미 낱말("…을", "…하고")을 떼어 {t, cut} 로 돌려준다(잘렸으면 "○○ 등의 일") */
 var SAY_MAX=34;
 function sayTitle(t){
-  t=String(t||'').replace(/<[^>]*>/g,' ').replace(/지시\s*#\s*\d+/g,' ').replace(/\[[^\]]*\]/g,' ').replace(/\([^)]*\)/g,' ').replace(/#\d+/g,' ')
+  t=String(t||'');var ell=/…|\.\.\./.test(t);
+  t=t.replace(/<[^>]*>/g,' ').replace(/…|\.\.\./g,' ');
+  /* "…겹치지 않는 일부터 해: [131] 할 일, [121] 할 일" 꼴이면 쌍점 뒤(실제 할 일)만 */
+  var ci=t.search(/[:：]/);if(ci>=0&&t.slice(ci+1).replace(/[\s\[\]#\d(),.·]/g,'').length>=4)t=t.slice(ci+1);
+  t=t.replace(/지시\s*#\s*\d+/g,' ').replace(/\[[^\]]*\]/g,' ').replace(/\([^)]*\)/g,' ').replace(/#\d+/g,' ')
     .replace(/(^|\s)[~.]?\/?[\w.-]*\/[\w.\/-]*/g,' ').replace(/\S+\.(mjs|js|md|json|sh|html|css|toml|py)(\s*(의|을|를|에서|에|로))?(?=[\s,]|$)/gi,' ')
-    .replace(/\s*[·→—–\/|]\s*/g,', ').replace(/[^0-9A-Za-z가-힣%,.\s]/g,' ').replace(/\s+/g,' ').replace(/(\s*,)+/g,',').replace(/,(?=\S)/g,', ').replace(/^[,\s.]+|[,\s.]+$/g,'');
+    .replace(/\s*[·→—–\/|;:：]\s*/g,', ').replace(/[^0-9A-Za-z가-힣%,.\s]/g,' ').replace(/\s+/g,' ').replace(/(\s*,)+/g,',').replace(/,(?=\S)/g,', ').replace(/^[,\s.]+|[,\s.]+$/g,'');
   /* 앞의 명령 투 마디: 쉼표 앞 마디가 영어 명령어를 품었거나 "…하고/한 뒤/다음/먼저"로 끝나면 뗀다(두 번까지) */
   for(var i=0;i<2;i++){var m=t.match(/^([^,]{1,40}?),\s*(.+)$/);if(!m)break;
     if(/\b(git|pull|push|commit|npm|node|bash|cd|wr|sync|rebase)\b/i.test(m[1])||/(하고|한\s*뒤|한\s*다음|다음|먼저|하고\s*나서)$/.test(m[1]))t=m[2];else break;}
   t=t.replace(/^(git|pull|push|commit|npm|node|bash|cd|wr|sync|rebase)(\s+\S+)*?\s+(하고|한\s*뒤)\s+/i,'').replace(/^(작업목록|지시함|지시)\s+/,'').replace(/^[,\s.]+|[,\s.]+$/g,'');
-  var cut=false;
-  if(t.length>SAY_MAX){cut=true;
-    /* 앞부분에 "…하고/붙이고" 같은 마디가 있으면 거기서 끊고 이름꼴로("붙이고"→"붙이기") */
-    var ws=t.split(' '),acc=[],len=0,hit=false;
-    for(var q=0;q<ws.length;q++){if(len+ws[q].length>SAY_MAX+4)break;acc.push(ws[q]);len+=ws[q].length+1;var wq=ws[q].replace(/,$/,'');
-      if(acc.length>=2&&wq.length>=2&&/[가-힣]고$/.test(wq)&&!/(광고|창고|재고|최고|경고|참고|원고|사고|보고)$/.test(wq)){acc[acc.length-1]=wq.replace(/고$/,'기');hit=true;break;}}
-    if(hit)return {t:acc.join(' '),cut:true};
-    var w=t.slice(0,SAY_MAX).split(' ');if(w.length>1&&t.charAt(SAY_MAX)!==' ')w.pop();  /* 중간에 잘린 낱말만 뺀다 */
-    /* 끝 낱말이 조사·연결 어미로 끝나면 떼기(관형형 "…하는/고치는"은 "등의 일" 앞에 자연스러워 남긴다) */
-    for(var j=0;j<3&&w.length>2;j++){var e=w[w.length-1].replace(/,$/,'');if(/^(다시|또|더|먼저|바로|모두|함께|같이|새로|좀)$/.test(e)||/[을를이가에의와과도은로]$|(으로|에서|고|며|게|해서|면|부터|까지)$/.test(e)||(/는$/.test(e)&&!/[하되있없보주치드쓰찾만꾸알]는$/.test(e)))w.pop();else break;}
-    t=w.join(' ').replace(/[,\s.]+$/,'');}
-  return {t:t,cut:cut};
+  /* [137 보정2] 지시 원문 같은 긴 문장: 쉼표로 나눈 마디마다 지시 투 앞부분("…하는 동안 겹치지 않게", "…하지 말고")과
+     끝의 "해 줘/해/보여 줘"를 떼고, 지시 투만 남은 마디는 버린다. 앞에서부터 SAY_MAX 안에 드는 마디만 쓴다 */
+  var segs=t.split(/\s*,\s*/).map(function(g){
+    g=g.replace(/^.*(동안|말고|않게|않도록|않는\s*일부터|않는\s*것부터|끝나면|끝난\s*뒤|끝난\s*다음|다음에|뒤에|후에)(\s+|$)/,'');
+    g=g.replace(/\s*(부터|먼저)?\s*(해\s*줘|해\s*주세요|해주세요|하세요|해라|할\s*것|해)$/,'').replace(/\s+\S+\s+(줘|주세요)$/,'').replace(/(\S)(부터|먼저)$/,'$1');
+    return g.trim();
+  }).filter(function(g){return g&&!/(동안|말고|않게|않도록|하지)$/.test(g);});
+  var out=[],len=0,cut=ell;
+  for(var q=0;q<segs.length;q++){var g=segs[q],add=(out.length?2:0)+g.length;
+    if(len+add<=SAY_MAX){out.push(g);len+=add;continue;}
+    cut=true;
+    if(!out.length){var w0=g.slice(0,SAY_MAX).split(' ');if(w0.length>1&&g.charAt(SAY_MAX)!==' ')w0.pop();out.push(w0.join(' '));}
+    break;}
+  /* 끝 낱말이 동사 연결형·조사(-지·-고·-며·-면·-서·-게·-는·-을…)면 무조건 뗀다(그런 꼴의 이름씨 "화면·페이지·결과" 등은 남김) */
+  var w=out.join(', ').split(' '),trim=false;
+  while(w.length&&sayCut(w[w.length-1])){w.pop();trim=true;}
+  t=w.join(' ').replace(/[,\s.]+$/,'');
+  if(t.replace(/[\s,]/g,'').length<3)return {t:'',cut:false};
+  return {t:t,cut:cut||trim};
+}
+var SAY_NOUN=/(페이지|이미지|메시지|문의|회의|주의|동의|합의|추가|평가|단가|원가|정가|전문가|최고|광고|창고|재고|경고|참고|원고|사고|보고|지도|정도|속도|제도|순서|문서|보고서|계약서|설명서|신청서|견적서|화면|측면|전면|가게|경로|도로|종이|높이|길이|결과|효과|성과|학과|올해|피해|이해|방해|가이드|버튼|기능)$/;
+function sayCut(e){
+  e=String(e||'').replace(/[,.]+$/,'');if(!e)return true;
+  if(/^(다시|또|더|먼저|바로|모두|함께|같이|새로|좀|및|또는|그리고|두|세|네|한|몇|이|그|저|각|모든|등)$/.test(e))return true;
+  if(SAY_NOUN.test(e))return false;
+  return /(지|고|며|면|서|게|는|을|를|이|가|에|의|와|과|도|은|로|해|부터|까지|처럼|보다|하여|려고|도록|않|못|만)$/.test(e);
 }
 function sayDur(ms){var m=Math.floor(Math.max(0,ms)/60000);if(m<1)return '';var h=Math.floor(m/60);if(!h)return m+'분';if(h>=24)return Math.floor(h/24)+'일';return h+'시간'+(m%60?' '+(m%60)+'분':'');}
 function helloText(c,now){
@@ -3569,6 +3588,19 @@ function helloText(c,now){
   return t.slice(0,200);
 }
 function hiCard(k){var w=document.querySelector('.ag-card[data-a="'+k+'"]');return w;}
+/* 말하는 카드에 자막·멈추기 버튼·영상을 붙인다. 처음 누를 때와, 말하는 중에 카드를 새로 그릴 때(card) 둘 다 */
+function hiAttach(w,first){
+  var k=HI.k,ph=w.querySelector('.tm-pb')||w.querySelector('.tm-scn'),btn=w.querySelector('.tm-hib');
+  if(btn){btn.classList.add('talk');btn.setAttribute('aria-label',HI.label+' 인사 멈추기');}
+  /* 자막: 사진 바로 아래 말풍선(좁은 휴대폰 칸에서도 이름·글을 가리지 않게). 다시 붙일 땐 읽어 주기 알림을 또 내지 않는다 */
+  if(ph&&ph.parentNode&&!w.querySelector('.tm-say')){var cap=el('div','tm-say',HI.text);if(first)cap.setAttribute('aria-live','polite');ph.parentNode.insertBefore(cap,ph.nextSibling);}
+  if(!HI.v||!ph)return;
+  var cl=ph.querySelector('.tm-cl');
+  /* 사진이 없는 팀(그림 카드)은 말하는 동안만 그림 위에 영상 칸을 덮는다 */
+  if(!cl){cl=el('span','tm-cl tm-tmp');ph.appendChild(cl);}
+  if(HI.v.parentNode!==cl)cl.appendChild(HI.v);
+  if(!first&&HI.v.paused){var r=HI.v.play();if(r&&r.catch)r.catch(function(){});}
+}
 function hiStop(){
   if(HI.t){clearTimeout(HI.t);HI.t=0;}
   if(HI.src){try{HI.src.onended=null;HI.src.stop();}catch(e){}HI.src=null;}
@@ -3593,19 +3625,18 @@ function sayServer(text,ok,fail){
 function hello(k){
   var c=null;((LAST_D&&LAST_D.cards)||[]).forEach(function(x){if(x.agent===k)c=x;});if(!c)return;
   var again=HI.k===k;hiStop();if(again)return;  /* 말하는 카드를 다시 누르면 멈춤 */
-  var now=Date.now()+SRV_OFF,text=helloText(c,now),my={};HI.k=k;HI.my=my;
-  var w=hiCard(k),ph=w&&(w.querySelector('.tm-pb')||w.querySelector('.tm-scn')),cl=ph&&ph.querySelector('.tm-cl'),btn=w&&w.querySelector('.tm-hib'),tmp=null;
-  /* 사진이 없는 팀(그림 카드)은 말하는 동안만 그림 위에 영상 칸을 덮는다 */
-  if(ph&&!cl&&tvSrc(k)&&!lowData()){tmp=cl=el('span','tm-cl tm-tmp');ph.appendChild(cl);}
-  /* 자막: 사진 바로 아래 말풍선(좁은 휴대폰 칸에서도 이름·글을 가리지 않게) */
-  var cap=null;if(ph&&ph.parentNode){cap=el('div','tm-say',text);cap.setAttribute('aria-live','polite');ph.parentNode.insertBefore(cap,ph.nextSibling);}
-  if(btn){btn.classList.add('talk');btn.setAttribute('aria-label',(c.label||k)+' 인사 멈추기');}
+  var now=Date.now()+SRV_OFF,text=helloText(c,now),my={};HI.k=k;HI.my=my;HI.text=text;HI.label=c.label||k;
   /* 영상: 처음부터(일하는 중이면 돌던 영상을 되감고, 쉬는 중이면 말하는 동안만 꺼내 튼다). 데이터 접속이면 목소리만 */
-  var v=null,made=false;
-  if(cl&&tvSrc(k)&&!lowData()){v=tvGet(k);if(v.parentNode!==cl){cl.appendChild(v);made=true;}
-    v._want=true;try{v.currentTime=0;}catch(e){}var pr=v.play();if(pr&&pr.catch)pr.catch(function(){});}
-  HI.end=function(){if(cap&&cap.parentNode)cap.parentNode.removeChild(cap);if(btn){btn.classList.remove('talk');btn.setAttribute('aria-label',(c.label||k)+' 인사 듣기');}
-    if(made&&v){v._want=false;try{v.pause();}catch(e){}if(v.parentNode===cl)cl.removeChild(v);}if(tmp&&tmp.parentNode)tmp.parentNode.removeChild(tmp);};
+  HI.v=tvSrc(k)&&!lowData()?tvGet(k):null;
+  var w=hiCard(k);if(w)hiAttach(w,true);
+  if(HI.v){HI.v._want=true;try{HI.v.currentTime=0;}catch(e){}var pr=HI.v.play();if(pr&&pr.catch)pr.catch(function(){});}
+  /* 끝낼 때는 그때 화면에 있는 카드를 다시 찾아 되돌린다(말하는 중에 자동 새로고침이 카드를 새로 그렸을 수 있음) */
+  HI.end=function(){var v=HI.v;HI.v=null;
+    document.querySelectorAll('.tm-say').forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x);});
+    document.querySelectorAll('.tm-hib.talk').forEach(function(b){b.classList.remove('talk');b.setAttribute('aria-label',(b.getAttribute('data-l')||'')+' 인사 듣기');});
+    var cc=null;((LAST_D&&LAST_D.cards)||[]).forEach(function(x){if(x.agent===k)cc=x;});
+    if(v&&!(cc&&cc.working&&tvAuto(k))){v._want=false;try{v.pause();}catch(e){}if(v.parentNode)v.parentNode.removeChild(v);}
+    document.querySelectorAll('.tm-tmp').forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x);});};
   HI.t=setTimeout(hiStop,HI_MAX*1000+400);
   var fin=function(){if(HI.my===my)hiStop();};
   if(!TTS_SRV){sayLocal(text,fin);return;}
