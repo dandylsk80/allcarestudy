@@ -3178,7 +3178,7 @@ button,input,textarea{font-family:inherit}
 .tm-say{position:relative;display:block;margin:2px 0 0;padding:8px 10px;border-radius:10px;background:#0f172a;color:#fff;font-size:14px;font-weight:700;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 .tm-say::before{content:'';position:absolute;left:22px;top:-7px;border:7px solid transparent;border-top:0;border-bottom-color:#0f172a}
 .ag-card .tm-scn{position:relative;height:auto;aspect-ratio:4/3}
-.tm-scn.down svg{filter:grayscale(1);opacity:.75}
+.tm-scn.down svg{filter:brightness(.95)}  /* [155] 꺼짐도 컬러 그대로(흑백·옅게 없앰) */
 .tm-cl.tm-tmp{position:absolute;left:0;top:0;right:0;bottom:0;width:auto;height:auto}
 .tm-cl{display:block;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:#cbd5e1}
 .tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 30%}
@@ -3193,12 +3193,15 @@ button,input,textarea{font-family:inherit}
 .tm-ph.on{animation:tmGl 3.6s ease-in-out var(--t,0s) infinite}
 @keyframes tmGl{0%,100%{box-shadow:0 0 0 3px var(--c),0 0 3px 0 var(--cg)}50%{box-shadow:0 0 0 3px var(--c),0 0 18px 5px var(--cg)}}
 .tm-pb{aspect-ratio:4/3;margin:-2px -2px 4px;border-radius:9px}
-/* [149] 꺼짐(컴퓨터·세션이 꺼진 팀): 같은 사진을 흑백·조금 옅게 + "꺼짐" 배지. 인사 영상은 컬러 그대로 */
-.tm-ph.down .tm-cl img{filter:grayscale(1) contrast(.92);opacity:.72}
+/* [149] 꺼짐(컴퓨터·세션이 꺼진 팀): "꺼짐" 배지. [155] 대표님 말씀으로 사진은 컬러 그대로(흑백·옅게 없앰), 아주 살짝만 어둡게.
+   대신 배지를 또렷하게: 진한 바탕 + 흰 테두리 + 빈 동그라미(꺼진 불) */
+.tm-ph.down .tm-cl img{filter:brightness(.95)}
 .tm-ph.down .tm-cl{background:#e2e8f0}
 .tm-pb.down{box-shadow:0 0 0 1px #94a3b8}
-.tm-ph.down .tm-bd{background:#334155}
+.tm-ph.down .tm-bd{background:#1e293b;box-shadow:0 0 0 2px #fff}
+.tm-ph.down .tm-bd::before{content:'';flex:0 0 auto;width:8px;height:8px;border-radius:50%;border:2px solid #cbd5e1;box-sizing:border-box}
 .tm-pm.down .tm-bd{font-size:12px;padding:1px 4px}
+.tm-pm.down .tm-bd::before{display:none}  /* 접힌 줄 동그라미는 작아서 빈 동그라미 없이 글자만(얼굴을 덜 가리게) */
 .tm-pb.off{box-shadow:0 0 0 1px #94a3b8}
 .tm-bd{position:absolute;display:inline-flex;align-items:center;gap:6px;color:#fff;font-weight:800;border-radius:999px;white-space:nowrap}
 .tm-pb .tm-bd{left:8px;bottom:8px;font-size:14px;line-height:20px;padding:2px 10px;background:rgba(15,23,42,.8)}
