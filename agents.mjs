@@ -4523,7 +4523,9 @@ function renderInbox(arr){
    버튼은 모두 op 'item' {id, act} → 서버 itemSet 한 길. 끝나면 다시 읽는다 */
 var IT_GROUPS=[['doing','진행 중','#1d4ed8','시작한 일은 순서를 바꿀 수 없어요'],['stop','멈춤','#b45309','다시 시작을 누르면 대기 맨 위로 가서 이어서 해요'],['decide','결정 필요','#c2410c','맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'],['next','다음 단계 대기','#7e22ce','앞 일이 끝나면 저절로 시작해요'],['todo','지금 할 일','#475569','위에서부터 차례로 가져가요. ▲▼ 버튼이나 ≡ 를 끌어서 순서를 바꿔요'],['resv','예약','#0e7490','가까운 날짜부터. 날짜가 되면 저절로 지금 할 일 맨 앞으로 가요'],['done','끝난 일','#15803d','']];
 var IT_ST={doing:'doing',stop:'stop',decide:'decide',next:'wait',todo:'tw'};
-var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DATE={},IT_DV={},IT_DONE_OPEN=false,IT_DONE_N=20,IT_Q='';
+var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DATE={},IT_DV={},IT_DONE_N=20,IT_Q='';
+/* [158] 끝난 일 칸 접힘·펼침은 이 기기에 기억(기본 접힘) — 새로고침·자동 새로고침 뒤에도 그대로 */
+var IT_DONE_OPEN=(function(){try{return localStorage.getItem('itDoneOpen')==='1';}catch(e){return false;}})();
 function itNo(x){return x.id>=134?'['+x.id+']':'#'+x.id;}
 /* [150] 예약 칸 날짜: 서버 x.start = {day,time} 또는 {rf,rt,rtime}(범위, 참고) 또는 없음(날짜 미정) */
 var IT_WK=['일','월','화','수','목','금','토'];
@@ -4702,11 +4704,13 @@ function renderItems(arr){
       var open=IT_DONE_OPEN||!!q;
       var hb=el('button','it-gh');hb.type='button';hb.setAttribute('aria-expanded',open?'true':'false');
       hb.appendChild(document.createTextNode(g[1]+(open?' ▲ 접기':' ▼ 펼치기')));hb.appendChild(el('span','it-gn',a.length+'건'));
-      hb.onclick=function(){IT_DONE_OPEN=!IT_DONE_OPEN;IT_DONE_N=20;renderItems(IB_LAST);};w.appendChild(hb);
+      /* [158] 접으면 줄을 하나도 안 보인다(예전엔 안 본 보고가 있는 끝난 일이 남아 접히지 않는 것처럼 보였음). 안 본 보고 수는 머리줄 빨간 표시로 */
+      if(!open){var dun=0;a.forEach(function(x){dun+=urRows(x.id).length;});hb.appendChild(urBadge(a.map(function(x){return x.id;}).join(','),dun));}
+      hb.onclick=function(){IT_DONE_OPEN=!IT_DONE_OPEN;try{localStorage.setItem('itDoneOpen',IT_DONE_OPEN?'1':'0');}catch(e){}IT_DONE_N=20;renderItems(IB_LAST);};w.appendChild(hb);
       if(open){
         a.slice(0,IT_DONE_N).forEach(function(x){w.appendChild(itemRow(x,now));});
         if(a.length>IT_DONE_N){var mb=el('button','ib-more','▼ 끝난 일 '+Math.min(20,a.length-IT_DONE_N)+'건 더 보기 (남은 '+(a.length-IT_DONE_N)+'건)');mb.type='button';mb.style.borderTop='1px solid #cbd5e1';mb.onclick=function(){IT_DONE_N+=20;renderItems(IB_LAST);};w.appendChild(mb);}
-      }else a.filter(function(x){return urRows(x.id).length||UR_KEEPI[x.id];}).forEach(function(x){w.appendChild(itemRow(x,now));}); /* 접혀 있어도 안 본 보고가 있는 일은 보인다 */
+      }
     }else{
       var h=el('div','it-gh');h.appendChild(document.createTextNode(g[1]));h.appendChild(el('span','it-gn',a.length+'건'));
       var hint=g[0]==='todo'&&q?'거르는 중에는 순서를 바꿀 수 없어요':e0?'':g[3];if(hint)h.appendChild(el('span','it-gs',hint));w.appendChild(h);
