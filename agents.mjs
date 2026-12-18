@@ -814,7 +814,9 @@ async function ordEnsure(env) {
   };
   await add('agent_inbox', await has('agent_inbox'), [['ord', 'INTEGER'], ['rs', 'INTEGER'] /* 다시 시작한 지시 표시 */, ['team', 'TEXT'], ['wait_on', 'TEXT'], ['steps', 'TEXT'] /* [133] 단계 표시 */,
     /* [132] 한 목록: 제목·본문·옛 번호("#101,[128]")·종류(order|task|decide)·하위 결정의 위 항목(132-D1 → 132)·나중에·맡을 담당·마지막으로 손댄 시각·옮겨 간 새 번호·끝난 종류(done|cancel|out|hold)·어디서 왔나(web|sec|team|migrate) */
-    ['title', 'TEXT'], ['body', 'TEXT'], ['old_refs', 'TEXT'], ['kind', 'TEXT'], ['parent', 'TEXT'], ['later', 'INTEGER'], ['owner', 'TEXT'], ['touch_ts', 'INTEGER'], ['moved_to', 'INTEGER'], ['end_kind', 'TEXT'], ['src', 'TEXT']]);
+    ['title', 'TEXT'], ['body', 'TEXT'], ['old_refs', 'TEXT'], ['kind', 'TEXT'], ['parent', 'TEXT'], ['later', 'INTEGER'], ['owner', 'TEXT'], ['touch_ts', 'INTEGER'], ['moved_to', 'INTEGER'], ['end_kind', 'TEXT'], ['src', 'TEXT'],
+    /* [159] 컴퓨터 전용: '' | 'home'(집 컴) | 'office'(사무실 컴) — 그 컴퓨터 채널만 가져간다 */
+    ['pc_only', 'TEXT']]);
   await add('agent_log', await has('agent_log'), [['team', 'TEXT']]);
   try { await env.DB.prepare('CREATE TABLE IF NOT EXISTS agent_lock (k TEXT PRIMARY KEY, kind TEXT NOT NULL, team TEXT NOT NULL, pc TEXT, inbox_id INTEGER, label TEXT, files TEXT, ts INTEGER NOT NULL, exp INTEGER NOT NULL)').run(); } catch (e) {}
   ORD_READY = true;
@@ -832,7 +834,19 @@ const ITEM_BASE = 134, TEAM_MAX_PROG = 3;
 const IN_PROG = ['taken', 'doing', 'answered'], END_ST = ['done', 'cancel', 'moved'];
 const END_LABEL = { done: '완료', cancel: '취소', out: '뺌', hold: '보류' };
 /* itemSet 이 같이 바꿀 수 있는 칸(이 밖의 이름은 오류) */
-const ITEM_COLS = { result: 1, done_ts: 1, pc: 1, taken_ts: 1, team: 1, wait_on: 1, ord: 1, rs: 1, answer: 1, answer_note: 1, answer_ts: 1, answer_sent: 1, end_kind: 1, later: 1, moved_to: 1, decide_json: 1 };
+const ITEM_COLS = { pc_only: 1, result: 1, done_ts: 1, pc: 1, taken_ts: 1, team: 1, wait_on: 1, ord: 1, rs: 1, answer: 1, answer_note: 1, answer_ts: 1, answer_sent: 1, end_kind: 1, later: 1, moved_to: 1, decide_json: 1 };
+/* [159] 컴퓨터 전용 값 고르기: ''·없음 → '', 집 컴·home·DESKTOP-KDL8SBO → 'home', 사무실 컴·office·DESKTOP-1QD5DE9 → 'office'. 모르는 값은 undefined */
+const PC_ONLY_IN = { '': '', '없음': '', none: '', home: 'home', '집': 'home', '집 컴': 'home', '집컴': 'home', 'desktop-kdl8sbo': 'home', office: 'office', '사무실': 'office', '사무실 컴': 'office', '사무실컴': 'office', 'desktop-1qd5de9': 'office' };
+function pcOnlyKey(v) { if (v == null) return ''; const k = String(v).trim().toLowerCase(); return Object.prototype.hasOwnProperty.call(PC_ONLY_IN, k) ? PC_ONLY_IN[k] : undefined; }
+function pcOnlyLabel(v) { return v ? (PC_LABEL[v] || v) + ' 전용' : ''; }
+/* 가져가기 거르기(SQL 조각): 전용 표시가 없거나 이 컴퓨터 것만. pc 는 서버가 키로 정한 값(home·office)뿐이라 글자만 확인하고 넣는다 */
+function pcOnlySql(pc) { return /^[a-z]{1,20}$/.test(pc || '') ? "AND COALESCE(pc_only, '') IN ('', '" + pc + "') " : "AND COALESCE(pc_only, '') = '' "; }
+function pcOnlyOk(x, pc) { return !x || !x.pc_only || x.pc_only === pc; }
+/* 전용 표시만 바꾸기(상태 그대로) — itemSet 한 길. 끝난 항목은 바꾸지 않는다 */
+async function pcOnlySet(env, cur, v, now) {
+  if (END_ST.indexOf(cur.status) >= 0 || cur.status === 'moved') return { ok: false, error: '끝난 항목은 바꾸지 않습니다' };
+  return await itemSet(env, cur.id, cur.status, 'web', { on: true, from: [cur.status], set: { pc_only: v || null }, now: now });
+}
 async function itemsOn(env) {
   try { const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'items-on'").first(); return !!(r && String(r.v) === '1'); } catch (e) { return false; }
 }
@@ -968,6 +982,17 @@ async function itemSetEv(env, b, pc, now) {
   const id = num(b.id) || (b.no != null ? await resolveNo(env, b.no) : null);
   const T = ITEM_TO[String(b.to || '').trim()];
   if (!id) return { ok: false, error: '번호가 없거나 찾지 못했습니다' };
+  /* [159] pc_only(''·집 컴·사무실 컴)를 같이 주면 전용 표시도 바꾼다. to 없이 pc_only 만 주면 표시만 */
+  const po = b.pc_only === undefined ? undefined : pcOnlyKey(b.pc_only);
+  if (b.pc_only !== undefined && po === undefined) return { ok: false, error: 'pc_only 는 없음·집 컴·사무실 컴 중 하나' };
+  if (!b.to && po !== undefined) {
+    const c0 = await env.DB.prepare('SELECT id, status, test FROM agent_inbox WHERE id = ?1').bind(id).first();
+    if (!c0) return { ok: false, error: '그 번호가 없습니다' };
+    const u0 = await pcOnlySet(env, c0, po, now);
+    if (!u0.ok) return u0;
+    await chatAdd(env, cardOf(teamOf(b)), id, refNo(id) + (po ? ' ' + pcOnlyLabel(po) + '으로 정했어요' : ' 컴퓨터 전용 표시를 지웠어요'), pc, c0.test);
+    return { ok: true, id: id, pc_only: po };
+  }
   if (!T) return { ok: false, error: 'to 는 대기·나중에·다음 단계 대기·결정 필요·멈춤·진행 중·완료·뺌·보류·취소 중 하나' };
   const team = teamOf(b);
   const cur = await env.DB.prepare('SELECT id, text, status, pc, team, taken_ts, test, later FROM agent_inbox WHERE id = ?1').bind(id).first();
@@ -987,6 +1012,7 @@ async function itemSetEv(env, b, pc, now) {
   else if (T.st === 'stop') set.result = '멈춤: ' + (result || '직접 멈춤');
   else if (T.st === 'done' || T.st === 'cancel') { set.done_ts = now; set.end_kind = T.end; if (result) set.result = result; }
   else if (result) set.result = result;
+  if (po !== undefined) set.pc_only = po || null;
   const u = await itemSet(env, id, T.st, 'pc', { on: true, set: set, now: now });
   if (!u.ok) return u;
   if (T.st !== 'doing') await lockRelease(env, id);
@@ -1041,7 +1067,7 @@ export async function itemsMd(env, now) {
   await ordEnsure(env);
   now = Number(now) || Date.now();
   const on = await itemsOn(env), lv = await lvGet(env);
-  const rs = await env.DB.prepare("SELECT id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer FROM agent_inbox WHERE test = 0 AND status != 'moved' AND (status NOT IN ('done', 'cancel') OR COALESCE(done_ts, ts) >= ?1) ORDER BY id LIMIT 800").bind(now - 14 * 86400000).all();
+  const rs = await env.DB.prepare("SELECT id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, pc_only FROM agent_inbox WHERE test = 0 AND status != 'moved' AND (status NOT IN ('done', 'cancel') OR COALESCE(done_ts, ts) >= ?1) ORDER BY id LIMIT 800").bind(now - 14 * 86400000).all();
   let rows = (rs && rs.results) || [];
   if (on) rows = rows.filter(function (x) { return x.id >= ITEM_BASE || ['done', 'cancel'].indexOf(x.status) < 0; }); /* 켜진 뒤 끝난 옛 지시는 보관 md 에 있다 */
   const G = { doing: [], decide: [], next: [], todo: [], done: [] };
@@ -1071,6 +1097,7 @@ export async function itemsMd(env, now) {
     else if (s.k === 'next') { const wo = parseWo(x.wait_on), nd = wo && Array.isArray(wo.needs) ? wo.needs.map(num).filter(Boolean) : []; st += nd.length ? '(' + nd.map(refNo).join('·') + ' 뒤)' : x.result ? '(' + cut(x.result, 40) + ')' : ''; }
     else if (s.k === 'done') { const d = x.done_ts || x.ts; st += ' (' + kstDay(d) + ')'; }
     else if (s.k === 'todo' && x.later) { const sx = starts[x.id]; st += ', ' + (sx && sx.day ? startTxt(sx, now) + ' 시작' : sx && sx.rf ? '날짜 미정(참고 ' + startTxt(sx, now) + ')' : '날짜 미정'); } /* "대기(나중에), 12월 30일(수) 시작" — 옛 읽기(대기·나중에)가 그대로 되게 앞은 안 바꿈 */
+    if (x.pc_only && s.k !== 'done') st += ', ' + pcOnlyLabel(x.pc_only); /* [159] "대기, 집 컴 전용" — 상태 앞부분은 그대로 */
     return '## ' + mdNo(x.id) + ' ' + title + (refs.length ? ' (옛 ' + refs.join('·') + ')' : '') + (x.owner ? ' (' + (OWNER_LABEL[x.owner] || clean(x.owner, 20)) + ')' : '') + ' — ' + st + (x.pc ? ' [' + (PC_LABEL[x.pc] || x.pc) + ']' : '');
   };
   const bodyOf = function (x) {
@@ -1435,17 +1462,19 @@ async function itemAdd(env, b, pc, now) {
   const oc = await env.DB.prepare("SELECT COUNT(*) n FROM agent_inbox WHERE status IN ('sent', 'taken', 'doing', 'wait', 'decide', 'answered', 'stop')").first();
   if (((oc && oc.n) || 0) >= ITEM_OPEN_MAX) return { ok: false, error: '열린 항목이 ' + ITEM_OPEN_MAX + '건이 넘습니다' };
   const result = clean(b.result, 100);
+  const po = pcOnlyKey(b.pc_only); /* [159] */
+  if (po === undefined) return { ok: false, error: 'pc_only 는 없음·집 컴·사무실 컴 중 하나' };
   let waitOn = null, res = null, dj = null, doneTs = null;
   if (T.st === 'wait') { waitOn = JSON.stringify({ repos: [], needs: nd.ids }); res = result || (nd.ids.length ? nd.ids.map(refNo).join('·') + ' 뒤' : '다음 단계 대기'); }
   else if (T.st === 'decide') { doneTs = now; res = result || null; const d = b.decide ? cleanDecide(b.decide) : null; if (d) dj = JSON.stringify(d); }
   const text = (title + (body ? '\n' + body : '')).slice(0, 4000);
-  const r = await env.DB.prepare('INSERT INTO agent_inbox (ts, text, status, test, title, body, kind, parent, later, owner, touch_ts, src, wait_on, result, decide_json, done_ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?1, ?11, ?12, ?13, ?14, ?15) RETURNING id')
-    .bind(now, text, T.st, b.test ? 1 : 0, title, body || null, kind, parent, later, owner, 'team', waitOn, res, dj, doneTs).first();
+  const r = await env.DB.prepare('INSERT INTO agent_inbox (ts, text, status, test, title, body, kind, parent, later, owner, touch_ts, src, wait_on, result, decide_json, done_ts, pc_only) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?1, ?11, ?12, ?13, ?14, ?15, ?16) RETURNING id')
+    .bind(now, text, T.st, b.test ? 1 : 0, title, body || null, kind, parent, later, owner, 'team', waitOn, res, dj, doneTs, po || null).first();
   if (!r) return { ok: false, error: '넣지 못했습니다' };
   await lvBump(env);
   const nm = st6({ status: T.st, later: later }).label;
-  await chatAdd(env, cardOf(teamOf(b)), r.id, refNo(r.id) + ' 목록에 넣었어요: ' + title + ' — ' + nm, pc, b.test ? 1 : 0);
-  return { ok: true, id: r.id, no: refNo(r.id), status: T.st, label: nm };
+  await chatAdd(env, cardOf(teamOf(b)), r.id, refNo(r.id) + ' 목록에 넣었어요: ' + title + ' — ' + nm + (po ? ' (' + pcOnlyLabel(po) + ')' : ''), pc, b.test ? 1 : 0);
+  return { ok: true, id: r.id, no: refNo(r.id), status: T.st, label: nm, pc_only: po };
 }
 /* 메모 붙이기(list_note): 본문 끝에 "메모(12-18 14:20 본부1팀): …" 한 줄. 상태는 그대로 */
 async function itemNote(env, b, pc, now) {
@@ -1471,7 +1500,7 @@ async function itemNote(env, b, pc, now) {
      act: up·down·top·pos(끌어 옮기기, pos=같은 묶음 안 1부터) / later·now(나중에·지금 할 일로) / date(날짜 바꾸기 {day,time}, [153]) / out(빼기) / note(메모) / restart(다시 시작) / stop(즉시 멈춤 = 그 팀) / answer(결정 답)
    - 화면 op 'item-find' {q}: 옛 번호 찾기(끝난 옛 지시·보관함 줄까지). 읽기만. */
 const ITEM_DONE_MAX = 200, ITEM_STALL_MS = 30 * 60 * 1000;
-const ITEM_SEL = 'id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, answer_note, answer_ts, touch_ts, kind, parent, test';
+const ITEM_SEL = 'pc_only, id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, answer_note, answer_ts, touch_ts, kind, parent, test';
 function itemTitle(x) { return x.title || textTitle(x.text); }
 function itemBody(x) {
   if (x.body != null) return String(x.body);
@@ -1505,6 +1534,7 @@ async function itemsList(env, now, locks, teamLast) {
       steps: stepsOf(x.steps), stall: s.k === 'doing' && !!last && now - last > ITEM_STALL_MS,
       decide: dj, answer: x.answer || '', answer_note: x.answer_note || '', answer_ts: x.answer_ts || null,
       kind: x.kind || '', parent: x.parent || '', test: !!x.test,
+      pc_only: x.pc_only || '', pc_only_label: pcOnlyLabel(x.pc_only), /* [159] */
       start: x.status === 'sent' && x.later && starts[x.id] ? starts[x.id] : null
     });
   }
@@ -1541,9 +1571,19 @@ async function itemAct(env, b) {
   if (!(await itemsOn(env))) return { ok: false, error: '한 목록이 아직 꺼져 있습니다' };
   await ordEnsure(env);
   const id = num(b.id), act = String(b.act || ''), now = Date.now();
-  const cur = id ? await env.DB.prepare('SELECT id, text, title, body, status, pc, team, later, decide_json, test FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
+  const cur = id ? await env.DB.prepare('SELECT id, text, title, body, status, pc, team, later, decide_json, test, pc_only FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
   if (!cur || cur.status === 'moved') return { ok: false, error: '그 번호가 없습니다' };
   const no = refNo(id), note = clean(b.note, 200);
+  /* [159] 컴퓨터 전용 고르기 {pc: ''|'home'|'office'} */
+  if (act === 'pconly') {
+    const v = pcOnlyKey(b.pc);
+    if (v === undefined) return { ok: false, error: '컴퓨터는 없음·집 컴·사무실 컴 중 하나입니다' };
+    if ((cur.pc_only || '') === v) return { ok: true, id: id, pc_only: v };
+    const u = await pcOnlySet(env, cur, v, now);
+    if (!u.ok) return u;
+    await chatAdd(env, 'me', id, no + (v ? ' ' + pcOnlyLabel(v) + '으로 정함 — 그 컴퓨터만 가져가요' : ' 컴퓨터 전용 표시 지움 — 아무 컴퓨터나 가져가요'), '', cur.test);
+    return { ok: true, id: id, pc_only: v };
+  }
   if (['up', 'down', 'top', 'pos'].indexOf(act) >= 0) return await itemMove(env, cur, act, num(b.pos));
   /* [153] 날짜 바꾸기 {day:'YYYY-MM-DD'|''(날짜 미정), time:'HH:MM'|''} — 일정 칸 줄을 고친다(schedSetDate). 이미 지난 시각이면 지금 할 일 맨 앞으로 */
   let dateMsg = '';
@@ -1979,7 +2019,8 @@ async function claimNext(env, pc, now, team) {
   try {
     if (on && (await progCount(env, team)) >= TEAM_MAX_PROG) return null;
     /* ①·③ 기다리던 지시(잠금·앞 지시 결과 때문) 중 막힘이 풀린 것 */
-    const ws = ((await env.DB.prepare("SELECT id, team, wait_on FROM agent_inbox WHERE status = 'wait' AND wait_on IS NOT NULL " + ORD_BY + ' LIMIT 20').all()).results) || [];
+    /* [159] 다른 컴퓨터 전용 항목은 건너뛴다(그 항목이 맨 앞이어도 다음 항목) */
+    const ws = ((await env.DB.prepare("SELECT id, team, wait_on FROM agent_inbox WHERE status = 'wait' AND wait_on IS NOT NULL " + pcOnlySql(pc) + ORD_BY + ' LIMIT 20').all()).results) || [];
     let locks = null, ready = [];
     if (ws.length) {
       locks = await lockList(env, now);
@@ -1992,7 +2033,7 @@ async function claimNext(env, pc, now, team) {
     };
     for (const x of ready) if (rowTeam(x) === team) { const r = await resume(x); if (r) return r; }
     /* ② 대기(대표님이 바꾼 순서 ord → id) */
-    const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs', now: now })).row;
+    const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(pc) + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs', now: now })).row;
     if (r) {
       /* 다시 시작한 지시는 글 앞에 안내를 붙여 넘긴다(채널 코드는 그대로) */
       if (r.rs) r.text = (on ? RESTART_NOTE_ON : RESTART_NOTE) + '\n' + r.text;
@@ -2008,7 +2049,7 @@ async function claimNext(env, pc, now, team) {
     }
     return null;
   } catch (e) {
-    return (await itemSet(env, null, 'taken', 'claim', { on: false, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' ORDER BY id LIMIT 1", set: { pc: pc, taken_ts: now }, ret: 'id, text, ts, test', now: now })).row || null;
+    return (await itemSet(env, null, 'taken', 'claim', { on: false, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + pcOnlySql(pc) + "ORDER BY id LIMIT 1", set: { pc: pc, taken_ts: now }, ret: 'id, text, ts, test', now: now })).row || null;
   }
 }
 /* ===== 다시 시작([127] 대표님 추가 요청): 멈춘 지시를 다시 '보냄'(맨 앞)으로 되돌린다 =====
@@ -3393,6 +3434,10 @@ button.it-gh{min-height:52px;cursor:pointer}
 .it-memo{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .it-note{flex:1 1 220px;min-width:0;min-height:48px;border:2px solid #64748b;border-radius:10px;padding:10px 12px;font-size:16px;background:#fff;color:#0f172a}
 .it-pend{font-size:15px;font-weight:800;color:#312e81;margin-top:6px}
+.it-pco{font-size:14px;font-weight:800;color:#7c2d12;background:#ffedd5;border:1px solid #fdba74;border-radius:6px;padding:0 8px;line-height:22px;white-space:nowrap}
+.it-pcw{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+.it-pcw>span{flex:1 0 100%;font-size:15px;font-weight:800;color:#334155}
+.it-b.pc-on,.it-b.pc-on:disabled{background:#7c2d12;border-color:#7c2d12;color:#fff;opacity:1}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){
 body{padding:10px}
@@ -4523,7 +4568,7 @@ function renderInbox(arr){
    버튼은 모두 op 'item' {id, act} → 서버 itemSet 한 길. 끝나면 다시 읽는다 */
 var IT_GROUPS=[['doing','진행 중','#1d4ed8','시작한 일은 순서를 바꿀 수 없어요'],['stop','멈춤','#b45309','다시 시작을 누르면 대기 맨 위로 가서 이어서 해요'],['decide','결정 필요','#c2410c','맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'],['next','다음 단계 대기','#7e22ce','앞 일이 끝나면 저절로 시작해요'],['todo','지금 할 일','#475569','위에서부터 차례로 가져가요. ▲▼ 버튼이나 ≡ 를 끌어서 순서를 바꿔요'],['resv','예약','#0e7490','가까운 날짜부터. 날짜가 되면 저절로 지금 할 일 맨 앞으로 가요'],['done','끝난 일','#15803d','']];
 var IT_ST={doing:'doing',stop:'stop',decide:'decide',next:'wait',todo:'tw'};
-var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DATE={},IT_DV={},IT_DONE_N=20,IT_Q='';
+var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DATE={},IT_DV={},IT_PCO={},IT_DONE_N=20,IT_Q='';
 /* [158] 끝난 일 칸 접힘·펼침은 이 기기에 기억(기본 접힘) — 새로고침·자동 새로고침 뒤에도 그대로 */
 var IT_DONE_OPEN=(function(){try{return localStorage.getItem('itDoneOpen')==='1';}catch(e){return false;}})();
 function itNo(x){return x.id>=134?'['+x.id+']':'#'+x.id;}
@@ -4623,6 +4668,7 @@ function itemRow(x,now){
   var b=el('span','ib-st '+(rv?'rv':k==='done'?(x.end==='done'?'done':'end'):(IT_ST[k]||'tw')));if(k==='doing')b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(rv?'예약':x.label||''));meta.appendChild(b);
   if(x.test)meta.appendChild(testTag());
   if(k==='todo'&&x.q)meta.appendChild(el('span','ib-q',x.q+'번째'));
+  if(x.pc_only_label&&k!=='done')meta.appendChild(el('span','it-pco',x.pc_only_label));  /* [159] */
   if(x.stall)meta.appendChild(el('span','it-stall','멈춤 의심'));
   if(k==='doing'){if(x.team_label)meta.appendChild(el('span','ib-pc',x.team_label+(x.pc?' · '+x.pc:'')+'에서 하는 중'));var sp=x.taken_ts?span(now-Number(x.taken_ts)):'';meta.appendChild(el('span',null,sp?sp+'째':'방금 시작'));}
   else if(k==='done')meta.appendChild(el('span',null,kst(x.done_ts||x.ts)+' 끝남'));
@@ -4644,21 +4690,25 @@ function itemRow(x,now){
   var acts=el('div','it-acts'),bs=[],nm=itNo(x)+' '+(x.title||'');
   var B=function(t,cls,fn,lab,off){var bt=el('button','it-b'+(cls?' '+cls:''),t);bt.type='button';if(lab)bt.setAttribute('aria-label',lab);bt.disabled=!!IT_BUSY[x.id]||!!off;bt.onclick=fn;acts.appendChild(bt);bs.push(bt);return bt;};
   var go=function(act,extra,ask){itPost(x,act,extra||{},bs,ask);};
+  /* [159] 컴퓨터 전용 고르기(펼침): 아무 컴퓨터 / 집 컴만 / 사무실 컴만 */
+  var pcB=function(){var pb=B(IT_PCO[x.id]?'컴퓨터 닫기':'컴퓨터','tg',function(){IT_PCO[x.id]=!IT_PCO[x.id];renderItems(IB_LAST);},nm+' 가져갈 컴퓨터 정하기');pb.setAttribute('aria-expanded',IT_PCO[x.id]?'true':'false');};
   if(rv){
     /* [150] 예약 칸: 지금 할 일로(맨 앞)·날짜 바꾸기([153])·빼기·메모 */
     B('지금 할 일로','go',function(){go('now');},nm+' 지금 할 일 맨 앞으로');
     var db=B(IT_DATE[x.id]?'날짜 닫기':'날짜 바꾸기','tg',function(){IT_DATE[x.id]=!IT_DATE[x.id];renderItems(IB_LAST);});db.setAttribute('aria-expanded',IT_DATE[x.id]?'true':'false');
     B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
     B(IT_MEMO[x.id]?'메모 닫기':'메모','tg',function(){IT_MEMO[x.id]=!IT_MEMO[x.id];renderItems(IB_LAST);});
+    pcB();
   }else if(k==='todo'){
     if(!IT_Q&&x._n>1){B('▲','mv',function(){go('up');},nm+' 한 칸 위로',x._i===0);B('▼','mv',function(){go('down');},nm+' 한 칸 아래로',x._i===x._n-1);B('맨 위로','',function(){go('top');},'',x._i===0);}
     B('나중에','',function(){go('later');},nm+' 나중에(예약 칸으로)');
     B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
     B(IT_MEMO[x.id]?'메모 닫기':'메모','tg',function(){IT_MEMO[x.id]=!IT_MEMO[x.id];renderItems(IB_LAST);});
-  }else if(k==='next')B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
+    pcB();
+  }else if(k==='next'){B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});pcB();}
   else if(k==='doing'){var tn=IB_LAST.filter(function(z){return z.k==='doing'&&z.team===x.team;}).length;
     B('즉시 멈춤','stop',function(){go('stop',{},(x.team_label||'본부팀')+'이 하던 일을 지금 멈출까요?\n이 팀이 하던 일 '+tn+'건이 모두 멈춤으로 바뀝니다. 다시 시작을 누르면 이어서 합니다.');});}
-  else if(k==='stop'){B('다시 시작','go',function(){go('restart',{},nm+'\n다시 시작할까요? 대기 맨 위로 가서 본부팀이 이어서 합니다.');});B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});}
+  else if(k==='stop'){B('다시 시작','go',function(){go('restart',{},nm+'\n다시 시작할까요? 대기 맨 위로 가서 본부팀이 이어서 합니다.');});B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});pcB();}
   /* 내용(본문)은 접어 두고 버튼 줄 끝의 '내용 보기'로 */
   var op=!!IT_OPEN[x.id];
   if(x.body&&k!=='done'){var tg=B(op?'▲ 내용 접기':'▼ 내용 보기','tg',function(){IT_OPEN[x.id]=!op;renderItems(IB_LAST);});tg.disabled=false;tg.setAttribute('aria-expanded',op?'true':'false');}
@@ -4666,6 +4716,13 @@ function itemRow(x,now){
   if(op&&x.body&&k!=='done')m.appendChild(el('div','it-body',x.body));
   if(IT_BUSY[x.id])m.appendChild(el('div','it-pend','바꾸는 중…'));
   if(rv&&IT_DATE[x.id])m.appendChild(itDatePick(x,now));
+  if(IT_PCO[x.id]&&k!=='doing'&&k!=='done'&&k!=='decide'){
+    var pw=el('div','it-pcw');pw.appendChild(el('span',null,'이 일을 가져갈 컴퓨터'));
+    [['','아무 컴퓨터'],['home','집 컴만'],['office','사무실 컴만']].forEach(function(o){var on=(x.pc_only||'')===o[0];
+      var pbt=el('button','it-b'+(on?' pc-on':' tg'),o[1]);pbt.type='button';pbt.setAttribute('aria-pressed',on?'true':'false');pbt.disabled=on||!!IT_BUSY[x.id];
+      pbt.onclick=function(){itPost(x,'pconly',{pc:o[0]},[pbt],'',function(){IT_PCO[x.id]=false;});};pw.appendChild(pbt);});
+    m.appendChild(pw);
+  }
   if(k==='todo'&&IT_MEMO[x.id]){
     var mm=el('div','it-memo'),nt=el('input','it-note');nt.type='text';nt.maxLength=200;nt.placeholder='메모 예: 이번 주 안에, 글은 짧게';nt.setAttribute('aria-label',itNo(x)+' 메모');nt.value=IT_NOTE[x.id]||'';
     var sv=el('button','it-b','메모 붙이기');sv.type='button';sv.disabled=!nt.value.trim();
