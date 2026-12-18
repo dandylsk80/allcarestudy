@@ -3221,6 +3221,7 @@ button,input,textarea{font-family:inherit}
 .ag-card .tm-scn{position:relative;height:auto;aspect-ratio:4/3}
 .tm-scn.down svg{filter:brightness(.95)}  /* [155] 꺼짐도 컬러 그대로(흑백·옅게 없앰) */
 .tm-cl.tm-tmp{position:absolute;left:0;top:0;right:0;bottom:0;width:auto;height:auto}
+.tm-cl .tm-fb{position:absolute;left:0;top:0;width:100%;height:100%;display:block;background:#e2e8f0}.tm-cl .tm-fb svg{display:block;width:100%;height:100%;border-radius:0;background:none}  /* [160] 사진 없는 팀의 영상 칸 밑그림(영상이 돌면 위에 덮임) */
 .tm-cl{display:block;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:#cbd5e1}
 .tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 30%}
 /* 지시 #71: 카드 띠는 사진 원본 비율 4:3 그대로(확대·자르기 없음). 사진도 4:3(1104×828)으로 올린다 */
@@ -3753,7 +3754,7 @@ function tmSvg(a,on,mini){
 }
 /* 같은 상태면 만든 글을 다시 쓰고, --t 로 움직임 위치를 시계에 맞춘다(다시 그려도 처음부터 다시 시작하지 않음) */
 /* 지시 #71: 4:3 사진(1104×828)에서 얼굴 가운데 위치(가로·세로 비율). 접힌 줄 동그라미만 이 값으로 맞춘다 */
-var TM_FACE={main:[.58,.29],bonbu2:[.58,.29],planner:[.5,.26,2],design:[.58,.29],analyst:[.545,.3],marketing:[.62,.29],scout:[.53,.23,2.2],qa:[.61,.155,3.75],secretary:[.51,.21,2]};  /* [가로,세로,배율(없으면 1.5)]. 검수팀은 전신 사진이라 2.5배 더(3.75), 기획·스킬은 머리가 사진 위 끝에 붙어 1.5배로는 얼굴이 위로 쏠려서 2·2.2. 비서실장(지시 #87)은 허리 위 사진이라 2배 */
+var TM_FACE={main:[.58,.29],bonbu2:[.6,.21,2.5],planner:[.5,.26,2],design:[.58,.29],analyst:[.545,.3],marketing:[.62,.29],scout:[.53,.23,2.2],qa:[.61,.155,3.75],secretary:[.51,.21,2]};  /* [가로,세로,배율(없으면 1.5)]. 검수팀은 전신 사진이라 2.5배 더(3.75), 본부2팀은 사장님 사진이 영상 첫 장면(전신)이라 TV_FACE 와 같은 값([160]), 기획·스킬은 머리가 사진 위 끝에 붙어 1.5배로는 얼굴이 위로 쏠려서 2·2.2. 비서실장(지시 #87)은 허리 위 사진이라 2배 */
 /* 비서실장(지시 #86 [115]): 사진이 오기 전까지 수첩+시계 그림 얼굴. 사장님 사진을 올리면 loadOwnPhotos 가 덮어쓴다(그때 TM_FACE.secretary 에 얼굴 위치를 넣는다) */
 var SEC_ICON='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" fill="#fbe7b5"/><g transform="translate(76 56) scale(1.32)"><rect x="-22" y="-30" width="44" height="58" rx="6" fill="#854d0e"/><rect x="-16" y="-24" width="34" height="46" rx="3" fill="#fff"/><path d="M-10 -13h20M-10 -3h20M-10 7h11" stroke="#854d0e" stroke-width="3.4" stroke-linecap="round"/><path d="M7 -30v15l4.5-3.5 4.5 3.5v-15z" fill="#dc2626"/><circle cx="19" cy="20" r="13" fill="#fff" stroke="#854d0e" stroke-width="4"/><path d="M19 12.5v8l5.5 3.5" fill="none" stroke="#854d0e" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>');
 if(!TEAM_PHOTOS.secretary)TEAM_PHOTOS.secretary=SEC_ICON;
@@ -3765,7 +3766,9 @@ function tmPhoto(a,on,mini,down){
   s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
   if(mini&&TEAM_PHOTOS[a]&&!OWN_PH[a]&&!TV_POSTER[a]&&TEAM_PHOTOS[a]!==SEC_ICON)s.className+=' def';  /* [149 보정] 사장님 사진이 오기 전 기본 사진(정사각형): 얼굴 위치 값은 사장님 사진용이라 쓰지 않고 위쪽 가운데로 */
   var F=faceOf(a);if(mini&&F){s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);if(F[2])s.style.setProperty('--z',F[2]);}
-  var cl=el('span','tm-cl');if(TEAM_PHOTOS[a]){var im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);}s.appendChild(cl);  /* [137] 사진 없이 영상만 있는 팀도 일하는 중엔 이 틀(영상) */
+  var cl=el('span','tm-cl');if(TEAM_PHOTOS[a]){var im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);}
+  else{var fb=el('span','tm-fb');fb.innerHTML=TM_CACHE[a+'|fb|'+(on?1:0)+'|'+(mini?1:0)]||(TM_CACHE[a+'|fb|'+(on?1:0)+'|'+(mini?1:0)]=tmSvg(COLORS[a]?a:'',on,mini));cl.appendChild(fb);}  /* [160] 사진 없이 영상만 있는 팀: 영상이 돌기 전(휴대폰 저전력·자동 재생 막힘)엔 빈 회색 대신 그림 */
+  s.appendChild(cl);  /* [137] 사진 없이 영상만 있는 팀도 일하는 중엔 이 틀(영상) */
   var bd=el('span','tm-bd');
   if(on){if(!mini)bd.appendChild(document.createTextNode('작업 중'));var dt=el('span','tm-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));bd.appendChild(dt);}
   else bd.appendChild(document.createTextNode(down?'꺼짐':mini?'Zz':'쉬는 중 Zzz'));
@@ -3831,17 +3834,28 @@ function tvPoster(a){
   try{var sv=localStorage.getItem(key);if(sv&&sv.indexOf('data:image/')===0){put(sv);return;}}catch(e){}
   if(lowData())return;
   var v=document.createElement('video');v.muted=true;v.defaultMuted=true;v.setAttribute('muted','');v.playsInline=true;v.setAttribute('playsinline','');v.preload='auto';
-  var done=false,grab=function(){if(done||v.readyState<2||!v.videoWidth)return;done=true;
-    try{var c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);var d=c.toDataURL('image/jpeg',.86);
-      if(d.length>1000){try{localStorage.setItem(key,d);}catch(e){}put(d);}}catch(e){}
-    try{v.pause();v.removeAttribute('src');v.load();}catch(e){}drop();};
+  var done=false,tries=0,grab=function(){if(done||v.readyState<2||!v.videoWidth)return;
+    try{var c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;var g=c.getContext('2d');g.drawImage(v,0,0);
+      /* [160] 아이폰은 첫 장면이 그려지기 전에 까만(빈) 그림을 줄 때가 있다 → 까맣거나 비면 다음 장면에서 다시(최대 8번). 까만 그림을 보관해 두면 계속 까맣게 보임 */
+      var px=g.getImageData(0,0,c.width,c.height).data,sum=0,n=0;for(var i=0;i<px.length;i+=4*97){sum+=px[i]+px[i+1]+px[i+2];n++;}
+      if(n&&sum/n<24&&++tries<8)return;
+      done=true;var d=c.toDataURL('image/jpeg',.86);
+      if(d.length>1000){try{localStorage.setItem(key,d);}catch(e){}put(d);}}catch(e){done=true;}
+    v._want=false;try{v.pause();v.removeAttribute('src');v.load();}catch(e){}drop();};
   v.setAttribute('aria-hidden','true');v.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
   var drop=function(){if(v.parentNode)v.parentNode.removeChild(v);};
-  v.addEventListener('loadeddata',grab);v.addEventListener('playing',function(){setTimeout(grab,60);});v.addEventListener('error',function(){done=true;drop();});
-  v.src=src;if(document.body)document.body.appendChild(v);try{var r=v.play();if(r&&r.catch)r.catch(function(){});}catch(e){}
+  v.addEventListener('loadeddata',grab);v.addEventListener('playing',function(){setTimeout(grab,60);});v.addEventListener('timeupdate',grab);v.addEventListener('error',function(){done=true;v._want=false;drop();});
+  v._want=true;v._pg=1;v.src=src;if(document.body)document.body.appendChild(v);tvPlay(v);
 }
+/* [160] 자동 재생이 막힌 휴대폰(아이폰 저전력 모드 등 — 소리 없는 영상도 누르기 전엔 못 틂): 막히면 화면을 처음 누를 때 다시 튼다(누른 순간엔 허락됨) */
+var TV_WAIT=[],TV_WOK=false;
+function tvPlay(v){var r;try{r=v.play();}catch(e){tvWake(v);return;}if(r&&r.catch)r.catch(function(e){if(!e||e.name!=='AbortError')tvWake(v);});}
+function tvWake(v){if(TV_WAIT.indexOf(v)<0)TV_WAIT.push(v);if(TV_WOK)return;TV_WOK=true;
+  var ev=['touchend','click','keydown'],go=function(){TV_WOK=false;ev.forEach(function(t){document.removeEventListener(t,go,true);});
+    var l=TV_WAIT;TV_WAIT=[];l.forEach(function(x){if(x._want&&x.paused&&(x.isConnected||x._pg))tvPlay(x);});};
+  ev.forEach(function(t){document.addEventListener(t,go,true);});}
 /* 다시 그릴 때 떼었다 붙인 영상은 브라우저가 멈추므로 이어서 재생 */
-function tvKick(p){var v=p.querySelector('video');if(!v||!v._want)return;setTimeout(function(){if(v._want&&v.paused&&v.isConnected){var r=v.play();if(r&&r.catch)r.catch(function(){});}},0);}
+function tvKick(p){var v=p.querySelector('video');if(!v||!v._want)return;setTimeout(function(){if(v._want&&v.paused&&v.isConnected)tvPlay(v);},0);}
 /* ---- 카드 인사(목소리): "안녕하세요, ○○입니다" + 지금 하는 일(쉬는 중이면 마지막 일) + 몇 분째. 16초 안 ---- */
 var HI={k:null,end:null,t:0,ac:null,src:null},TTS_SRV=true,HI_MAX=16;
 /* [137 보정] 제목 → 말하기 좋은 짧은 말. 앞의 명령 투("git pull 하고,")·번호·옛 번호·괄호·파일 이름은 빼고,
@@ -4106,7 +4120,7 @@ function hello(k){
   /* 영상: 처음부터(일하는 중이면 돌던 영상을 되감고, 쉬는 중이면 말하는 동안만 꺼내 튼다). 데이터 접속이면 목소리만 */
   HI.v=tvSrc(k)&&!lowData()?tvGet(k):null;
   var w=hiCard(k);if(w)hiAttach(w,true);
-  if(HI.v){HI.v._want=true;try{HI.v.currentTime=0;}catch(e){}var pr=HI.v.play();if(pr&&pr.catch)pr.catch(function(){});}
+  if(HI.v){HI.v._want=true;try{HI.v.currentTime=0;}catch(e){}tvPlay(HI.v);}
   /* 끝낼 때는 그때 화면에 있는 카드를 다시 찾아 되돌린다(말하는 중에 자동 새로고침이 카드를 새로 그렸을 수 있음) */
   HI.end=function(){var v=HI.v;HI.v=null;
     document.querySelectorAll('.tm-say').forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x);});
