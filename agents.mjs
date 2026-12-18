@@ -32,6 +32,16 @@ const PC_LABEL = { home: '집 컴', office: '사무실 컴' };
 export const INBOX_STATUS = { sent: '대기', taken: '받음', wait: '대기(앞 일 뒤)', answered: '답함', doing: '진행 중', done: '끝', decide: '결정 필요', cancel: '취소', stop: '멈춤', moved: '옮김' }; /* [132] stop·moved 는 스위치(items-on)가 켜진 뒤에만 생긴다 */
 const CHAT_MAX_TEXT = 500, CHAT_KEEP = 2000;
 const FILE_MAX_B64 = 1900000; /* 결정 시안 사진 한 장(base64) 최대 — D1 한 칸 2MB 아래 */
+/* [163] 지시에 붙이는 사진: 한 지시 4장까지, 한 장은 결정 시안과 같은 한도(FILE_MAX_B64). 화면이 긴 변 1600px·JPEG 로 줄여 1.4MB 아래로 올린다.
+   먼저 op 'upimg' 로 한 장씩 올리면 agent_file.inbox_id = -1(아직 지시 없음)로 두고, op 'send' 의 files 로 지시에 묶는다(inbox_id = 지시 번호, agent_inbox.att = 번호 목록 JSON).
+   하루 넘게 안 묶인 사진은 다음 올리기 때 지운다. 채널은 ev 'inbox-file' 로 한 장씩 받아 로컬 파일로 둔다 */
+const INBOX_IMG_MAX = 4, IMG_PENDING = -1, IMG_PENDING_HOUR_MAX = 40;
+function attOf(s) { let a = []; try { a = JSON.parse(s || '[]'); } catch (e) { a = []; } return (Array.isArray(a) ? a : []).map(num).filter(Boolean).slice(0, INBOX_IMG_MAX); }
+/* base64 앞머리로 실제 형식 확인(이름표만 바꾼 파일 막기) */
+function imgHeadOk(mime, data) {
+  let h = ''; try { h = atob(String(data).slice(0, 16)); } catch (e) { return false; }
+  return mime === 'image/jpeg' ? h.charCodeAt(0) === 0xff && h.charCodeAt(1) === 0xd8 : mime === 'image/png' ? h.slice(1, 4) === 'PNG' : mime === 'image/webp' ? h.slice(0, 4) === 'RIFF' && h.slice(8, 12) === 'WEBP' : false;
+}
 const TPHOTO_MAX_B64 = 400000; /* 팀 사진 한 장(base64) 최대 — 지시 #67 화질. 원본 약 290KB 까지 */
 /* [137] 팀 카드 영상(mp4, 사장님이 자르고 반복 처리한 것 그대로) — D1 한 칸 2MB 아래라 원본 약 1.4MB 까지. 올리기는 sites-tools/agentlog/team-video.mjs */
 const TVIDEO_MAX_B64 = 1900000;
@@ -324,6 +334,14 @@ async function handleLog(request, env) {
     if (iid) { const cur = await env.DB.prepare('SELECT pc FROM agent_inbox WHERE id = ?1').bind(iid).first(); if (!cur || cur.pc !== pc) return J({ ok: false, error: 'inbox' }, 409); }
     const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, ?2, ?3, ?4) RETURNING id').bind(now, iid, mime, data).first();
     return J(mvNote(b, { ok: true, id: r && r.id }));
+  }
+  /* [163] 지시에 붙은 사진 한 장 내려받기(채널이 지시를 받을 때). 그 지시에 묶인 사진만 */
+  if (b.ev === 'inbox-file') {
+    const iid = num(b.inbox_id), fid = num(b.id);
+    if (!iid || !fid) return J({ ok: false, error: 'id' }, 400);
+    const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1 AND inbox_id = ?2').bind(fid, iid).first();
+    if (!f || !/^image\/(jpeg|png|webp)$/.test(String(f.mime))) return J({ ok: false, error: '사진이 없습니다' }, 404);
+    return J({ ok: true, mime: f.mime, data: f.data });
   }
   /* 팀 카드 사진 바꾸기(지시 #45) — 사장님이 준 사진은 공개 HTML 에 넣지 않고 D1 에만, 비밀번호 로그인 뒤에만 내려준다 */
   if (b.ev === 'team-photo') {
@@ -831,7 +849,9 @@ async function ordEnsure(env) {
     /* [132] 한 목록: 제목·본문·옛 번호("#101,[128]")·종류(order|task|decide)·하위 결정의 위 항목(132-D1 → 132)·나중에·맡을 담당·마지막으로 손댄 시각·옮겨 간 새 번호·끝난 종류(done|cancel|out|hold)·어디서 왔나(web|sec|team|migrate) */
     ['title', 'TEXT'], ['body', 'TEXT'], ['old_refs', 'TEXT'], ['kind', 'TEXT'], ['parent', 'TEXT'], ['later', 'INTEGER'], ['owner', 'TEXT'], ['touch_ts', 'INTEGER'], ['moved_to', 'INTEGER'], ['end_kind', 'TEXT'], ['src', 'TEXT'],
     /* [159] 컴퓨터 전용: '' | 'home'(집 컴) | 'office'(사무실 컴) — 그 컴퓨터 채널만 가져간다 */
-    ['pc_only', 'TEXT']]);
+    ['pc_only', 'TEXT'],
+    /* [163] 지시에 붙인 사진 번호 목록(JSON, agent_file.id) */
+    ['att', 'TEXT']]);
   await add('agent_log', await has('agent_log'), [['team', 'TEXT']]);
   try { await env.DB.prepare('CREATE TABLE IF NOT EXISTS agent_lock (k TEXT PRIMARY KEY, kind TEXT NOT NULL, team TEXT NOT NULL, pc TEXT, inbox_id INTEGER, label TEXT, files TEXT, ts INTEGER NOT NULL, exp INTEGER NOT NULL)').run(); } catch (e) {}
   ORD_READY = true;
@@ -1515,7 +1535,7 @@ async function itemNote(env, b, pc, now) {
      act: up·down·top·pos(끌어 옮기기, pos=같은 묶음 안 1부터) / later·now(나중에·지금 할 일로) / date(날짜 바꾸기 {day,time}, [153]) / out(빼기) / note(메모) / restart(다시 시작) / stop(즉시 멈춤 = 그 팀) / answer(결정 답)
    - 화면 op 'item-find' {q}: 옛 번호 찾기(끝난 옛 지시·보관함 줄까지). 읽기만. */
 const ITEM_DONE_MAX = 200, ITEM_STALL_MS = 30 * 60 * 1000;
-const ITEM_SEL = 'pc_only, id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, answer_note, answer_ts, touch_ts, kind, parent, test';
+const ITEM_SEL = 'pc_only, id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, answer_note, answer_ts, touch_ts, kind, parent, test, att';
 function itemTitle(x) { return x.title || textTitle(x.text); }
 function itemBody(x) {
   if (x.body != null) return String(x.body);
@@ -1550,6 +1570,7 @@ async function itemsList(env, now, locks, teamLast) {
       decide: dj, answer: x.answer || '', answer_note: x.answer_note || '', answer_ts: x.answer_ts || null,
       kind: x.kind || '', parent: x.parent || '', test: !!x.test,
       pc_only: x.pc_only || '', pc_only_label: pcOnlyLabel(x.pc_only), /* [159] */
+      att: attOf(x.att), /* [163] 붙인 사진 번호 */
       start: x.status === 'sent' && x.later && starts[x.id] ? starts[x.id] : null
     });
   }
@@ -2042,17 +2063,18 @@ async function claimNext(env, pc, now, team) {
       for (const x of ws) if (!(await waitWhy(env, x.id, parseWo(x.wait_on), locks))) ready.push(x);
     }
     const resume = async function (x) {
-      const r = (await itemSet(env, x.id, 'taken', 'claim', { on: on, claim: true, team: team, from: ['wait'], set: { pc: pc, taken_ts: now, team: team, wait_on: null, result: null }, ret: 'id, text, ts, test', now: now })).row;
-      if (r) { r.resume = 1; r.from_team = rowTeam(x); }
+      const r = (await itemSet(env, x.id, 'taken', 'claim', { on: on, claim: true, team: team, from: ['wait'], set: { pc: pc, taken_ts: now, team: team, wait_on: null, result: null }, ret: 'id, text, ts, test, att', now: now })).row;
+      if (r) { r.resume = 1; r.from_team = rowTeam(x); r.att = attOf(r.att); if (!r.att.length) delete r.att; }
       return r;
     };
     for (const x of ready) if (rowTeam(x) === team) { const r = await resume(x); if (r) return r; }
     /* ② 대기(대표님이 바꾼 순서 ord → id) */
-    const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(pc) + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs', now: now })).row;
+    const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(pc) + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs, att', now: now })).row;
     if (r) {
       /* 다시 시작한 지시는 글 앞에 안내를 붙여 넘긴다(채널 코드는 그대로) */
       if (r.rs) r.text = (on ? RESTART_NOTE_ON : RESTART_NOTE) + '\n' + r.text;
       delete r.rs;
+      r.att = attOf(r.att); if (!r.att.length) delete r.att;
       return r;
     }
     /* ③ 다른 팀의 막힘 풀린 지시 — 그 팀이 10분 넘게 자리에 없을 때만 넘겨받는다 */
@@ -2584,7 +2606,7 @@ export async function agentsData(env) {
   if (tr) { try { tasks = JSON.parse(tr.v); } catch (e) {} tasksTs = tr.ts; tasksPc = PC_LABEL[tr.pc] || tr.pc; }
   await ordEnsure(env);
   /* [132] 옮겨진 옛 행(moved)은 안 보인다 */
-  const ir = await env.DB.prepare("SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test, decide_json, answer, answer_note, answer_ts, team, wait_on, steps FROM agent_inbox WHERE status != 'moved' ORDER BY id DESC LIMIT 20").all();
+  const ir = await env.DB.prepare("SELECT id, ts, text, status, pc, taken_ts, done_ts, result, test, decide_json, answer, answer_note, answer_ts, team, wait_on, steps, att FROM agent_inbox WHERE status != 'moved' ORDER BY id DESC LIMIT 20").all();
   /* 대기 순서: 아직 안 가져간 지시(sent)를 오래된 것부터 1, 2, 3… (컴퓨터는 이 순서대로 한 건씩 가져간다) */
   /* [127] 대표님이 바꾼 순서(ord)를 따른다 */
   const qpos = {}; (await queueRows(env)).filter(function (r) { return r.status === 'sent'; }).forEach(function (r, i) { qpos[r.id] = i + 1; });
@@ -2598,7 +2620,7 @@ export async function agentsData(env) {
     /* 기다리는 이유: 잠금·앞 지시 때문에 기다리는 지시는 지금 잠금으로 매번 새로 계산(풀렸으면 '곧 다시 시작') */
     let why = '';
     if (r.status === 'wait' && r.wait_on) { try { why = (await waitWhy(env, r.id, parseWo(r.wait_on), locks)) || '막힘이 풀렸어요. 곧 다시 시작합니다'; } catch (e) {} }
-    inbox.push({ decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', team: r.pc ? t : '', team_label: r.pc ? teamLabel(t) : '', wait_why: why, taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test, stopped: isStopped(r, ctls[t]), steps: stepsOf(r.steps) });
+    inbox.push({ decide: dj, answer: r.answer || '', answer_note: r.answer_note || '', answer_ts: r.answer_ts || null, q: qpos[r.id] || 0, id: r.id, ts: r.ts, text: r.text || '', status: r.status, status_label: INBOX_STATUS[r.status] || r.status, pc: r.pc ? (PC_LABEL[r.pc] || r.pc) : '', team: r.pc ? t : '', team_label: r.pc ? teamLabel(t) : '', wait_why: why, taken_ts: r.taken_ts, done_ts: r.done_ts, result: r.result || '', test: !!r.test, stopped: isStopped(r, ctls[t]), steps: stepsOf(r.steps), att: attOf(r.att) });
   }
   const chat = await chatRows(env, null);
   const hr = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k LIKE 'hb-%' OR k LIKE 'thb-%' OR k LIKE 'tsb-%' OR k LIKE 'busy-%' OR k LIKE 'tphoto-%' OR k LIKE 'tvideo-%'").all();
@@ -2768,18 +2790,49 @@ export async function agentsRoute(request, env, path) {
       if (!pw || !same(b.pw, pw)) return J({ ok: false });
       if (!env.DB) return J({ ok: false, error: 'no DB' });
       /* 지시 보내기: 글자만 받는다(500자). 아직 안 끝난 지시가 20건 넘으면 거절 */
+      /* [163] 지시에 붙일 사진 한 장 올리기 — 아직 지시가 없으니 inbox_id = -1 로 두고 번호만 돌려준다(보내기 때 files 로 묶음) */
+      if (b.op === 'upimg') {
+        const mime = String(b.mime || ''), data = String(b.data || '');
+        if (!/^image\/(jpeg|png|webp)$/.test(mime)) return J({ ok: false, error: 'JPG·PNG·WEBP 사진만 올릴 수 있습니다' });
+        if (!data || /[^A-Za-z0-9+\/=]/.test(data) || !imgHeadOk(mime, data)) return J({ ok: false, error: '사진 파일이 아닙니다' });
+        if (data.length > FILE_MAX_B64) return J({ ok: false, error: '사진이 너무 큽니다(한 장 1.4MB까지)' });
+        const now = Date.now();
+        const pn = await env.DB.prepare('SELECT COUNT(*) n FROM agent_file WHERE inbox_id = ?1 AND ts > ?2').bind(IMG_PENDING, now - 3600000).first();
+        if (pn && pn.n >= IMG_PENDING_HOUR_MAX) return J({ ok: false, error: '사진을 너무 많이 올렸습니다. 잠시 뒤 다시 해 주세요' });
+        try { await env.DB.prepare('DELETE FROM agent_file WHERE inbox_id = ?1 AND ts < ?2').bind(IMG_PENDING, now - 86400000).run(); } catch (e) {}
+        const r = await env.DB.prepare('INSERT INTO agent_file (ts, inbox_id, mime, data) VALUES (?1, ?2, ?3, ?4) RETURNING id').bind(now, IMG_PENDING, mime, data).first();
+        return J(r && r.id ? { ok: true, id: r.id } : { ok: false, error: '사진을 저장하지 못했습니다' });
+      }
       if (b.op === 'send') {
-        const text = String(b.text == null ? '' : b.text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim();
+        let text = String(b.text == null ? '' : b.text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').trim();
+        /* [163] 붙인 사진(upimg 로 받은 번호, 4장까지) */
+        const files = [];
+        (Array.isArray(b.files) ? b.files : []).forEach(function (x) { const id = num(x); if (id && files.indexOf(id) < 0) files.push(id); });
+        if (files.length > INBOX_IMG_MAX) return J({ ok: false, error: '사진은 ' + INBOX_IMG_MAX + '장까지 붙일 수 있습니다' });
+        const photoOnly = !text && files.length > 0;
+        if (photoOnly) text = '(글 없이 사진만 보냄)';
         if (!text) return J({ ok: false, error: '지시가 비어 있습니다' });
         if (text.length > INBOX_MAX_TEXT) return J({ ok: false, error: INBOX_MAX_TEXT + '자까지 보낼 수 있습니다' });
         /* [132-5] 켜진 뒤 버튼 글("[작업목록] [N] … → 지금 진행/나중에/빼기", "[결정] 작업목록 [N] … → X", "[결정] 지시 #N → X")은
-           새 항목을 만들지 않고 그 항목 상태를 바꾼다. 번호를 못 찾으면(null) 지금처럼 새 항목 */
-        const bt = await itemButton(env, text, 'web', 0);
-        if (bt) return J(bt);
+           새 항목을 만들지 않고 그 항목 상태를 바꾼다. 번호를 못 찾으면(null) 지금처럼 새 항목. 사진이 붙은 글은 늘 새 지시 */
+        if (!files.length) {
+          const bt = await itemButton(env, text, 'web', 0);
+          if (bt) return J(bt);
+        }
+        if (files.length) {
+          const ph = files.map(function (_, k) { return '?' + (k + 2); }).join(', ');
+          const fc = await env.DB.prepare('SELECT COUNT(*) n FROM agent_file WHERE inbox_id = ?1 AND id IN (' + ph + ')').bind(IMG_PENDING, ...files).first();
+          if (!fc || fc.n !== files.length) return J({ ok: false, error: '사진을 다시 붙여 주세요(올린 사진을 찾지 못했습니다)' });
+        }
         if ((await openCount(env)) >= INBOX_MAX_OPEN) return J({ ok: false, error: '끝나지 않은 지시가 너무 많습니다' });
-        const r = await env.DB.prepare("INSERT INTO agent_inbox (ts, text, status, test) VALUES (?1, ?2, 'sent', 0) RETURNING id").bind(Date.now(), text).first();
+        let r;
+        if (files.length) {
+          await ordEnsure(env);
+          r = await env.DB.prepare("INSERT INTO agent_inbox (ts, text, status, test, att) VALUES (?1, ?2, 'sent', 0, ?3) RETURNING id").bind(Date.now(), text, JSON.stringify(files)).first();
+          if (r && r.id) await env.DB.prepare('UPDATE agent_file SET inbox_id = ?1 WHERE inbox_id = ?2 AND id IN (' + files.map(function (_, k) { return '?' + (k + 3); }).join(', ') + ')').bind(r.id, IMG_PENDING, ...files).run();
+        } else r = await env.DB.prepare("INSERT INTO agent_inbox (ts, text, status, test) VALUES (?1, ?2, 'sent', 0) RETURNING id").bind(Date.now(), text).first();
         await lvBump(env);
-        if (r) await chatAdd(env, 'me', r.id, text, '', 0);
+        if (r) await chatAdd(env, 'me', r.id, photoOnly ? '사진 ' + files.length + '장만 보냄' : text + (files.length ? ' (사진 ' + files.length + '장)' : ''), '', 0);
         return J({ ok: true, id: r && r.id });
       }
       /* 지시 취소: 아직 컴퓨터가 가져가지 않은 '대기'만 취소할 수 있다(2026-12-15 지시 #4) */
@@ -3015,6 +3068,27 @@ button,input,textarea{font-family:inherit}
 .ib-send:disabled{background:#94a3b8;color:#fff;cursor:default}
 .ib-key{font-size:14px;color:#334155;white-space:nowrap}
 .ib-err{color:#b91c1c;font-size:15px;font-weight:700;margin-top:8px}
+/* [163] 지시에 사진 붙이기: 버튼·보내기 전 미리보기(× 로 빼기)·목록의 작은 그림 */
+.ib-att{display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;margin-top:10px}
+.ib-pic{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:6px 14px;border:2px solid #64748b;border-radius:10px;background:#fff;color:#334155;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
+.ib-pic svg{width:20px;height:20px;flex:none}
+.ib-pic:hover{border-color:#4338ca;color:#4338ca}
+.ib-pic:focus-visible,.ib-thx:focus-visible,.ib-atb:focus-visible{outline:3px solid #4338ca;outline-offset:2px}
+.ib-pic:disabled{opacity:.5;cursor:default}
+.ib-ths{display:flex;gap:16px;flex-wrap:wrap}
+.ib-ths:empty{display:none}
+.ib-th{position:relative;width:56px;height:56px;border:2px solid #cbd5e1;border-radius:8px;background:#f1f5f9}
+.ib-th img{display:block;width:100%;height:100%;object-fit:cover;border-radius:6px}
+.ib-th.busy{display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;color:#334155;text-align:center;line-height:1.2}
+.ib-thx{position:absolute;top:-12px;right:-12px;width:32px;height:32px;padding:0;border:2px solid #fff;border-radius:50%;background:#0f172a;color:#fff;font-size:17px;font-weight:800;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.ib-thx:hover{background:#b91c1c}
+.ib-atth{font-size:14px;color:#334155}
+.ib-box.ib-drop{outline:3px dashed #4338ca;outline-offset:3px}
+.ib-atl{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.ib-atb{width:64px;height:64px;padding:0;border:2px solid #cbd5e1;border-radius:8px;background:#f1f5f9;cursor:zoom-in;overflow:hidden;flex:none}
+.ib-atb img{display:block;width:100%;height:100%;object-fit:cover}
+.ib-atb:hover{border-color:#4338ca}
+@media(pointer:coarse),(max-width:600px){.ib-atpc{display:none}}
 /* 지시와 보고 */
 .ib-list{background:#fff;border:2px solid #334155;border-radius:12px;overflow:hidden}
 .ib-item{padding:14px;border-bottom:1px solid #cbd5e1;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;align-items:baseline}
@@ -3518,6 +3592,12 @@ body{padding:10px}
   <section class="ag-sec"><h2>지시 보내기</h2>
     <div class="ib-box">
       <textarea id="ibText" maxlength="500" rows="3" aria-label="지시" placeholder="한 줄로 목표를 적어 주세요. 예: 점검해 줘"></textarea>
+      <div class="ib-att">
+        <button id="ibPic" class="ib-pic" type="button" aria-controls="ibThumbs"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2.3l1.4-2h5.6l1.4 2h2.3A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/></svg><span>사진 붙이기</span></button>
+        <input id="ibFile" type="file" accept="image/*" multiple hidden>
+        <div id="ibThumbs" class="ib-ths" role="list" aria-label="붙인 사진"></div>
+        <span id="ibAttH" class="ib-atth">4장까지<span class="ib-atpc">, 화면 캡처는 Ctrl+V 로 바로 붙여넣기</span></span>
+      </div>
       <div class="ib-bar">
         <span class="ib-hint">켜져 있는 컴퓨터가 15초 안에 가져갑니다. 두 컴퓨터가 켜져 있으면 먼저 가져간 쪽이 처리하고, 본부2팀은 먼저 켜진 컴퓨터 한 곳만 일합니다.</span>
         <span class="ib-right"><span id="ibCount" class="ib-cnt">남은 글자 500</span><span id="ibKey" class="ib-key">Ctrl+Enter</span><button id="ibSend" class="ib-send" type="button" disabled>보내기</button></span>
@@ -4489,6 +4569,7 @@ function ibItem(x){
   w.appendChild(el('span','ib-id','#'+(x.id==null?'':x.id)));
   var m=el('div','ib-main');
   m.appendChild(el('div','ib-text',x.text||''));
+  if(x.att&&x.att.length)m.appendChild(attRow(x.att,'#'+x.id));
   var meta=el('div','ib-meta');
   var b=el('span','ib-st '+st);if(st==='doing')b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(x.status_label||IB_LABEL[st]));meta.appendChild(b);
   if(x.test)meta.appendChild(testTag());
@@ -4525,6 +4606,31 @@ function ibItem(x){
 /* 결정 펼침: 정할 것·선택지(시안 사진)·추천·선택 버튼+메모. 답 안 한 것은 기본 펼침 */
 var DC_OPEN={},DC_NOTE={},IMG={};
 function redrawDc(){if(IT_ON){renderItems(IB_LAST);renderTodoIt(LAST_D);return;}renderInbox(IB_LAST);renderTodo(LAST_D);}
+/* [163] 지시에 붙은 사진: 작은 그림 줄, 누르면 크게(Esc·누르면 닫힘). 사진은 한 번 받으면 IMG 에 두고 다시 안 받는다 */
+var IMG_W={};
+function imgGet(fid,cb){
+  if(IMG[fid]){cb(IMG[fid]);return;}
+  if(IMG_W[fid]){IMG_W[fid].push(cb);return;}
+  IMG_W[fid]=[cb];
+  var done=function(u){var a=IMG_W[fid]||[];delete IMG_W[fid];a.forEach(function(f){f(u);});};
+  post({pw:PW,op:'file',id:fid}).then(function(d){if(d&&d.ok){IMG[fid]='data:'+d.mime+';base64,'+d.data;done(IMG[fid]);}else done(null);}).catch(function(){done(null);});
+}
+function lbShow(u,alt){
+  var o=el('div','lb');o.setAttribute('role','dialog');o.setAttribute('aria-label',alt||'사진 크게');o.tabIndex=-1;
+  var b=el('img');b.src=u;b.alt=alt||'사진 크게';o.appendChild(b);
+  var close=function(){document.removeEventListener('keydown',esc);if(o.parentNode)o.parentNode.removeChild(o);};
+  var esc=function(e){if(e.key==='Escape'){e.stopPropagation();close();}};
+  o.onclick=close;document.addEventListener('keydown',esc);document.body.appendChild(o);o.focus();
+}
+function attRow(ids,who){
+  var r=el('div','ib-atl');
+  ids.forEach(function(fid,i){
+    var b=el('button','ib-atb');b.type='button';b.setAttribute('aria-label',who+' 붙인 사진 '+(i+1)+' 크게 보기');
+    var im=el('img');im.alt='';b.appendChild(im);r.appendChild(b);
+    imgGet(fid,function(u){if(u){im.src=u;b.onclick=function(){lbShow(u,who+' 붙인 사진 '+(i+1));};}else{b.disabled=true;b.title='사진을 불러오지 못했습니다';}});
+  });
+  return r;
+}
 function dcImg(fid,wrap){
   var im=el('img','dc-img');im.alt='시안 사진';im.loading='lazy';wrap.appendChild(im);
   var show=function(u){im.src=u;im.onclick=function(){var o=el('div','lb');var b=el('img');b.src=u;b.alt='시안 크게';o.appendChild(b);o.onclick=function(){document.body.removeChild(o);};document.body.appendChild(o);};};
@@ -4709,6 +4815,7 @@ function itemRow(x,now){
   if(rv)itWhen(x,now).forEach(function(z){m.appendChild(z);});
   m.appendChild(el('div','ib-text',x.title||''));
   var sb=itSub(x);if(sb)m.appendChild(sb);
+  if(x.att&&x.att.length)m.appendChild(attRow(x.att,itNo(x)));
   var meta=el('div','ib-meta');
   var b=el('span','ib-st '+(rv?'rv':k==='done'?(x.end==='done'?'done':'end'):(IT_ST[k]||'tw')));if(k==='doing')b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(rv?'예약':x.label||''));meta.appendChild(b);
   if(x.test)meta.appendChild(testTag());
@@ -5085,23 +5192,113 @@ drawFab(0);
 /* 지시 보내기 */
 var IB_MAX=500,IB_BUSY=false;
 var ibT=document.getElementById('ibText'),ibB=document.getElementById('ibSend'),ibC=document.getElementById('ibCount'),ibE=document.getElementById('ibErr');
+/* [163] 사진 붙이기: 1~4장. 브라우저에서 긴 변 1600px·JPEG 로 줄여 1.4MB 아래로 → 보내기 때 한 장씩 올리고(op upimg) 번호를 지시와 함께 보낸다 */
+var IB_PIC_MAX=4,IB_IMG_BYTES=1400000,IB_PICS=[],IB_PK=0;
+var ibP=document.getElementById('ibPic'),ibF=document.getElementById('ibFile'),ibTh=document.getElementById('ibThumbs'),ibAH=document.getElementById('ibAttH'),ibAH0=ibAH.innerHTML;
 function ibErr(s){ibE.textContent=s||'';ibE.style.display=s?'block':'none';}
-function ibSync(){var left=IB_MAX-ibT.value.length;ibC.textContent='남은 글자 '+left;ibC.className='ib-cnt'+(left<=50?' low':'');ibB.disabled=IB_BUSY||!ibT.value.trim();}
+function ibReady(){return IB_PICS.filter(function(p){return p.data;});}
+function ibSync(){var left=IB_MAX-ibT.value.length;ibC.textContent='남은 글자 '+left;ibC.className='ib-cnt'+(left<=50?' low':'');
+  var wait=IB_PICS.some(function(p){return !p.data;});
+  ibB.disabled=IB_BUSY||wait||!(ibT.value.trim()||ibReady().length);ibP.disabled=IB_BUSY||IB_PICS.length>=IB_PIC_MAX;}
+function ibDrawPics(){
+  ibTh.textContent='';
+  IB_PICS.forEach(function(p,i){
+    var w=el('div','ib-th'+(p.data?'':' busy'));w.setAttribute('role','listitem');
+    if(p.data){var im=el('img');im.src=p.url;im.alt='붙인 사진 '+(i+1);w.appendChild(im);}else w.textContent='줄이는 중';
+    if(!IB_BUSY){var x=el('button','ib-thx','×');x.type='button';x.setAttribute('aria-label','사진 '+(i+1)+' 빼기');x.onclick=function(){IB_PICS=IB_PICS.filter(function(q){return q!==p;});ibDrawPics();ibP.focus();};w.appendChild(x);}
+    ibTh.appendChild(w);
+  });
+  if(IB_PICS.length)ibAH.textContent=IB_PICS.length+'장 붙임 · 4장까지';else ibAH.innerHTML=ibAH0;
+  ibSync();
+}
+function ibShrink(file){return new Promise(function(ok,no){
+  var u=URL.createObjectURL(file),im=new Image();
+  im.onload=function(){
+    var w=im.naturalWidth,h=im.naturalHeight;if(!w||!h){URL.revokeObjectURL(u);no('size');return;}
+    var T=[[1600,.85],[1600,.72],[1280,.7],[1024,.65],[800,.6]],i=0;
+    (function step(){
+      var t=T[i],sc=Math.min(1,t[0]/Math.max(w,h)),cw=Math.max(1,Math.round(w*sc)),ch=Math.max(1,Math.round(h*sc));
+      var c=document.createElement('canvas');c.width=cw;c.height=ch;var g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,cw,ch);g.drawImage(im,0,0,cw,ch);
+      c.toBlob(function(bl){
+        if(!bl){URL.revokeObjectURL(u);no('enc');return;}
+        if(bl.size>IB_IMG_BYTES&&i<T.length-1){i++;step();return;}
+        URL.revokeObjectURL(u);
+        if(bl.size>IB_IMG_BYTES){no('big');return;}
+        var fr=new FileReader();fr.onload=function(){var d=String(fr.result);ok({mime:'image/jpeg',data:d.slice(d.indexOf(',')+1),url:d});};fr.onerror=function(){no('read');};fr.readAsDataURL(bl);
+      },'image/jpeg',t[1]);
+    })();
+  };
+  im.onerror=function(){URL.revokeObjectURL(u);no('decode');};
+  im.src=u;
+});}
+function ibAdd(list){
+  if(IB_BUSY)return;
+  var fs=Array.prototype.slice.call(list||[]).filter(function(f){return f&&(!f.type||f.type.indexOf('image/')===0);});
+  if(!fs.length){if(list&&list.length)ibErr('사진 파일만 붙일 수 있습니다');return;}
+  var room=IB_PIC_MAX-IB_PICS.length;
+  if(room<=0){ibErr('사진은 '+IB_PIC_MAX+'장까지 붙일 수 있습니다');return;}
+  ibErr(fs.length>room?'사진은 '+IB_PIC_MAX+'장까지라 앞의 '+room+'장만 붙였습니다':'');
+  fs.slice(0,room).forEach(function(f){
+    var p={k:++IB_PK};IB_PICS.push(p);
+    ibShrink(f).then(function(r){p.mime=r.mime;p.data=r.data;p.url=r.url;ibDrawPics();},function(){
+      IB_PICS=IB_PICS.filter(function(q){return q!==p;});ibDrawPics();ibErr('사진 한 장을 열지 못했습니다. JPG·PNG 사진으로 다시 골라 주세요');});
+  });
+  ibDrawPics();
+}
+ibP.onclick=function(){if(!ibP.disabled){ibF.value='';ibF.click();}};
+ibF.onchange=function(){ibAdd(ibF.files);ibF.value='';};
+/* 붙여넣기(Ctrl+V): 지시 칸이나 빈 곳에서. 다른 입력칸에 붙여넣는 건 건드리지 않는다 */
+document.addEventListener('paste',function(e){
+  var a=document.activeElement,t=a&&a.tagName;
+  if(a!==ibT&&(t==='INPUT'||t==='TEXTAREA'||(a&&a.isContentEditable)))return;
+  if(document.getElementById('main').style.display==='none')return;
+  var it=(e.clipboardData&&e.clipboardData.items)||[],fs=[];
+  for(var i=0;i<it.length;i++){if(it[i].kind==='file'&&String(it[i].type).indexOf('image/')===0){var f=it[i].getAsFile();if(f)fs.push(f);}}
+  if(!fs.length)return;
+  var txt=e.clipboardData.getData&&e.clipboardData.getData('text/plain');
+  if(!txt)e.preventDefault();
+  ibAdd(fs);
+});
+/* PC: 사진을 칸 위로 끌어다 놓기 */
+(function(){var bx=ibT.closest('.ib-box'),n=0;if(!bx)return;
+  var has=function(e){var ty=e.dataTransfer&&e.dataTransfer.types;return !!ty&&Array.prototype.indexOf.call(ty,'Files')>=0;};
+  bx.addEventListener('dragenter',function(e){if(!has(e))return;e.preventDefault();n++;bx.classList.add('ib-drop');});
+  bx.addEventListener('dragover',function(e){if(has(e))e.preventDefault();});
+  bx.addEventListener('dragleave',function(){n=Math.max(0,n-1);if(!n)bx.classList.remove('ib-drop');});
+  bx.addEventListener('drop',function(e){if(!has(e))return;e.preventDefault();n=0;bx.classList.remove('ib-drop');ibAdd(e.dataTransfer.files);});
+})();
 function ibSend(){
-  var text=ibT.value.trim();if(IB_BUSY||!text||!PW)return;
+  var text=ibT.value.trim(),pics=ibReady();
+  if(IB_BUSY||!PW||IB_PICS.some(function(p){return !p.data;}))return;
+  if(!text&&!pics.length)return;
   if(text.length>IB_MAX){ibErr(IB_MAX+'자까지 보낼 수 있습니다');return;}
-  IB_BUSY=true;ibB.textContent='보내는 중';ibErr('');ibSync();
-  post({pw:PW,op:'send',text:text}).then(function(d){
-    IB_BUSY=false;ibB.textContent='보내기';
-    if(d&&d.ok){ibT.value='';ibSync();load();return;}
-    if(d&&d.error){ibErr('보내지 못했습니다: '+d.error);ibSync();return;}
-    ibSync();toLogin();
-  }).catch(function(){IB_BUSY=false;ibB.textContent='보내기';ibSync();ibErr('서버에 연결하지 못했습니다. 글은 그대로 두었으니 다시 보내 주세요.');});
+  IB_BUSY=true;ibErr('');ibDrawPics();
+  var fail=function(s){IB_BUSY=false;ibB.textContent='보내기';ibDrawPics();ibErr(s);};
+  var up=function(i){
+    if(i>=pics.length){send();return;}
+    var p=pics[i];if(p.id){up(i+1);return;}
+    ibB.textContent='사진 올리는 중 '+(i+1)+'/'+pics.length;
+    post({pw:PW,op:'upimg',mime:p.mime,data:p.data}).then(function(d){
+      if(d&&d.ok&&d.id){p.id=d.id;up(i+1);return;}
+      if(d&&d.error){fail('사진을 올리지 못했습니다: '+d.error);return;}
+      IB_BUSY=false;ibB.textContent='보내기';ibDrawPics();toLogin();
+    }).catch(function(){fail('서버에 연결하지 못했습니다. 글과 사진은 그대로 두었으니 다시 보내 주세요.');});
+  };
+  var send=function(){
+    ibB.textContent='보내는 중';
+    post({pw:PW,op:'send',text:text,files:pics.map(function(p){return p.id;})}).then(function(d){
+      IB_BUSY=false;ibB.textContent='보내기';
+      if(d&&d.ok){ibT.value='';IB_PICS=[];ibDrawPics();load();return;}
+      if(d&&d.error){ibDrawPics();ibErr('보내지 못했습니다: '+d.error);return;}
+      ibDrawPics();toLogin();
+    }).catch(function(){fail('서버에 연결하지 못했습니다. 글과 사진은 그대로 두었으니 다시 보내 주세요.');});
+  };
+  ibB.textContent='보내는 중';ibSync();up(0);
 }
 ibT.oninput=function(){ibSync();if(ibE.style.display!=='none')ibErr('');};
 ibT.onkeydown=function(e){if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();ibSend();}};
 ibB.onclick=ibSend;
-if(/Mac|iPhone|iPad/.test(navigator.platform||''))document.getElementById('ibKey').textContent='Cmd+Enter';
+if(/Mac|iPhone|iPad/.test(navigator.platform||'')){document.getElementById('ibKey').textContent='Cmd+Enter';ibAH0=ibAH0.replace('Ctrl+V','Cmd+V');ibAH.innerHTML=ibAH0;}
 ibSync();
 (function(){var s='';try{s=sessionStorage.getItem('dpw')||'';}catch(e){}if(s){PW=s;load();}else document.getElementById('login').style.display='block';})();
 </script></body></html>`;
