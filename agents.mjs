@@ -3380,6 +3380,9 @@ button,input,textarea{font-family:inherit}
 .it-grp{--c:#475569;background:#fff;border:2px solid var(--c);border-radius:12px;overflow:hidden;margin-bottom:12px}
 .it-gh{display:flex;align-items:center;flex-wrap:wrap;gap:2px 10px;width:100%;background:var(--c);color:#fff;border:0;padding:11px 14px;font-size:17px;font-weight:900;text-align:left}
 button.it-gh{min-height:52px;cursor:pointer}
+button.it-gh:focus-visible{outline:3px solid #fff;outline-offset:-6px}
+.it-ga{margin-left:auto;font-size:15px;font-weight:800;white-space:nowrap}
+.it-gw{font-size:15px;font-weight:900;border-radius:999px;padding:0 10px;line-height:24px;background:#dc2626;color:#fff;box-shadow:0 0 0 2px #fff;white-space:nowrap}
 .it-gn{font-size:15px;font-weight:800;border-radius:999px;padding:0 10px;line-height:26px;background:#fff;color:var(--c);white-space:nowrap}
 .it-gs{flex-basis:100%;font-size:14px;font-weight:700;color:#fff}
 .it-row{border-bottom:1px solid #cbd5e1}
@@ -3410,6 +3413,7 @@ button.it-gh{min-height:52px;cursor:pointer}
 @media(min-width:901px){
 .it-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch}
 .it-half{max-height:min(78vh,860px)}
+.it-pair .it-fold{align-self:start} /* [161] 한쪽만 접으면 접힌 칸은 머리줄 높이만, 펼친 칸은 그대로 */
 .it-gb{overflow-y:auto;overscroll-behavior:contain}
 }
 .it-date{margin-top:10px;padding:12px;border:2px solid #0e7490;border-radius:10px;background:#ecfeff;display:flex;flex-direction:column;gap:8px}
@@ -4585,6 +4589,13 @@ var IT_ST={doing:'doing',stop:'stop',decide:'decide',next:'wait',todo:'tw'};
 var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DATE={},IT_DV={},IT_PCO={},IT_DONE_N=20,IT_Q='';
 /* [158] 끝난 일 칸 접힘·펼침은 이 기기에 기억(기본 접힘) — 새로고침·자동 새로고침 뒤에도 그대로 */
 var IT_DONE_OPEN=(function(){try{return localStorage.getItem('itDoneOpen')==='1';}catch(e){return false;}})();
+/* [161] 다른 칸(진행 중·멈춤·결정 필요·다음 단계 대기·지금 할 일·예약)도 머리줄을 누르면 접고 편다. 기본 펼침, 접은 칸만 이 기기에 기억 */
+var IT_GFOLD=lsGet('itGFold'),IT_FOCUS='';
+function itGOpen(k){return k==='done'?IT_DONE_OPEN:!IT_GFOLD[k];}
+function itGSet(k,open){
+  if(k==='done'){IT_DONE_OPEN=open;IT_DONE_N=20;try{localStorage.setItem('itDoneOpen',open?'1':'0');}catch(e){}return;}
+  if(open)delete IT_GFOLD[k];else IT_GFOLD[k]=1;lsSet('itGFold',IT_GFOLD);
+}
 function itNo(x){return x.id>=134?'['+x.id+']':'#'+x.id;}
 /* [150] 예약 칸 날짜: 서버 x.start = {day,time} 또는 {rf,rt,rtime}(범위, 참고) 또는 없음(날짜 미정) */
 var IT_WK=['일','월','화','수','목','금','토'];
@@ -4770,27 +4781,29 @@ function renderItems(arr){
     var a=G[g[0]],pg=g[0]==='todo'||g[0]==='resv',e0=pg&&pairOn&&!q&&!a.length;
     if(!a.length&&!e0)return;
     if(pg&&!pair){pair=el('div','it-pair');box.appendChild(pair);}
-    var w=el('div','it-grp k-'+g[0]+(pg?' it-half':''));w.style.setProperty('--c',g[2]);
-    if(g[0]==='done'){
-      var open=IT_DONE_OPEN||!!q;
-      var hb=el('button','it-gh');hb.type='button';hb.setAttribute('aria-expanded',open?'true':'false');
-      hb.appendChild(document.createTextNode(g[1]+(open?' ▲ 접기':' ▼ 펼치기')));hb.appendChild(el('span','it-gn',a.length+'건'));
-      /* [158] 접으면 줄을 하나도 안 보인다(예전엔 안 본 보고가 있는 끝난 일이 남아 접히지 않는 것처럼 보였음). 안 본 보고 수는 머리줄 빨간 표시로 */
-      if(!open){var dun=0;a.forEach(function(x){dun+=urRows(x.id).length;});hb.appendChild(urBadge(a.map(function(x){return x.id;}).join(','),dun));}
-      hb.onclick=function(){IT_DONE_OPEN=!IT_DONE_OPEN;try{localStorage.setItem('itDoneOpen',IT_DONE_OPEN?'1':'0');}catch(e){}IT_DONE_N=20;renderItems(IB_LAST);};w.appendChild(hb);
-      if(open){
-        a.slice(0,IT_DONE_N).forEach(function(x){w.appendChild(itemRow(x,now));});
-        if(a.length>IT_DONE_N){var mb=el('button','ib-more','▼ 끝난 일 '+Math.min(20,a.length-IT_DONE_N)+'건 더 보기 (남은 '+(a.length-IT_DONE_N)+'건)');mb.type='button';mb.style.borderTop='1px solid #cbd5e1';mb.onclick=function(){IT_DONE_N+=20;renderItems(IB_LAST);};w.appendChild(mb);}
-      }
-    }else{
-      var h=el('div','it-gh');h.appendChild(document.createTextNode(g[1]));h.appendChild(el('span','it-gn',a.length+'건'));
-      var hint=g[0]==='todo'&&q?'거르는 중에는 순서를 바꿀 수 없어요':e0?'':g[3];if(hint)h.appendChild(el('span','it-gs',hint));w.appendChild(h);
+    /* [161] 칸마다 머리줄(버튼)만 눌러 접고 편다. 거르는 중에는 모두 펼쳐 보이고 머리줄은 누를 수 없음.
+       접힌 칸은 줄 0, 머리줄에 건수·안 본 보고 n(결정 필요는 답할 것 n도). PC 한 쌍에서 접힌 쪽은 머리줄 높이만 */
+    var open=!!q||itGOpen(g[0]);
+    var w=el('div','it-grp k-'+g[0]+(pg?' it-half':'')+(open?'':' it-fold'));w.style.setProperty('--c',g[2]);
+    var h=el(q?'div':'button','it-gh');h.appendChild(el('span','it-gt',g[1]));h.appendChild(el('span','it-gn',a.length+'건'));
+    if(!open){
+      if(g[0]==='decide'){var nd=a.filter(function(x){return !x.answer;}).length;if(nd)h.appendChild(el('span','it-gw','답할 것 '+nd+'건'));}
+      var un=0;a.forEach(function(x){un+=urRows(x.id).length;});h.appendChild(urBadge(a.map(function(x){return x.id;}).join(','),un));
+    }
+    if(!q){h.type='button';h.id='itgh-'+g[0];h.setAttribute('aria-expanded',open?'true':'false');h.appendChild(el('span','it-ga',open?'▲ 접기':'▼ 펼치기'));
+      h.onclick=function(){itGSet(g[0],!open);IT_FOCUS=g[0];renderItems(IB_LAST);};}
+    var hint=g[0]==='todo'&&q?'거르는 중에는 순서를 바꿀 수 없어요':e0?'':g[3];if(open&&hint)h.appendChild(el('span','it-gs',hint));w.appendChild(h);
+    if(open&&g[0]==='done'){
+      a.slice(0,IT_DONE_N).forEach(function(x){w.appendChild(itemRow(x,now));});
+      if(a.length>IT_DONE_N){var mb=el('button','ib-more','▼ 끝난 일 '+Math.min(20,a.length-IT_DONE_N)+'건 더 보기 (남은 '+(a.length-IT_DONE_N)+'건)');mb.type='button';mb.style.borderTop='1px solid #cbd5e1';mb.onclick=function(){IT_DONE_N+=20;renderItems(IB_LAST);};w.appendChild(mb);}
+    }else if(open){
       var gb=pg?el('div','it-gb'):w;if(pg){w.appendChild(gb);gb.setAttribute('tabindex','0');gb.setAttribute('aria-label',g[1]+' 목록');}
       if(e0)gb.appendChild(el('div','ib-empty',g[0]==='todo'?'지금 바로 할 일이 없어요. 예약에서 지금 할 일로를 누르면 여기 맨 앞으로 와요.':'예약한 일이 없어요. 지금 할 일에서 나중에를 누르면 여기로 와요.'));
       a.forEach(function(x){gb.appendChild(itemRow(x,now));});
     }
     (pg?pair:box).appendChild(w);
   });
+  if(IT_FOCUS){var fh=document.getElementById('itgh-'+IT_FOCUS);IT_FOCUS='';if(fh)try{fh.focus({preventScroll:true});}catch(e){fh.focus();}} /* 다시 그린 뒤에도 누른 머리줄에 초점 */
   urTotals();
 }
 /* 업무처리(맨 위): 결정 필요 중 아직 답하지 않은 것. 선택지가 있으면 dcBlock, 없으면 한 줄 답·보류 */
@@ -4823,7 +4836,8 @@ function renderTodoIt(d){
 /* 옛 번호 찾기: 칠 때마다 목록을 거르고, 찾기(엔터)는 서버에서 끝난 옛 일·보관함까지 */
 function itJump(r){
   IT_Q='';document.getElementById('itQ').value='';
-  if(r.k==='done'){IT_DONE_OPEN=true;IT_DONE_N=Math.max(IT_DONE_N,ITEM_DONE_ALL());}
+  if(r.k==='done'){itGSet('done',true);IT_DONE_N=Math.max(IT_DONE_N,ITEM_DONE_ALL());}
+  else{var jx=IB_LAST.filter(function(z){return z.id==r.id;})[0];if(jx){var jk=jx.k==='todo'&&jx.later?'resv':jx.k;if(!itGOpen(jk))itGSet(jk,true);}} /* [161] 접힌 칸에 있으면 그 칸을 펴고 찾아감 */
   renderItems(IB_LAST);
   var t=document.getElementById('it-'+r.id);
   if(!t){alert('목록에 보이지 않는 항목입니다. 끝난 옛 지시는 보관함에만 남아 있어요.');return;}
