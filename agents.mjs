@@ -89,6 +89,42 @@ const INBOX_MAX_TEXT = 500, INBOX_MAX_OPEN = 20;
 const KEEP_ROWS = 3000;
 const BUSY_MS = 3 * 60 * 1000; // 도구 신호가 3분 안에 있었으면 '일하는 중'
 const ONLINE_MS = 60 * 1000; // 채널 세션이 1분 안에 왔으면 '켜짐'
+/* [165] 팀별 사용량: 컴퓨터마다 sites-tools/agentlog/usage-push.mjs 가 30분마다 ev 'usage' 로 최근 8일(한국 날짜)의 팀별 [토큰, 환산 달러]를 올린다.
+   agent_tasks 에 컴퓨터별 최신 1행(k 'usage-<pc>')만 둔다. 화면에는 두 컴퓨터를 더해 오늘·최근 7일(오늘 포함)로 보여 준다.
+   달러는 ccusage 가격표로 환산한 값(구독이라 실제 청구가 아님). 'etc' = 팀으로 나누지 못한 기록(전체 - 팀 합) */
+const USAGE_KEYS = ['main', 'bonbu2', 'planner', 'analyst', 'design', 'marketing', 'scout', 'qa', 'secretary', 'etc'];
+function usageClean(b) {
+  const ds = Array.isArray(b && b.days) ? b.days.slice(0, 14) : [];
+  if (!ds.length || !ds.every(function (d) { return DAY_RE.test(d); })) return null;
+  const pair = function (v) { const t = Number(v && v[0]), c = Number(v && v[1]); return [Number.isFinite(t) && t > 0 ? Math.floor(t) : 0, Number.isFinite(c) && c > 0 ? Math.round(c * 10000) / 10000 : 0]; };
+  const arr = function (a) { return ds.map(function (_, i) { return pair(Array.isArray(a) ? a[i] : null); }); };
+  const rows = {};
+  USAGE_KEYS.forEach(function (k) { if (b.rows && Array.isArray(b.rows[k])) rows[k] = arr(b.rows[k]); });
+  return { days: ds, rows: rows, chk: arr(b.chk), gen: num(b.gen) || 0 };
+}
+/* 두 컴퓨터 합: 날짜로 맞추므로 한쪽이 어제 올린 값이어도 오늘·7일 칸이 맞다 */
+function usageSum(list, now) {
+  const today = new Date(now + 9 * 3600000).toISOString().slice(0, 10);
+  const from = new Date(now + 9 * 3600000 - 6 * 86400000).toISOString().slice(0, 10);
+  const acc = {}, tot = { t1: 0, c1: 0, t7: 0, c7: 0 }, pcs = [];
+  list.forEach(function (u) {
+    pcs.push({ pc: PC_LABEL[u.pc] || u.pc, ts: u.ts });
+    Object.keys(u.v.rows).forEach(function (k) {
+      const a = acc[k] = acc[k] || { t1: 0, c1: 0, t7: 0, c7: 0 };
+      u.v.days.forEach(function (d, i) {
+        if (d < from || d > today) return;
+        const x = u.v.rows[k][i];
+        a.t7 += x[0]; a.c7 += x[1]; tot.t7 += x[0]; tot.c7 += x[1];
+        if (d === today) { a.t1 += x[0]; a.c1 += x[1]; tot.t1 += x[0]; tot.c1 += x[1]; }
+      });
+    });
+  });
+  const rows = USAGE_KEYS.filter(function (k) { return acc[k] && (acc[k].t7 > 0 || k !== 'etc'); }).map(function (k) {
+    const lb = k === 'etc' ? '기타' : (AGENT_LIST.find(function (a) { return a[0] === k; }) || [k, k])[1];
+    return Object.assign({ agent: k, label: lb }, acc[k]);
+  });
+  return { day: today, from: from, pcs: pcs, rows: rows, tot: tot };
+}
 const WORKING_MAX_MS = 3 * 3600 * 1000; // 시작 기록만 있고 3시간 넘게 끝 기록이 없으면 '쉬는 중'으로 본다
 
 function J(o, st) {
@@ -180,6 +216,13 @@ async function handleLog(request, env) {
     const team = teamOf(b);
     await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind(busyKey(pc, team), b.on ? '1' : '0', now, pc).run();
     if (b.on) await lockTouch(env, team, pc, now);
+    return J({ ok: true });
+  }
+  /* [165] 팀별 사용량(컴퓨터별 최신 1행) */
+  if (b.ev === 'usage') {
+    const u = usageClean(b);
+    if (!u) return J({ ok: false, error: 'days' }, 400);
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc, test = excluded.test").bind('usage-' + pc, JSON.stringify(u), now, pc, test).run();
     return J({ ok: true });
   }
   if (b.ev === 'inbox-claim') {
@@ -2677,6 +2720,12 @@ export async function agentsData(env) {
   /* [132] 한 목록 스위치·목록 판 번호(화면 [132-4] 가 쓴다) */
   let itemsFlag = 0, lv = 0; try { itemsFlag = (await itemsOn(env)) ? 1 : 0; lv = await lvGet(env); } catch (e) {}
   const out = { ok: true, ver: PAGE_VER, tp: tp, tv: tv, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
+  /* [165] 팀별 사용량(두 컴퓨터 합). 아직 아무 컴퓨터도 안 올렸으면 응답에 usage 가 없다 */
+  try {
+    const ur = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k IN ('usage-home', 'usage-office')").all();
+    const ul = ((ur && ur.results) || []).map(function (r) { let v = null; try { v = JSON.parse(r.v); } catch (e) {} return v && v.rows && Array.isArray(v.days) ? { pc: r.pc, ts: r.ts, v: v } : null; }).filter(Boolean);
+    if (ul.length) out.usage = usageSum(ul, now);
+  } catch (e) {}
   /* [132-4] 스위치가 켜져 있으면 한 목록(화면이 지시와 보고·할 일 칸·업무처리 결정 대신 이것으로 그린다). 꺼져 있으면 응답에 list 가 없다 */
   if (itemsFlag) {
     const tl = {}; cards.forEach(function (c) { if (c.team) tl[c.team] = c.last_act || 0; });
@@ -3245,6 +3294,26 @@ button,input,textarea{font-family:inherit}
 .ag-lr:not(:empty){border-left:4px solid #15803d;padding:0 8px}
 .ag-lr .ag-dur{font-weight:800;white-space:nowrap;margin-right:6px}
 .ag-logempty{padding:18px 14px;font-size:16px;color:#334155}
+/* [165] 팀별 사용량: 접힌 줄에 오늘·7일 합계, 펼치면 팀 카드 순서로 막대(환산 달러) + 토큰 수 */
+.us-box{background:#fff;border:2px solid #334155;border-radius:12px;padding:12px 14px 14px}
+.us-seg{display:inline-flex;gap:4px;padding:4px;background:#e2e8f0;border-radius:11px;margin:0 0 8px}
+.us-seg button{min-height:38px;padding:4px 16px;border:0;border-radius:8px;background:transparent;font-size:15px;font-weight:800;color:#475569;cursor:pointer}
+.us-seg button[aria-pressed="true"]{background:#fff;color:#0f172a;box-shadow:0 1px 3px rgba(15,23,42,.14)}
+.us-list{list-style:none}
+.us-row{display:grid;grid-template-columns:74px minmax(0,1fr) 104px;align-items:center;gap:2px 10px;padding:7px 0;border-top:1px solid #e2e8f0}
+.us-row:first-child{border-top:0}
+.us-nm{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:800;white-space:nowrap;min-width:0}
+.us-nm i{flex:0 0 auto;width:9px;height:9px;border-radius:50%}
+.us-bar{height:12px;background:#eef1f5;border-radius:6px;overflow:hidden}
+.us-bar i{display:block;height:100%;border-radius:6px}
+.us-v{text-align:right;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;line-height:1.3}
+.us-v small{display:block;font-size:14px;font-weight:600;color:#475569}
+.us-row.zero .us-v{color:#64748b;font-weight:700}
+.us-row.tot{border-top:2px solid #334155;margin-top:2px;padding-top:9px}
+.us-row.tot .us-bar{background:transparent}
+.us-row.tot .us-nm,.us-row.tot .us-v{font-size:16px;font-weight:900}
+.us-note{margin-top:10px;font-size:14px;color:#334155;line-height:1.5}
+.us-note b{font-weight:800}
 .ag-logmore{border-top:2px solid #334155}
 /* 팀 캐릭터(직접 그린 SVG). --t = 페이지 시작 뒤 지난 시간(음수) → 새로고침으로 다시 그려도 움직임이 끊기지 않고 이어짐 */
 .tm svg{display:block;overflow:visible}
@@ -3613,6 +3682,7 @@ body{padding:10px}
     <div id="items"></div>
   </section>
   <section class="ag-sec" id="team"></section>
+  <section class="ag-sec" id="usage" hidden></section>
   <section class="ag-sec" id="logsec"></section>
   <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="비서실장에게 말하기, 오늘 브리핑" title="비서실장에게"></button>
   <div id="secBg" class="sec-bg" hidden></div>
@@ -4439,6 +4509,44 @@ function drawCols(d){
   var cl=document.getElementById('cols');cl.textContent='';
   cl.appendChild(col('doing','진행 중',t.doing));cl.appendChild(col('wait','대기',t.wait));cl.appendChild(col('done','끝난 일 (최근 10)',(t.done||[]).slice(0,10),true));
 }
+/* [165] 팀별 사용량(기본 접힘, 펼침·오늘/7일 고른 것은 이 기기에 기억). 달러는 정가로 바꿔 본 값(구독이라 실제 청구 아님) */
+var US_OPEN=(function(){try{return localStorage.getItem('usOpen')==='1';}catch(e){return false;}})();
+var US_WEEK=(function(){try{return localStorage.getItem('usWeek')==='1';}catch(e){return false;}})();
+function usMoney(c){c=Number(c)||0;return c>0&&c<0.01?'$0.01 미만':'$'+c.toFixed(2);}
+function usTok(n){n=Number(n)||0;if(n>=1e8)return (n/1e8).toFixed(n>=1e9?0:1)+'억';if(n>=1e4)return Math.round(n/1e4).toLocaleString('ko-KR')+'만';return n.toLocaleString('ko-KR');}
+function drawUsage(d,now){
+  var w=document.getElementById('usage');if(!w)return;var u=d.usage;
+  if(!u||!u.rows){w.hidden=true;return;}
+  w.hidden=false;w.textContent='';var t=u.tot||{};
+  w.appendChild(foldBtn(US_OPEN,'팀별 사용량','오늘 '+usMoney(t.c1)+', 7일 '+usMoney(t.c7)+' (요금 환산)',false,function(){US_OPEN=!US_OPEN;try{localStorage.setItem('usOpen',US_OPEN?'1':'0');}catch(e){}drawUsage(LAST_D,Number(LAST_D.now)||Date.now());}));
+  if(!US_OPEN)return;
+  var bx=el('div','us-box fold-in');w.appendChild(bx);
+  var sg=el('div','us-seg');sg.setAttribute('role','group');sg.setAttribute('aria-label','기간');
+  [[false,'오늘'],[true,'최근 7일']].forEach(function(o){var b=el('button',null,o[1]);b.type='button';b.setAttribute('aria-pressed',US_WEEK===o[0]?'true':'false');
+    b.onclick=function(){US_WEEK=o[0];try{localStorage.setItem('usWeek',US_WEEK?'1':'0');}catch(e){}drawUsage(LAST_D,Number(LAST_D.now)||Date.now());};sg.appendChild(b);});
+  bx.appendChild(sg);
+  var tk=US_WEEK?'t7':'t1',ck=US_WEEK?'c7':'c1';
+  var mx=0;u.rows.forEach(function(r){if(r[ck]>mx)mx=r[ck];});
+  var ul=el('ul','us-list');ul.setAttribute('aria-label',(US_WEEK?'최근 7일':'오늘')+' 팀별 사용량');
+  function row(nm,a,tok,cost,tot){
+    var li=el('li','us-row'+(tot?' tot':'')+(!tot&&!(tok>0)?' zero':''));
+    var n=el('span','us-nm');if(!tot){var dot=el('i');dot.style.background=color(a);n.appendChild(dot);}n.appendChild(document.createTextNode(nm));li.appendChild(n);
+    var br=el('span','us-bar');br.setAttribute('aria-hidden','true');if(!tot&&mx>0&&cost>0){var f=el('i');f.style.width=Math.max(2,Math.round(cost/mx*100))+'%';f.style.background=color(a);br.appendChild(f);}li.appendChild(br);
+    var v=el('span','us-v',tok>0?usMoney(cost):'0');if(tok>0)v.appendChild(el('small',null,usTok(tok)+' 토큰'));li.appendChild(v);
+    return li;
+  }
+  u.rows.forEach(function(r){ul.appendChild(row(r.agent==='etc'?'기타':short(r.label||r.agent),r.agent,r[tk],r[ck],false));});
+  ul.appendChild(row('합계','',t[tk],t[ck],true));
+  bx.appendChild(ul);
+  /* 어느 컴퓨터 숫자가 들어갔는지(두 컴퓨터 합계) */
+  var got={};(u.pcs||[]).forEach(function(p){got[p.pc]=p.ts;});
+  var names=[];(d.online||[]).forEach(function(o){if(names.indexOf(o.pc)<0)names.push(o.pc);});Object.keys(got).forEach(function(p){if(names.indexOf(p)<0)names.push(p);});
+  var parts=names.map(function(p){return got[p]?p+' '+ago(now-got[p]):p+' 아직 안 들어옴';});
+  var nt=el('div','us-note');
+  nt.appendChild(el('b',null,'요금 환산: '));nt.appendChild(document.createTextNode('쓴 양을 정가로 바꿔 본 값입니다. 구독이라 실제로 이만큼 나가지는 않습니다.'));
+  nt.appendChild(el('br'));nt.appendChild(document.createTextNode('두 컴퓨터 합계 ('+parts.join(', ')+' 갱신). 최근 7일은 오늘 포함.'));
+  bx.appendChild(nt);
+}
 /* 최근 기록(기본 접힘) */
 function logRow(r){
   var w=el('div','ag-row'+(r.test?' test':''));
@@ -5005,6 +5113,7 @@ function render(d){
     document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+ago(now-d.tasks_ts)+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
   }
   drawTeam(d,now);
+  drawUsage(d,now);
   renderLog(d.log);
 }
 function msg(s){var m=document.getElementById('msg');m.textContent=s||'';m.style.display=s?'block':'none';}
