@@ -3018,7 +3018,8 @@ button,input,textarea{font-family:inherit}
 /* 팀 사진(실사, team-photos.mjs). 일하는 중: 컬러·팀 색 테두리 빛남·아주 느린 확대·작업 중 배지. 쉬는 중: 흑백·어둡게·Zzz. 사진 없는 팀은 위 SVG */
 .tm-ph{position:relative;display:block}
 /* [137] 팀 영상: 일하는 중에만 소리 없이 반복(휴대폰 데이터 접속·움직임 줄이기 설정이면 사진). 영상이 실제로 돌기 시작해야(.tv-on) 사진 위로 보인다 — 불러오는 동안 검은 화면 없음 */
-.tm-pb .tm-cl{position:relative}
+/* [149] 큰 카드 사진 칸은 어느 팀이든 4:3 한 가지 크기: 사진·영상은 칸에 꽉 채워 덮는다(사진 비율이 달라도 칸 높이가 바뀌지 않음) */
+.tm-pb .tm-cl{position:absolute;left:0;top:0;width:100%;height:100%}
 .tm-cl video{position:absolute;left:0;top:0;display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;opacity:0;transition:opacity .35s;pointer-events:none}
 .tm-cl video.tv-on{opacity:1}
 .tm-pm .tm-cl video{object-fit:fill;width:calc(var(--z,1.5) * 133.333%);height:calc(var(--z,1.5) * 100%);left:clamp(calc(100% - var(--z,1.5) * 133.333%),calc(50% - var(--fx,.5) * var(--z,1.5) * 133.333%),0%);top:clamp(calc(100% - var(--z,1.5) * 100%),calc(50% - var(--fy,.3) * var(--z,1.5) * 100%),0%)}
@@ -3030,13 +3031,15 @@ button,input,textarea{font-family:inherit}
 .tm-hib.talk{background:var(--c,#15803d)}
 .tm-say{position:relative;display:block;margin:2px 0 0;padding:8px 10px;border-radius:10px;background:#0f172a;color:#fff;font-size:14px;font-weight:700;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 .tm-say::before{content:'';position:absolute;left:22px;top:-7px;border:7px solid transparent;border-top:0;border-bottom-color:#0f172a}
-.ag-card .tm-scn{position:relative}
+.ag-card .tm-scn{position:relative;height:auto;aspect-ratio:4/3}
+.tm-scn.down svg{filter:grayscale(1);opacity:.75}
 .tm-cl.tm-tmp{position:absolute;left:0;top:0;right:0;bottom:0;width:auto;height:auto}
 .tm-cl{display:block;width:100%;height:100%;overflow:hidden;border-radius:inherit;background:#cbd5e1}
 .tm-cl img{display:block;width:100%;height:100%;object-fit:cover;object-position:50% 35%;transform-origin:50% 30%}
 /* 지시 #71: 카드 띠는 사진 원본 비율 4:3 그대로(확대·자르기 없음). 사진도 4:3(1104×828)으로 올린다 */
 /* 접힌 줄 동그라미: 4:3 사진을 --z 배(높이 기준)로 놓고 얼굴(--fx·--fy, 팀별 TM_FACE)이 가운데 오게. clamp 로 가장자리 빈칸 없음 */
 .tm-pm .tm-cl{position:relative}
+.tm-pm.def .tm-cl img{position:static;width:100%;height:100%;object-fit:cover;object-position:50% 22%}
 .tm-pm .tm-cl img{position:absolute;width:calc(var(--z,1.5) * 133.333%);height:calc(var(--z,1.5) * 100%);left:clamp(calc(100% - var(--z,1.5) * 133.333%),calc(50% - var(--fx,.5) * var(--z,1.5) * 133.333%),0%);top:clamp(calc(100% - var(--z,1.5) * 100%),calc(50% - var(--fy,.3) * var(--z,1.5) * 100%),0%);transform-origin:50% 50%}
 .tm-ph.on .tm-cl img{animation:tmKb 26s ease-in-out var(--t,0s) infinite alternate}
 @keyframes tmKb{from{transform:scale(1)}to{transform:scale(1.03)}}  /* 지시 #71: 1.06→1.03(4:3 원본이 거의 다 보이게). 지시 #66: 1.15→1.06, 옆으로 밀기 없앰(커진 사진에서 머리가 잘리지 않게) */
@@ -3044,6 +3047,12 @@ button,input,textarea{font-family:inherit}
 .tm-ph.on{animation:tmGl 3.6s ease-in-out var(--t,0s) infinite}
 @keyframes tmGl{0%,100%{box-shadow:0 0 0 3px var(--c),0 0 3px 0 var(--cg)}50%{box-shadow:0 0 0 3px var(--c),0 0 18px 5px var(--cg)}}
 .tm-pb{aspect-ratio:4/3;margin:-2px -2px 4px;border-radius:9px}
+/* [149] 꺼짐(컴퓨터·세션이 꺼진 팀): 같은 사진을 흑백·조금 옅게 + "꺼짐" 배지. 인사 영상은 컬러 그대로 */
+.tm-ph.down .tm-cl img{filter:grayscale(1) contrast(.92);opacity:.72}
+.tm-ph.down .tm-cl{background:#e2e8f0}
+.tm-pb.down{box-shadow:0 0 0 1px #94a3b8}
+.tm-ph.down .tm-bd{background:#334155}
+.tm-pm.down .tm-bd{font-size:12px;padding:1px 4px}
 .tm-pb.off{box-shadow:0 0 0 1px #94a3b8}
 .tm-bd{position:absolute;display:inline-flex;align-items:center;gap:6px;color:#fff;font-weight:800;border-radius:999px;white-space:nowrap}
 .tm-pb .tm-bd{left:8px;bottom:8px;font-size:14px;line-height:20px;padding:2px 10px;background:rgba(15,23,42,.8)}
@@ -3379,7 +3388,7 @@ function drawTeamCtl(d,now){
       :c.working?'일하는 중'+(c.since&&span(now-c.since)?' ('+span(now-c.since)+'째)':'')
       :c.online?'켜짐, 지시 기다리는 중':'꺼짐';
     i.appendChild(el('div','tc-s',st));
-    if(c.working&&c.title)i.appendChild(el('div','tc-a','하는 일: '+c.title));
+    if(c.working&&c.title)i.appendChild(el('div','tc-a','하는 일: '+cardTitle(c.title,c)));
     var sb=stepBars(c,now,false);if(sb)i.appendChild(sb);
     var lk=lockLine(c);if(lk)i.appendChild(lk);
     if(c.last_act)i.appendChild(el('div','tc-a','마지막 활동 '+ago(now-c.last_act)+' ('+kst(c.last_act)+')'));
@@ -3395,9 +3404,12 @@ function drawTeamCtl(d,now){
     b.appendChild(s1);b.appendChild(s2);r.appendChild(b);w.appendChild(r);
   });
 }
+/* [149 보정] 카드 제목: 채널 꼬리표 글("<channel source=…") 같은 기계 글은 빼고, 남는 게 없으면 무슨 일인지 짧게 */
+function cardTitle(t,c){t=String(t||'').replace(/<\/?(channel|agent-message|summary|task-notification)\b[^>]*>?/gi,' ').replace(/\s+/g,' ').trim();
+  return t||(c&&c.agent==='secretary'?'대표님과 대화':c&&c.team?'지시함 지시':'(제목 없음)');}
 function card(c,now){
   var w=el('div','ag-card tk-hi '+(c.working?'on':'off'));w.style.borderLeftColor=color(c.agent);w.setAttribute('data-a',c.agent);
-  w.appendChild(tmPic(c.agent,!!c.working,false));
+  w.appendChild(tmPic(c.agent,!!c.working,false,isDown(c)));
   /* [137] 카드를 누르면 그 팀 인사(목소리 + 영상 처음부터). 버튼은 키보드·화면 읽기용으로도 */
   var hb=el('button','tm-hib'+(HI.k===c.agent?' talk':''));hb.type='button';hb.style.setProperty('--c',color(c.agent));hb.innerHTML=SPK_SVG;
   hb.setAttribute('data-l',c.label||c.agent);hb.setAttribute('aria-label',(c.label||c.agent)+(HI.k===c.agent?' 인사 멈추기':' 인사 듣기'));hb.onclick=function(e){e.stopPropagation();hello(c.agent);};w.appendChild(hb);
@@ -3415,8 +3427,8 @@ function card(c,now){
   var sb=stepBars(c,now,true);if(sb)w.appendChild(sb);
   if(!c.last_ts&&!c.title){w.appendChild(el('div','ag-none','아직 기록이 없습니다'));if(MODEL[c.agent])w.appendChild(el('div','ag-foot','모델 '+MODEL[c.agent]));return w;}
   var bx=el('div');bx.appendChild(el('div','ag-k',c.working?'하고 있는 일':'마지막 일'));
-  if(wk.length>1){var ul=el('ul','ag-works');wk.forEach(function(x){var li=el('li');var sp2=span(now-x.since);li.appendChild(el('span',null,sp2?sp2+'째':'방금'));li.appendChild(document.createTextNode(x.title||'(제목 없음)'));ul.appendChild(li);});bx.appendChild(ul);}
-  else bx.appendChild(el('div','ag-title',c.title||'(제목 없음)'));
+  if(wk.length>1){var ul=el('ul','ag-works');wk.forEach(function(x){var li=el('li');var sp2=span(now-x.since);li.appendChild(el('span',null,sp2?sp2+'째':'방금'));li.appendChild(document.createTextNode(cardTitle(x.title,c)));ul.appendChild(li);});bx.appendChild(ul);}
+  else bx.appendChild(el('div','ag-title',cardTitle(c.title,c)));
   w.appendChild(bx);
   if(!c.working&&c.result)w.appendChild(el('div','ag-res','결과: '+c.result));
   var f=el('div','ag-foot');var t=el('span');t.appendChild(el('b',null,ago(now-c.last_ts)));t.appendChild(document.createTextNode(' '+kst(c.last_ts)));f.appendChild(t);
@@ -3522,25 +3534,29 @@ var TM_FACE={main:[.58,.29],bonbu2:[.58,.29],planner:[.5,.26,2],design:[.58,.29]
 /* 비서실장(지시 #86 [115]): 사진이 오기 전까지 수첩+시계 그림 얼굴. 사장님 사진을 올리면 loadOwnPhotos 가 덮어쓴다(그때 TM_FACE.secretary 에 얼굴 위치를 넣는다) */
 var SEC_ICON='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" fill="#fbe7b5"/><g transform="translate(76 56) scale(1.32)"><rect x="-22" y="-30" width="44" height="58" rx="6" fill="#854d0e"/><rect x="-16" y="-24" width="34" height="46" rx="3" fill="#fff"/><path d="M-10 -13h20M-10 -3h20M-10 7h11" stroke="#854d0e" stroke-width="3.4" stroke-linecap="round"/><path d="M7 -30v15l4.5-3.5 4.5 3.5v-15z" fill="#dc2626"/><circle cx="19" cy="20" r="13" fill="#fff" stroke="#854d0e" stroke-width="4"/><path d="M19 12.5v8l5.5 3.5" fill="none" stroke="#854d0e" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></g></svg>');
 if(!TEAM_PHOTOS.secretary)TEAM_PHOTOS.secretary=SEC_ICON;
-function faceOf(a){return TEAM_PHOTOS[a]===SEC_ICON?[.5,.5,1]:TM_FACE[a];}
-function tmPhoto(a,on,mini){
-  var s=el('span','tm tm-ph '+(mini?'tm-pm':'tm-pb')+' '+(on?'on':'off'));s.setAttribute('aria-hidden','true');
+function faceOf(a){return TEAM_PHOTOS[a]===SEC_ICON?[.5,.5,1]:TV_POSTER[a]&&TV_FACE[a]?TV_FACE[a]:TM_FACE[a];}
+/* [149] 꺼짐 = 컴퓨터·세션이 꺼진 본부팀·비서실장(카드 상태 글이 "꺼짐"인 경우와 같음) */
+function isDown(c){return !c.working&&!c.online&&!!(c.team||c.agent==='secretary');}
+function tmPhoto(a,on,mini,down){
+  var s=el('span','tm tm-ph '+(mini?'tm-pm':'tm-pb')+' '+(on?'on':'off')+(down?' down':''));s.setAttribute('aria-hidden','true');
   s.style.setProperty('--c',color(a));s.style.setProperty('--cg',color(a)+'80');
+  if(mini&&TEAM_PHOTOS[a]&&!OWN_PH[a]&&!TV_POSTER[a]&&TEAM_PHOTOS[a]!==SEC_ICON)s.className+=' def';  /* [149 보정] 사장님 사진이 오기 전 기본 사진(정사각형): 얼굴 위치 값은 사장님 사진용이라 쓰지 않고 위쪽 가운데로 */
   var F=faceOf(a);if(mini&&F){s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);if(F[2])s.style.setProperty('--z',F[2]);}
   var cl=el('span','tm-cl');if(TEAM_PHOTOS[a]){var im=el('img');im.alt='';im.width=320;im.height=240;im.decoding='async';im.src=TEAM_PHOTOS[a];cl.appendChild(im);}s.appendChild(cl);  /* [137] 사진 없이 영상만 있는 팀도 일하는 중엔 이 틀(영상) */
   var bd=el('span','tm-bd');
   if(on){if(!mini)bd.appendChild(document.createTextNode('작업 중'));var dt=el('span','tm-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));bd.appendChild(dt);}
-  else bd.appendChild(document.createTextNode(mini?'Zz':'쉬는 중 Zzz'));
+  else bd.appendChild(document.createTextNode(down?'꺼짐':mini?'Zz':'쉬는 중 Zzz'));
   s.appendChild(bd);return s;
 }
-function tmPic(a,on,mini){
-  var k=a+'|'+(on?1:0)+'|'+(mini?1:0)+'|'+(on&&tvAuto(a)?tvSrc(a):'');
+function tmPic(a,on,mini,down){
+  down=!on&&!!down;tvPoster(a);
+  var k=a+'|'+(on?1:0)+'|'+(mini?1:0)+'|'+(down?1:0)+'|'+(on&&tvAuto(a)?tvSrc(a):'');
   /* 사진: 같은 상태면 만든 요소를 그대로 다시 붙인다(사진을 다시 읽지 않아 깜빡이지 않음) */
-  if(TEAM_PHOTOS[a]||(on&&tvAuto(a))){var p=TM_EL[k]||(TM_EL[k]=tmPhoto(a,on,mini));var t0=((window.performance&&performance.now)?performance.now():0)/1000;p.style.setProperty('--t',(-t0).toFixed(2)+'s');
+  if(TEAM_PHOTOS[a]||(on&&tvAuto(a))){var p=TM_EL[k]||(TM_EL[k]=tmPhoto(a,on,mini,down));var t0=((window.performance&&performance.now)?performance.now():0)/1000;p.style.setProperty('--t',(-t0).toFixed(2)+'s');
     if(on&&tvAuto(a)){var vc=p.querySelector('.tm-cl'),vv=tvGet(a);vv._want=true;vv.autoplay=true;if(vv.parentNode!==vc)vc.appendChild(vv);}  /* [137 보정] 같은 영상 요소를 옮겨 붙임(다시 받지 않고 재생 위치 유지) */
     tvKick(p);return p;}
   if(!TM_CACHE[k])TM_CACHE[k]=tmSvg(COLORS[a]?a:'',on,mini);
-  var s=el(mini?'span':'div','tm '+(mini?'tm-mini':'tm-scn')+' '+(on?'on':'off'));s.innerHTML=TM_CACHE[k];
+  var s=el(mini?'span':'div','tm '+(mini?'tm-mini':'tm-scn')+' '+(on?'on':'off')+(down?' down':''));s.innerHTML=TM_CACHE[k];
   var t=((window.performance&&performance.now)?performance.now():0)/1000;s.style.setProperty('--t',(-t).toFixed(2)+'s');
   if(on&&!mini)s.style.background=color(a)+'26';
   if(mini&&on)s.firstChild.style.background=color(a)+'2e';
@@ -3555,7 +3571,7 @@ function foldBtn(open,title,sub,on,fn){
 }
 /* 사장님 사진(로그인 뒤 서버에서 받음, 지시 #45) — 있으면 기본 사진 대신 쓴다 */
 var TP_DONE=false,TP_SEEN=null;
-function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());if(a==='secretary')drawFab(SEC_N);});});}).catch(function(){TP_DONE=false;});}
+function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;OWN_PH[a]=1;delete TV_POSTER[a];TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());if(a==='secretary')drawFab(SEC_N);});});}).catch(function(){TP_DONE=false;});}
 /* [137] 팀 카드 영상: 서버가 준 주소(파일 번호 + 서명). 일하는 팀 카드에서만 그때 만들고 불러온다 */
 var TEAM_VIDEOS={},TV_SEEN=null,SRV_OFF=0;
 var TV_FACE={main:[.58,.3],bonbu2:[.6,.21,2.5]};  /* 접힌 줄 동그라미에서 영상 속 얼굴 위치(본부2팀 영상은 전신이라 2.5배) */
@@ -3582,6 +3598,25 @@ function tvMake(a){
   v.addEventListener('error',function(){v.classList.remove('tv-on');v._want=false;});
   v.src=tvSrc(a);return v;
 }
+/* [149] 사진이 없고 영상만 있는 팀(본부2팀): 영상 첫 장면을 사진으로 한 번 뽑아 쓴다 — 쉬는 중·꺼짐에도 만화 대신 같은 사람 사진.
+   뽑은 사진은 이 브라우저에 보관(영상 번호별)해서 다음부터는 영상을 받지 않는다. 휴대폰 데이터 접속이면 뽑지 않음(그림 그대로) */
+var TV_POSTER={},TV_PB={},OWN_PH={};
+function tvPoster(a){
+  if(TEAM_PHOTOS[a]&&!TV_POSTER[a])return;var v0=TEAM_VIDEOS[a],src=tvSrc(a);if(!src||!v0)return;
+  var key='tvp-'+a+'-'+v0.id;if(TV_PB[key])return;TV_PB[key]=1;
+  var put=function(d){if(TEAM_PHOTOS[a]&&!TV_POSTER[a])return;TEAM_PHOTOS[a]=d;TV_POSTER[a]=1;TM_EL={};if(LAST_D)setTimeout(function(){drawTeam(LAST_D,Number(LAST_D.now)||Date.now());},0);};
+  try{var sv=localStorage.getItem(key);if(sv&&sv.indexOf('data:image/')===0){put(sv);return;}}catch(e){}
+  if(lowData())return;
+  var v=document.createElement('video');v.muted=true;v.defaultMuted=true;v.setAttribute('muted','');v.playsInline=true;v.setAttribute('playsinline','');v.preload='auto';
+  var done=false,grab=function(){if(done||v.readyState<2||!v.videoWidth)return;done=true;
+    try{var c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);var d=c.toDataURL('image/jpeg',.86);
+      if(d.length>1000){try{localStorage.setItem(key,d);}catch(e){}put(d);}}catch(e){}
+    try{v.pause();v.removeAttribute('src');v.load();}catch(e){}drop();};
+  v.setAttribute('aria-hidden','true');v.style.cssText='position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  var drop=function(){if(v.parentNode)v.parentNode.removeChild(v);};
+  v.addEventListener('loadeddata',grab);v.addEventListener('playing',function(){setTimeout(grab,60);});v.addEventListener('error',function(){done=true;drop();});
+  v.src=src;if(document.body)document.body.appendChild(v);try{var r=v.play();if(r&&r.catch)r.catch(function(){});}catch(e){}
+}
 /* 다시 그릴 때 떼었다 붙인 영상은 브라우저가 멈추므로 이어서 재생 */
 function tvKick(p){var v=p.querySelector('video');if(!v||!v._want)return;setTimeout(function(){if(v._want&&v.paused&&v.isConnected){var r=v.play();if(r&&r.catch)r.catch(function(){});}},0);}
 /* ---- 카드 인사(목소리): "안녕하세요, ○○입니다" + 지금 하는 일(쉬는 중이면 마지막 일) + 몇 분째. 16초 안 ---- */
@@ -3593,10 +3628,14 @@ function sayTitle(t){
   t=String(t||'');var ell=/…|\.\.\./.test(t);
   t=t.replace(/<[^>]*>/g,' ').replace(/…|\.\.\./g,' ');
   /* "…겹치지 않는 일부터 해: [131] 할 일, [121] 할 일" 꼴이면 쌍점 뒤(실제 할 일)만 */
-  var ci=t.search(/[:：]/);if(ci>=0&&t.slice(ci+1).replace(/[\s\[\]#\d(),.·]/g,'').length>=4)t=t.slice(ci+1);
+  var ci=t.search(/[:：]/);if(ci>=0){
+    /* [149] 쌍점 앞이 일 이름("비서실장 만들기: ① …")이면 앞을, 지시 투("…부터 해:")나 짧은 머리("왜:")면 뒤를 */
+    var bf=t.slice(0,ci).replace(/지시\s*#\s*\d+|\[[^\]]*\]|#\d+|\([^)]*\)/g,' ').trim();
+    if(bf.replace(/\s/g,'').length>=4&&!/[.!?]/.test(bf)&&!/(해|줘|봐|라|요|다|세요|함|음|어|아|야|지)$/.test(bf)&&!/(동안|말고|않|하고|먼저|결과)/.test(bf))t=t.slice(0,ci);
+    else if(t.slice(ci+1).replace(/[\s\[\]#\d(),.·]/g,'').length>=4)t=t.slice(ci+1);}
   t=t.replace(/지시\s*#\s*\d+/g,' ').replace(/\[[^\]]*\]/g,' ').replace(/\([^)]*\)/g,' ').replace(/#\d+/g,' ')
     .replace(/(^|\s)[~.]?\/?[\w.-]*\/[\w.\/-]*/g,' ').replace(/\S+\.(mjs|js|md|json|sh|html|css|toml|py)(\s*(의|을|를|에서|에|로))?(?=[\s,]|$)/gi,' ')
-    .replace(/\s*[·→—–\/|;:：]\s*/g,', ').replace(/[^0-9A-Za-z가-힣%,.\s]/g,' ').replace(/\s+/g,' ').replace(/(\s*,)+/g,',').replace(/,(?=\S)/g,', ').replace(/^[,\s.]+|[,\s.]+$/g,'');
+    .replace(/\s*[→—–\/|;:：]\s*/g,', ').replace(/([가-힣\d])\s*·\s*(?=[가-힣\d])/g,'$1\u0002').replace(/\s*·\s*/g,', ').replace(/[^0-9A-Za-z가-힣%,.\s\u0002]/g,' ').replace(/\s+/g,' ').replace(/(\s*,)+/g,',').replace(/,(?=\S)/g,', ').replace(/^[,\s.]+|[,\s.]+$/g,'').replace(/\u0002/g,'·');  /* [149] 낱말 사이 가운뎃점(사진·영상)은 그대로 */
   /* 앞의 명령 투 마디: 쉼표 앞 마디가 영어 명령어를 품었거나 "…하고/한 뒤/다음/먼저"로 끝나면 뗀다(두 번까지) */
   for(var i=0;i<2;i++){var m=t.match(/^([^,]{1,40}?),\s*(.+)$/);if(!m)break;
     if(/\b(git|pull|push|commit|npm|node|bash|cd|wr|sync|rebase)\b/i.test(m[1])||/(하고|한\s*뒤|한\s*다음|다음|먼저|하고\s*나서)$/.test(m[1]))t=m[2];else break;}
@@ -3605,7 +3644,7 @@ function sayTitle(t){
      끝의 "해 줘/해/보여 줘"를 떼고, 지시 투만 남은 마디는 버린다. 앞에서부터 SAY_MAX 안에 드는 마디만 쓴다 */
   var segs=t.split(/\s*,\s*/).map(function(g){
     g=g.replace(/^.*(동안|말고|않게|않도록|않는\s*일부터|않는\s*것부터|끝나면|끝난\s*뒤|끝난\s*다음|다음에|뒤에|후에)(\s+|$)/,'');
-    g=g.replace(/\s*(부터|먼저)?\s*(해\s*줘|해\s*주세요|해주세요|하세요|해라|할\s*것|해)$/,'').replace(/\s+\S+\s+(줘|주세요)$/,'').replace(/(\S)(부터|먼저)$/,'$1');
+    g=g.replace(/(\S+?)하고\s+\S+(아|어)$/,'$1').replace(/\s*(부터|먼저)?\s*(해\s*줘|해\s*주세요|해주세요|하세요|해라|할\s*것|해)$/,'').replace(/\s+\S+\s+(줘|주세요)$/,'').replace(/(\S)(부터|먼저)$/,'$1');
     return g.trim();
   }).filter(function(g){return g&&!/(동안|말고|않게|않도록|하지)$/.test(g);});
   var out=[],len=0,cut=ell;
@@ -3628,17 +3667,150 @@ function sayCut(e){
   if(SAY_NOUN.test(e))return false;
   return /(지|고|며|면|서|게|는|을|를|이|가|에|의|와|과|도|은|로|해|부터|까지|처럼|보다|하여|려고|도록|않|못|만)$/.test(e);
 }
-function sayDur(ms){var m=Math.floor(Math.max(0,ms)/60000);if(m<1)return '';var h=Math.floor(m/60);if(!h)return m+'분';if(h>=24)return Math.floor(h/24)+'일';return h+'시간'+(m%60?' '+(m%60)+'분':'');}
+/* [149] 사람이 말하듯 짧게: 작업 기록 글을 말하기 좋게 다듬는다(자막도 같은 글).
+   동그라미 숫자·괄호·커밋 번호·[번호]·#번호·파일 이름·영어 약어는 빼거나 우리말로, "습니다"는 "어요"로, 겹친 끝말은 하나로 */
+var SAY_EN=[[/(챗\s*|Chat\s*)GPT/gi,'챗지피티'],[/\bqa\b/gi,'검수'],[/\bPC\b/g,'컴퓨터'],[/\bD1\b/g,'기록 저장소'],[/\bTTS\b/gi,'목소리'],[/\bIndexNow\b/gi,'검색엔진 알림'],[/\bSEO\b/g,'검색 노출'],[/\bCSS\b/g,'화면 꾸밈'],[/\bUI\b/g,'화면'],[/\bAPI\b/g,'서버'],[/\bOG\b/gi,'공유 그림'],[/\bCTA\b/g,'문의 버튼'],[/\bFAQ\b/g,'자주 묻는 질문'],[/\bAI\b/g,'인공지능']];
+var SAY_CIRC='①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳',SAY_JP={'은':'는','이':'가','을':'를','과':'와'};
+/* 받침 번호(없으면 0, ㄹ=8, ㅆ=20). 숫자는 읽는 소리로(영·일·삼·육·칠·팔·십) */
+function sayBat(ch){var c=String(ch||'').charCodeAt(0);if(c>=0xAC00&&c<=0xD7A3)return (c-0xAC00)%28;if(c>=48&&c<=57)return '0136781'.indexOf(ch)>=0?1:0;return 0;}
+function sayLast(t){t=String(t||'').replace(/[\s.,·]+$/,'');return t.charAt(t.length-1);}
+function sayJ(t,a,b){return sayBat(sayLast(t))?a:b;}  /* 받침 있으면 a, 없으면 b(을/를·이에요/예요·은/는) */
+function sayP(w,j){if(!j)return w;var b=sayBat(sayLast(w));for(var k in SAY_JP){if(j===k||j===SAY_JP[k])return w+(b?k:SAY_JP[k]);}if(j==='로'||j==='으로')return w+(b&&b!==8?'으로':'로');return w+j;}
+function sayVow(ch){var c=String(ch||'').charCodeAt(0);return c>=0xAC00&&c<=0xD7A3?Math.floor(((c-0xAC00)%588)/28):-1;}
+/* 받침 있는 줄기 뒤 "어요/아요"(ㅆ 받침·었·했은 늘 어요) */
+function sayEo(ch){var b=sayBat(ch),v=sayVow(ch);return b!==20&&(v===0||v===8)?'아요':'어요';}
+/* "ㅂ니다" 줄기(받침 ㅂ 떼고) → 해요 꼴: 가→가요, 되→돼요, 걸리→걸려요, 쓰→써요, 주→줘요, 보→봐요 */
+function sayB(ch){var c=ch.charCodeAt(0)-0xAC00,ini=Math.floor(c/588),v=Math.floor((c%588)/28);var to={8:9,13:14,20:6,18:4,11:10}[v];if(to==null)to=v;return String.fromCharCode(0xAC00+ini*588+to*28)+'요';}
+function sayClean(t){
+  t=String(t||'');
+  if(/^\s*<(channel|agent-message|summary|task-notification)/i.test(t))return '';
+  t=t.replace(/<[^>]*>/g,' ').replace(/…|\.\.\./g,'…').replace(/\s*→\s*(지금 진행|나중에|빼기|추천대로 진행|[A-D]안?)\s*$/,'');
+  t=t.replace(/(^|\s)\d{1,2}\)\s+/g,' ').replace(/\s*\([^)]*\)?/g,'').replace(/\s*（[^）]*）?/g,'');
+  /* [149 보정] 번호 빼기: [번호]·#번호·"지시 111"·맨 숫자 지시 번호(세 자리)·선택지 글자(A·B). 번호에 붙은 말("[121]용", "A로", "[133] 다음에")이
+     있으면 그 자리에 표시(\u0004)를 남겨 saySents·helloText 가 그 마디(쉼표·마침표 단위)를 통째로 뺀다. 붙은 말이 없으면 번호만 뺀다 */
+  var DEP='(?:\\s(?:다음[가-힣]*|뒤[에로서]?|전에|후에|이후[가-힣]*|이전[가-힣]*|부터|까지|에서|으로|로|을|를|와|과|도|에|은|는)(?=[\\s,.]|$))';
+  var UNIT=/^(건|개|곳|편|번|분|시|원|명|일|년|월|자|초|가지|단계|째|만|천|줄|쪽|회|차|위|배|살|권|장|칸|대|점|퍼센트|px)/;
+  t=t.replace(new RegExp('(지시\\s*)?(#\\s*\\d+|\\[[^\\]]*\\])((\\s*[·,~→]\\s*)(#\\s*\\d+|\\[[^\\]]*\\]))*([가-힣]+|'+DEP+')?','g'),function(m){var w=m.replace(/^(지시\s*)?(#\s*\d+|\[[^\]]*\])((\s*[·,~→]\s*)(#\s*\d+|\[[^\]]*\]))*/,'');return w?' \u0004 ':' ';});
+  t=t.replace(new RegExp('(지시\\s*)?(^|[\\s,.:])(\\d{3})(?![\\d.,~%])([가-힣]*'+DEP+'?)','g'),function(m,pre,b,n,w,o,s){
+    if(UNIT.test(w)||/(약|총|모두|최대|최소|×)\s*$/.test(s.slice(0,o+(pre?pre.length:0)+b.length)))return m;return b+(w?' \u0004 ':' ');});
+  t=t.replace(/(^|[\s,.:])([A-D])(?![A-Za-z0-9])([가-힣]*)/g,function(m,b,l,w){return b+(w?' \u0004 ':' ');});
+  /* 동그라미 숫자: "⑤번" → "5번", 줄머리 표시(①)는 뺀다 */
+  t=t.replace(/([①-⑳])\s*(번|단계|째)/g,function(m,c,u){return (SAY_CIRC.indexOf(c)+1)+u;}).replace(/[①-⑳](\s*~\s*[①-⑳])?(\s*(은|는|이|가|을|를|도|의)(?=\s))?/g,', ');
+  /* 커밋 번호(7자 이상 영문숫자, 배포·커밋 뒤의 숫자 7자리) */
+  t=t.replace(/(배포|커밋|보정|라이브)\s*[0-9a-f]{7,40}(\s*[·,\/]\s*[0-9a-f]{7,40})*/gi,'$1').replace(/\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/gi,' ');
+  /* 숫자 모양: 통과 5 · 문제 0 → 통과 5건, 문제 0건 / 3/7단계 → 7단계 중 3단계 / 12/30 → 12월 30일 / 04:15 → 4시 15분 / 1~4 → 1에서 4 */
+  t=t.replace(/(통과|문제|맞음|어긋남|실패|성공)\s*(\d+)(?!\s*(건|개|곳|편|번|가지|단계|분|시간|일|%|\d))/g,'$1 $2건').replace(/(\d+건)\s*[·\/]\s*(?=(통과|문제|맞음|어긋남|실패|성공))/g,'$1, ')
+   .replace(/(\d+)\s*\/\s*(\d+)\s*단계/g,'$2단계 중 $1단계').replace(/\b(\d{1,2})\s*\/\s*(\d{1,2})\b/g,function(m,a,b){return +a>=1&&+a<=12&&+b>=1&&+b<=31?a+'월 '+b+'일':' ';})
+   .replace(/\b(\d{1,2}):(\d{2})\b/g,function(m,h,mi){return (+h)+'시'+(+mi?' '+(+mi)+'분':'');}).replace(/(\d)\s*~\s*(\d)/g,'$1에서 $2');
+  /* 영어 약어 → 우리말, 명령어 투·파일 이름·남은 영어 낱말(뒤 토씨까지)은 뺀다 */
+  for(var i=0;i<SAY_EN.length;i++)t=t.replace(SAY_EN[i][0],SAY_EN[i][1]);
+  t=t.replace(/\b(git|npx|npm|node|bash|wr)\s+[\w.\-\/]+(\s+[\w.\-\/]+)*\s*(하고|한\s*뒤|해서)?/gi,' ')
+   .replace(/(^|\s)[~.]?\/?[\w.-]*\/[\w.\/-]*/g,' ').replace(/[^\s,]+\.(mjs|js|md|json|sh|html|css|toml|py|mp4|png|jpg)\b(\s*(을|를|이|가|은|는|도|에|로|의|와|과|에서)(?=[\s,.]))?/gi,' ')
+   .replace(/[A-Za-z][A-Za-z0-9_\-]*(\s*[·\-]\s*[A-Za-z][A-Za-z0-9_\-]*)*(\s+(을|를|이|가|은|는|도|에|로|의|와|과|에서)(?=[\s,.]))?/g,' ');
+  t=t.replace(/["“”'‘’「」『』]/g,'').replace(/[→⇒➜]/g,', ').replace(/\s*[—–|;]\s*/g,', ').replace(/[^0-9가-힣%,.·:~!?…\s\u0004]/g,' ');
+  t=t.replace(/\s+/g,' ').replace(/\s+([,.:])/g,'$1').replace(/([,.:])(?=[^\s\d])/g,'$1 ').replace(/(,\s*)+/g,', ').replace(/,\s*([.:])/g,'$1').replace(/:\s*,/g,':')
+   .replace(/\s*·\s*(?=[\s,.]|$)/g,'').replace(/(^|\s)·\s*/g,'$1').replace(/\s(도|을|를|은|는|의|와|과|에서|으로)(?=[\s,.])/g,'$1').replace(/\s+/g,' ').replace(/^[\s,.:·]+|[\s,:·]+$/g,'');
+  return t;
+}
+/* "습니다" 투 → "어요" 투(말하듯), 메모 투("~함", "~됨")도 말로, 겹친 끝말은 하나로 */
+function sayYo(t){
+  t=t.replace(/(입니다|습니다|니다)(\s*(입니다|습니다|니다))+/g,'$1').replace(/([가-힣\d%])입니다/g,function(m,c){return c+sayJ(c,'이에요','예요');})
+   .replace(/합니다/g,'해요').replace(/(만듭|압|엽|겁|놉|듭|삽|웁)니다/g,function(m,s){return {'만듭':'만들어요','압':'알아요','엽':'열어요','겁':'거예요','놉':'놀아요','듭':'들어요','삽':'살아요','웁':'울어요'}[s];}).replace(/([가-힣])습니다/g,function(m,c){return c+sayEo(c);})
+   .replace(/([가-힣])니다/g,function(m,c){return sayBat(c)===17?sayB(c):m;});
+  var E='(?=[\\s,.]|$)';
+  t=t.replace(new RegExp('([가-힣])음'+E,'g'),function(m,c){return /[었았였했됐겠없있]/.test(c)?c+'어요':c==='않'?'않았어요':c==='남'?'남았어요':m;})
+   .replace(new RegExp('([가-힣])함'+E,'g'),function(m,c){return c==='포'?m:c+'했어요';}).replace(new RegExp('([가-힣])됨'+E,'g'),'$1됐어요')
+   .replace(new RegExp('(마침|끝냄|올라감|나옴|둠)'+E,'g'),function(m){return {'마침':'마쳤어요','끝냄':'끝냈어요','올라감':'올라갔어요','나옴':'나왔어요','둠':'뒀어요'}[m];});
+  return sayDedup(t);
+}
+function sayDedup(t){
+  for(var i=0;i<3;i++)t=t.replace(/(입니다|이에요|예요|어요|아요|해요|에요)(\s*(입니다|이에요|예요|어요|아요|해요|에요|요|니다|다)(?![가-힣]))+/g,'$1').replace(/요(\s*요)+/g,'요').replace(/(\S+)(\s+\1)+(?=[\s,.]|$)/g,'$1');
+  return t;
+}
+/* 말로 끝나지 않는 메모 마디("검수 통과", "배포")는 "~했어요"로 */
+var SAY_VN=/(통과|배포|확인|완료|수정|조회|검수|재검수|정리|추가|시작|반영|교체|적용|처리|기록|등록|설치|시험|점검|대조|비교|변경|삭제|제출|공개|게시|진행|작성|저장|분석|설계|추천|해결|복구|연결|보고|요청|전달|답변)$/;
+function sayFrag(g){
+  g=g.replace(/[\s,.:]+$/,'');if(!g)return '';
+  if(/(요|다)$/.test(g))return g;
+  if(/(^|\s)끝$/.test(g))return g.replace(/끝$/,'끝났어요');
+  if(SAY_VN.test(g))return g+'했어요';
+  if(/\d\s*(건|개|곳|편|가지|명)$/.test(g))return g+sayJ(g,'이에요','예요');
+  return '';
+}
+/* 이어 붙이기: 앞 마디 "~했어요" → "~했고" / 자를 때는 반대로 "~했고"·"~했지만" → "~했어요" */
+function sayLink(a){var m=a.match(/([가-힣])(어요|아요)$/);if(m&&sayBat(m[1]))return a.slice(0,-3)+m[1]+'고';return a.replace(/해요$/,'하고').replace(/돼요$/,'되고').replace(/이에요$/,'이고');}
+function sayEnd(a){var m=a.match(/([가-힣])이고$/);if(m)return a.slice(0,-2)+sayJ(m[1],'이에요','예요');m=a.match(/([가-힣])(고|지만)$/);if(m&&sayBat(m[1]))return a.slice(0,-m[2].length)+sayEo(m[1]);return a.replace(/하고$|하지만$/,'해요').replace(/되고$/,'돼요');}
+/* [149 보정] 번호 표시(\u0004)가 든 마디(쉼표 단위)는 통째로 뺀다. 끝 마디를 뺐으면 \u0005 를 붙여 끝말을 다시 맺게 한다 */
+function sayDrop(p,whole){p=String(p||'').replace(/^[\s,.:]+|[\s,.:]+$/g,'');if(p.indexOf('\u0004')<0)return p;
+  var gs=p.split(/\s*,\s*/);if(whole&&gs[0].indexOf('\u0004')>=0)return '';  /* 첫 마디가 빠지면 뒤 마디만으로는 뜻이 끊겨서 문장째 뺀다 */
+  var ok=gs.filter(function(g){return g.indexOf('\u0004')<0&&g.replace(/\s/g,'');});
+  if(!ok.length)return '';var cutEnd=gs[gs.length-1].indexOf('\u0004')>=0;
+  return ok.join(', ').replace(/\s+/g,' ').replace(/^[\s,.:]+|[\s,.:]+$/g,'')+(cutEnd?'\u0005':'');}
+/* 글 → 말로 끝나는 문장들. 메모 투("완료: 검수 통과")도 말로. 못 바꾸면 [] */
+function saySents(raw){
+  var t=sayClean(raw);if(!t)return [];
+  var pre='';
+  var m=t.match(/^(완료|끝|결정\s*필요|기다림|보류|멈춤)\s*:\s*(.*)$/);
+  if(m){t=m[2];pre=/결정/.test(m[1])?'대표님이 정하실 일이 하나 있어요.':/기다림/.test(m[1])?'앞 일이 끝나길 기다리는 중이에요.':/보류/.test(m[1])?'일 하나를 잠시 미뤄 두었어요.':/멈춤/.test(m[1])?'일 하나를 잠시 멈췄어요.':'';}
+  /* "A: B" — A 가 "…결과"면 "A는 B", 검수·확인 같은 일이면 "A에서 B", 아니면 B 만 */
+  t=t.replace(/^([^:.]{1,24}):\s*(?=\S)/,function(m0,a){a=a.trim();if(/결과$/.test(a))return sayP(a,'는')+' ';if(/(검수|재검수|확인|시험|조회|대조|점검)$/.test(a))return a+'에서 ';return '';});
+  t=sayYo(t);
+  var ell=/…\s*$/.test(t);t=t.replace(/…/g,' ').replace(/\s+/g,' ').trim();
+  var parts=t.replace(/([요다])\s*[.!?](\s+|$)/g,'$1.\u0001').replace(/\.\s+/g,'.\u0001').split('\u0001'),out=[];
+  for(var i=0;i<parts.length;i++){var p=sayDrop(parts[i],1);if(!p)continue;if(p.indexOf('\u0005')>=0){p=sayEnd(p.replace('\u0005',''));if(!/(요|다)$/.test(p))continue;}
+    var last=i===parts.length-1&&ell;
+    if(/(요|다)$/.test(p)&&!last){out.push(p+'.');continue;}
+    /* 잘린 문장·메모 투: 쉼표 마디 중 말로 끝나는 데까지만 */
+    var gs=p.split(/,\s*/),ok=[];
+    for(var j=0;j<gs.length;j++){var f=(last&&j===gs.length-1)?'':sayFrag(gs[j]);if(!f){if(last&&ok.length)ok[ok.length-1]=ok[ok.length-1];break;}ok.push(f);}
+    if(!ok.length&&last&&gs.length>1){var e=sayEnd(gs[0]);if(/(요|다)$/.test(e))ok.push(e);}
+    if(ok.length){for(var q=0;q<ok.length-1;q++)ok[q]=sayLink(ok[q]);out.push(ok.join(', ')+'.');}
+    break;
+  }
+  if(pre)out.unshift(pre);
+  return out.map(sayDedup);
+}
+/* 문장들을 n 자 안에서 앞에서부터. 첫 문장이 길면 쉼표 마디(…했고,)에서 끊어 "…했어요." */
+function sayFit(ss,n){
+  var out='',k;
+  for(var i=0;i<ss.length;i++){var s=ss[i];
+    if((out?out.length+1:0)+s.length<=n){out+=(out?' ':'')+s;continue;}
+    if(!out){var gs=s.replace(/\.$/,'').split(/,\s*/),acc='';
+      for(k=0;k<gs.length;k++){var nx=(acc?acc+', ':'')+gs[k];if(nx.length>n-1)break;acc=nx;}
+      if(acc&&k<gs.length){acc=sayEnd(acc);if(/(요|다)$/.test(acc))out=acc+'.';}}
+    break;}
+  return out;
+}
+function sayDur2(ms){var m=Math.floor(Math.max(0,ms)/60000);if(m<1)return '';var h=Math.floor(m/60);if(!h)return m+'분';if(h>=24)return Math.floor(h/24)+'일';return h+'시간';}
+var SAY_LEN=90;  /* 16초 안: 한국어 목소리는 1초에 6~7자 → 인사 전체 90자까지(쉼표·마침표 쉼 포함 약 13~15초) */
+/* 말로 끝난 문장이 있나(필요·중요·주요 같은 이름씨 "~요"는 빼고) */
+function saySentQ(t){var re=/([가-힣])요(?=[.!?…,\s]|$)/g,m;while((m=re.exec(t))){if('필중수주'.indexOf(m[1])<0)return true;}return /(니다|했다|됐다)(?=[.!?…,\s]|$)/.test(t);}
 function helloText(c,now){
-  var t='안녕하세요, '+(c.label||c.agent)+'입니다. ',st=sayTitle(c.title),ti=st.t,n=(c.works||[]).length;
+  var name=c.label||c.agent,t='안녕하세요, '+name+sayJ(name,'이에요.','예요.')+' ',n=(c.works||[]).length;
+  var title=String(c.title||''),tc=sayClean(title).replace(/\s*하는\s*일\s*:.*$/,''),ci=tc.indexOf(':');tc=(ci>=0?tc.slice(0,ci+1)+' '+sayDrop(tc.slice(ci+1)):sayDrop(tc)).replace(/[\u0004\u0005]/g,'').replace(/\s+/g,' ').trim();
+  var talk=/(어|아|해|줘|야|지)[.!?](\s|$)/.test(tc),isSent=saySentQ(sayYo(tc))||/결과\s*:/.test(tc),ask=!isSent&&/\?\s*$/.test(tc);
+  var st=isSent||ask||talk?{t:'',cut:false}:sayTitle(tc);
+  if(st.t&&/[가-힣]까$/.test(st.t))st.t=st.t.replace(/까$/,'지')+' 정하기';  /* 결정 질문 제목 "…어디에 둘까" → "…어디에 둘지 정하기" */
+  var adv=/^(다시|이어서|계속)\s/.test(st.t)&&!st.cut;  /* "다시 진행" → "다시 진행하고 있어요" */  /* talk: 대표님이 반말로 쓴 지시 원문("…멈춰 있었어. …해 줘")은 일 이름으로 못 바꿔서 읽지 않는다 */
   if(c.working){
-    if(ti&&(st.cut||n>1))t+='지금 '+ti.replace(/\s+일$/,'')+' 등의 일을 하고 있습니다. ';else if(ti)t+='지금 하는 일은 '+ti+'입니다. ';else t+='지금 일하는 중입니다. ';
-    var d=c.since?sayDur(now-c.since):'';t+=d?d+'째입니다.':'방금 시작했습니다.';
-  }else if(ti){
-    t+=st.cut?'지금은 쉬는 중이고, 마지막으로 '+ti+' 등의 일을 했습니다. ':'지금은 쉬는 중이고, 마지막 일은 '+ti+'입니다. ';
-    var e=c.last_ts?sayDur(now-c.last_ts):'';t+=e?'쉰 지 '+e+'째입니다.':'방금 끝냈습니다.';
-  }else t+='지금은 쉬는 중이고, 아직 한 일이 없습니다.';
-  return t.slice(0,200);
+    var d=c.since?sayDur2(now-c.since):'',ti=st.t;
+    /* [149 보정] 할 일 제목이 보고 글(이미 끝말로 끝남·"결과"·쉼표 두 개 넘는 30자 넘는 글·반말 끝)이면 제목은 읽지 않고 "○분째 일하고 있어요"만 */
+    var rep=isSent||/결과/.test(tc)||(tc.split(',').length>2&&tc.length>30)||/(었어|았어|였어|했어|있어|없어|야|지|요|다)$/.test(ti||'');
+    if(ti&&!rep){ti=ti.replace(/\s+일$/,'');t+='지금 '+(d?d+'째 ':'')+(st.cut||n>1?ti+' 등의 일을 하고':adv?ti+'하고':sayP(ti,'를')+' 하고')+' 있어요.';}
+    else if(ask)t+='지금 '+(d?d+'째 ':'')+'대표님 질문에 답하고 있어요.';
+    else t+=d?'지금 '+d+'째 일하고 있어요.':'방금 일을 시작했어요.';
+    return sayDedup(t).trim();
+  }
+  var since=c.team&&!c.online&&c.hb?c.hb:c.last_ts,e=since?sayDur2(now-since):'';
+  var off=(c.team||c.agent==='secretary')&&!c.online;
+  t+='지금은 '+(e?e+'째 ':'')+(off?'꺼져 있어요.':c.team?'다음 지시를 기다리고 있어요.':c.agent==='secretary'?'대화를 기다리고 있어요.':'쉬고 있어요.');
+  var rs=saySents(c.result),body='';
+  if(rs.length)body=sayFit(rs,SAY_LEN-t.length-7);
+  if(!body&&isSent){var ts=saySents(title);if(ts.length)body=sayFit(ts,SAY_LEN-t.length-7);}
+  if(body)t+=' '+(/^(지금|현재|아무것도|다만|대표님이|앞 일이|일 하나를)/.test(body)?'':'마지막으로 ')+body;
+  else if(ask)t+=' 마지막으로 대표님 질문에 답했어요.';
+  else if(st.t){var p=st.t.replace(/\s+일$/,'');t+=' 마지막으로 '+(st.cut?p+' 등의 일을 끝냈어요.':adv?p+'했어요.':sayP(p,'를')+' 끝냈어요.');}
+  return sayDedup(t).trim();
 }
 function hiCard(k){var w=document.querySelector('.ag-card[data-a="'+k+'"]');return w;}
 /* 말하는 카드에 자막·멈추기 버튼·영상을 붙인다. 처음 누를 때와, 말하는 중에 카드를 새로 그릴 때(card) 둘 다 */
@@ -3710,7 +3882,7 @@ function drawTeam(d,now){
     /* 접혀 있어도 6명이 작게 한 줄: 일하는 팀만 움직이고 이름표. 누르면 펼침 */
     var r=el('button','tm-row');r.type='button';r.setAttribute('aria-label','팀 '+cs.length+'명 펼쳐 보기'+(wk.length?', 일하는 중: '+wk.join(', '):''));
     r.onclick=function(){TEAM_OPEN=true;drawTeam(LAST_D,Number(LAST_D.now)||Date.now());};
-    cs.forEach(function(c){var m=el('span','tm-m '+(c.working?'on':'off'));m.appendChild(tmPic(c.agent,!!c.working,true));var nm=el('span','tm-nm',short(c.label||c.agent));nm.style.background=color(c.agent);m.appendChild(nm);r.appendChild(m);});
+    cs.forEach(function(c){var m=el('span','tm-m '+(c.working?'on':'off'));m.appendChild(tmPic(c.agent,!!c.working,true,isDown(c)));var nm=el('span','tm-nm',short(c.label||c.agent));nm.style.background=color(c.agent);m.appendChild(nm);r.appendChild(m);});
     w.appendChild(r);return;
   }
   var g=el('div','ag-cards fold-in');cs.forEach(function(c){g.appendChild(card(c,now));});w.appendChild(g);
