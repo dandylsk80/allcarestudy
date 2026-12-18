@@ -481,7 +481,7 @@ async function handleLog(request, env) {
     if (on && (cur.status === 'done' || cur.status === 'moved')) return J({ ok: false, error: '끝난 일은 되돌리지 않습니다(새 항목으로 넣어 주세요)' }, 409);
     if (on && cur.status === 'stop') return J({ ok: false, error: '멈춘 일입니다. 다시 시작으로 되돌린 뒤 가져가세요' }, 409);
     const uset = {}; if (result) uset.result = result; if (fin) uset.done_ts = now; if (st === 'done') uset.end_kind = 'done';
-    const u = await itemSet(env, id, st, 'pc', { on: on, set: uset, now: now });
+    const u = await itemSet(env, id, st, 'pc', { on: on, set: uset, now: now, noEnd: fin }); /* [167] 끝·결정 필요는 아래에서 직접 닫음, 기다림 등은 itemSet 이 닫음 */
     if (!u.ok) return J({ ok: false, error: u.error || 'not changed' }, 409);
     /* 결정 필요 + 펼침 내용(decide.mjs): 새 결정이면 이전 답은 지운다 */
     if (st === 'decide' && b.decide) {
@@ -995,11 +995,25 @@ async function itemSet(env, id, to, by, o) {
   };
   /* [132-5] o.stmt: 실행하지 않고 문장만 돌려준다(옮기기 apply 가 한 묶음(batch)으로 한꺼번에 — 전부 되거나 전부 안 되게). 판 번호는 부른 쪽이 올린다 */
   if (o.stmt) return { ok: true, stmt: build(true) };
+  /* [167] 바꾸기 전 모습(하던 일이 다른 상태로 빠지면 팀 카드 '하는 일'을 닫으려고). 가져가기(pick)·끝 기록을 직접 남기는 곳(noEnd)은 건너뜀 */
+  let prev = null;
+  if (!o.pick && !o.noEnd && to !== 'doing' && to !== 'taken') { try { prev = await env.DB.prepare('SELECT id, text, title, status, pc, team, taken_ts, test, later FROM agent_inbox WHERE id = ?1').bind(num(id)).first(); } catch (e) {} }
   let row;
   try { row = await build(true).first(); } catch (e) { row = await build(false).first(); } /* touch_ts 칸을 못 붙였을 때만 예전 모양 */
   if (!row) return { ok: false, error: '바뀌지 않았습니다(이미 다른 상태)' };
   await lvBump(env);
+  if (prev && (prev.status === 'doing' || prev.status === 'taken')) { try { await endOpen(env, prev, to, set, now); } catch (e) {} }
   return { ok: true, row: row };
+}
+/* [167] 진행 중(doing·taken)이던 지시가 대기·나중에·기다림·멈춤·결정 필요·끝 등으로 빠지면 그 팀 카드에 'end' 를 한 번 남긴다.
+   이미 닫혀 있으면(마지막 기록이 시작이 아니면) 남기지 않아 겹치지 않는다 */
+async function endOpen(env, prev, to, set, now) {
+  const team = rowTeam(prev), card = cardOf(team), aid = 'inbox-' + prev.id;
+  const lr = await env.DB.prepare('SELECT ev, pc FROM agent_log WHERE agent = ?1 AND aid = ?2 ORDER BY ts DESC, id DESC LIMIT 1').bind(card, aid).first();
+  if (!lr || lr.ev !== 'start') return;
+  const nm = st6({ status: to, later: set.later != null ? set.later : prev.later, end_kind: set.end_kind }).label || to;
+  const why = set.result ? String(set.result) : '';
+  await logAdd(env, [now, prev.pc || lr.pc || '', card, 'end', aid, clean(refNo(prev.id) + ' ' + itemTitle(prev), 100), clean(nm + (why && why.indexOf(nm) !== 0 ? ': ' + why : ''), 100), prev.taken_ts || null, prev.taken_ts ? now - prev.taken_ts : null, prev.test ? 1 : 0], team);
 }
 /* 그 팀(·컴퓨터)의 진행 중 일을 멈춤으로. 꺼져 있으면 예전 모양(대기 + "멈춤…" 글, doing·taken 만), 켜져 있으면 stop(결정 답을 이미 넘긴 answered 도) */
 async function stopRows(env, team, pc, why, by) {
@@ -1091,12 +1105,13 @@ async function itemSetEv(env, b, pc, now) {
   else if (T.st === 'done' || T.st === 'cancel') { set.done_ts = now; set.end_kind = T.end; if (result) set.result = result; }
   else if (result) set.result = result;
   if (po !== undefined) set.pc_only = po || null;
-  const u = await itemSet(env, id, T.st, 'pc', { on: true, set: set, now: now });
+  const selfEnd = !!(mine && cur.taken_ts && (T.st === 'done' || T.st === 'decide' || T.st === 'cancel' || T.st === 'stop'));
+  const u = await itemSet(env, id, T.st, 'pc', { on: true, set: set, now: now, noEnd: selfEnd }); /* [167] 아래에서 직접 닫는 경우만 빼고 itemSet 이 닫음 */
   if (!u.ok) return u;
   if (T.st !== 'doing') await lockRelease(env, id);
   const nm = st6({ status: T.st, later: T.later, end_kind: T.end }).label;
   await chatAdd(env, cardOf(team), id, refNo(id) + ' 상태를 바꿨어요: ' + nm + (result ? ' — ' + result : ''), pc, cur.test);
-  if (mine && cur.taken_ts && (T.st === 'done' || T.st === 'decide' || T.st === 'cancel' || T.st === 'stop')) {
+  if (selfEnd) {
     await logAdd(env, [now, pc, cardOf(team), 'end', 'inbox-' + id, clean(refNo(id) + ' ' + cur.text, 100), clean(nm + (result ? ': ' + result : ''), 100), cur.taken_ts, now - cur.taken_ts, cur.test ? 1 : 0], team);
   }
   return { ok: true, id: id, status: T.st, label: nm };
@@ -2054,7 +2069,7 @@ async function lockTake(env, b, pc, now) {
   }
   if (why) {
     await lockRelease(env, id);
-    await itemSet(env, id, 'wait', 'pc', { set: { wait_on: JSON.stringify({ repos: keys, needs: needs }), result: clean(why, 100) }, now: now });
+    await itemSet(env, id, 'wait', 'pc', { set: { wait_on: JSON.stringify({ repos: keys, needs: needs }), result: clean(why, 100) }, now: now, noEnd: cur.status === 'doing' });
     await chatAdd(env, cardOf(team), id, noLb(id, on) + ' 기다려요: ' + why + '. 풀리면 이어서 할게요.', pc, cur.test);
     /* 팀 카드에서 '하는 일'로 남지 않게 그 지시 기록을 닫는다(다시 시작하면 새로 열림) */
     if (cur.status === 'doing') await logAdd(env, [now, pc, cardOf(team), 'end', 'inbox-' + id, clean(noLb(id, on), 100), clean('기다림: ' + why, 100), null, null, cur.test ? 1 : 0], team);
@@ -2616,6 +2631,16 @@ export async function agentsData(env) {
   const now = Date.now();
   const rs = await env.DB.prepare('SELECT id, ts, pc, agent, ev, aid, title, result, start_ts, dur_ms, test FROM agent_log ORDER BY ts DESC, id DESC LIMIT 400').all();
   const rows = (rs && rs.results) || [];
+  /* [167] 끝 기록 없이 남은 지시 시작(inbox-번호)은 지시 상태와 대조 — 이미 진행 중이 아니면(대기·기다림·멈춤·결정 필요·끝 등) '일하는 중'으로 세지 않는다.
+     옮겨진 지시(moved)·없는 번호는 예전처럼 둔다 */
+  const notWork = {};
+  try {
+    const ids = []; rows.forEach(function (r) { const m = r.ev === 'start' && now - r.ts < WORKING_MAX_MS && /^inbox-(\d+)$/.exec(r.aid || ''); if (m && ids.indexOf(Number(m[1])) < 0) ids.push(Number(m[1])); });
+    if (ids.length) {
+      const st = await env.DB.prepare('SELECT id, status FROM agent_inbox WHERE id IN (' + ids.slice(0, 90).map(function (x, i) { return '?' + (i + 1); }).join(', ') + ')').bind(...ids.slice(0, 90)).all();
+      ((st && st.results) || []).forEach(function (x) { if (IN_PROG.indexOf(x.status) < 0 && x.status !== 'moved') notWork['inbox-' + x.id] = 1; });
+    }
+  } catch (e) {}
   const cards = AGENT_LIST.map(function (a) {
     const mine = rows.filter(function (r) { return r.agent === a[0]; });
     const last = mine[0] || null;
@@ -2625,7 +2650,7 @@ export async function agentsData(env) {
     for (const r of mine) {
       const id = r.aid || ('#' + r.id);
       if (r.ev === 'end') { ended[id] = 1; continue; }
-      if (r.ev === 'start' && !ended[id] && now - r.ts < WORKING_MAX_MS) { ended[id] = 1; if (/^<channel/.test(r.title || '')) continue; /* 지시함 일은 inbox-번호 기록이 따로 있음 */ works.push({ title: r.title || '', since: r.ts, pc: PC_LABEL[r.pc] || r.pc }); }
+      if (r.ev === 'start' && !ended[id] && !notWork[id] && now - r.ts < WORKING_MAX_MS) { ended[id] = 1; if (/^<channel/.test(r.title || '')) continue; /* 지시함 일은 inbox-번호 기록이 따로 있음 */ works.push({ title: r.title || '', since: r.ts, pc: PC_LABEL[r.pc] || r.pc }); }
     }
     if (works.length) { working = true; doing = { title: works[0].title, ts: works[works.length - 1].since }; }
     let lastTitle = '';
