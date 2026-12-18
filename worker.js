@@ -1,4 +1,4 @@
-import { agentsRoute, dashTabs, postMorningBrief, setSecStats } from './agents.mjs';
+import { agentsRoute, dashTabs, postMorningBrief, setSecStats, schedWake } from './agents.mjs';
 import { apCompare, ppCompare } from './ap-compare.mjs';  /* 올페이스토어 2주 자동 비교 [64] */  /* 담당 기록·/dashboard/agents (2026-12-15 [34]) */
 /* 2026-10-30 IndexNow 중지 — 재개는 사용자 지시가 있을 때만(날짜로 자동 재개하지 않는다).
    이 워커가 25곳 IndexNow 관문이다(indexnowGate · /api/indexnow-gate). 다른 워커는 IndexNow 요청을 여기로 보내고,
@@ -13935,6 +13935,8 @@ ${HEADER}<div class="wrap" style="text-align:center;padding-top:80px">
   },
   async scheduled(event, env, ctx) {
     INDEXNOW_ENV = env;
+    /* [148] 일정 칸 시각이 된 줄의 [번호] 를 대기 맨 앞으로 — 컴퓨터가 꺼져 있어도 크론마다 한 번(같은 줄·같은 날은 한 번만 깨움) */
+    try { const w = await schedWake(env, Date.now(), { force: true }); if (w && w.woke && w.woke.length) console.log('일정 깨우기 ' + w.woke.join(',')); } catch (e) { console.log('일정 깨우기 실패: ' + (e && e.message)); }
     /* 검색 노출·색인 수집(KST 03:00~05:40, 20분마다 조각) — 아래 발행·IndexNow 로 흘러가지 않게 바로 끝낸다 */
     if (event.cron === SEARCH_CRON) {
       try {

@@ -164,6 +164,8 @@ async function handleLog(request, env) {
        [128] 팀 값이 없는 옛 채널은 본부1팀. 팀 켜짐 신호 thb-<팀> 도 남긴다 */
     const team = teamOf(b);
     await hbPut(env, 'thb-' + team, pc, now);
+    /* [148] 일정 칸 시각이 된 줄의 [번호] 를 대기 맨 앞으로(1분에 한 번만, 스위치 꺼짐이면 그냥 지나감) */
+    try { await schedWake(env, now); } catch (e) {}
     if ((await ctlGet(env, team)).paused) return J({ ok: true, item: null, pc: pc, paused: 1 });
     const r = await claimNext(env, pc, now, team);
     return J({ ok: true, item: r || null, pc: pc });
@@ -1644,6 +1646,57 @@ async function schedEv(env, b, now) {
   await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('sched', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(L.join('\n'), now).run();
   await lvBump(env);
   return { ok: true, n: L.length, lines: L };
+}
+/* [148] 일정 칸 시각이 되면 그 줄의 [번호] 를 깨운다(2026-12-18).
+   - 날짜 하나짜리 줄만(범위 줄 "~" 은 매일 도는 일 안내라 건너뜀). 줄 날짜(한국 시간)가 오늘이고 시각이 지났으면(시각 없으면 09:00) 그 줄의 [번호]·#번호 항목이
+     대기·나중에(status 'sent')일 때만 대기 맨 앞으로(itemSet 한 길, by '일정'). 진행 중·다음 단계 대기·결정 필요·멈춤·완료·뺌·보류는 그대로.
+   - 같은 줄·같은 날은 한 번만: agent_tasks 'schedwake-<날짜>-<줄 해시>' 를 먼저 넣은 쪽만 깨운다(두 길이 동시에 와도 한 번).
+   - 부르는 곳: 채널 가져가기(ev 'inbox-claim', 15초마다)에서 1분에 한 번('schedwake-at' 시각으로 조절) + worker.js 크론 맨 앞(force).
+   - 스위치(items-on)가 꺼져 있으면 아무것도 안 함. 8일 지난 기록은 지운다. */
+const SCHED_WAKE_MS = 60 * 1000;
+function lineHash(s) { let h = 2166136261; s = String(s); for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
+function hm5(t) { const m = String(t || '').match(/^(\d{1,2}):(\d{2})$/); return m ? (m[1].length < 2 ? '0' : '') + m[1] + ':' + m[2] : '09:00'; }
+export async function schedWake(env, now, o) {
+  o = o || {};
+  now = Number(now) || Date.now();
+  if (!env || !env.DB || !(await itemsOn(env))) return { ok: true, off: 1, woke: [] };
+  if (!o.force) {
+    const g = await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('schedwake-at', '', ?1, '', 0) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts WHERE excluded.ts - agent_tasks.ts >= ?2 RETURNING k").bind(now, SCHED_WAKE_MS).first();
+    if (!g) return { ok: true, skip: 1, woke: [] };
+  } else {
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('schedwake-at', '', ?1, '', 0) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts").bind(now).run();
+  }
+  await ordEnsure(env);
+  const today = kstDay(now), hm = kstHm(now), woke = [];
+  const lines = await schedLines(env);
+  for (const l of lines) {
+    const x = schedObjs([l])[0];
+    /* 범위 줄("12-18~12-24 18:00 …")은 '매일 저절로 도는 일' 안내라 깨우지 않는다 — 날짜 하나짜리 줄만 */
+    if (!x || x.from !== x.to || x.from !== today || hm < hm5(x.time)) continue;
+    const refs = [];
+    String(x.text).replace(/\[\s*(\d{1,7}(?:-[A-Za-z0-9]{1,4})?)\s*\]|#\s*(\d{1,7})/g, function (m0, a, b) { refs.push(a ? '[' + a + ']' : '#' + b); return m0; });
+    if (!refs.length) continue;
+    /* 같은 줄·같은 날 한 번만 — 먼저 넣은 쪽만 RETURNING 을 받는다 */
+    const got = await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, '', 0) ON CONFLICT(k) DO NOTHING RETURNING k").bind('schedwake-' + today + '-' + lineHash(l), clean(l, 200), now).first();
+    if (!got) continue;
+    const seen = {};
+    for (const ref of refs) {
+      const id = await resolveNo(env, ref);
+      if (!id || seen[id]) continue;
+      seen[id] = 1;
+      const cur = await env.DB.prepare('SELECT id, text, title, status, later, test FROM agent_inbox WHERE id = ?1').bind(id).first();
+      if (!cur || cur.status !== 'sent') continue;
+      const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = 0 AND id != ?1").bind(id).first();
+      const mv = mn && mn.m != null && Number.isFinite(Number(mn.m)) ? Number(mn.m) : id;
+      const ord = Math.min(mv, id) - 1;
+      const u = await itemSet(env, id, 'sent', '일정', { on: true, from: ['sent'], set: { later: 0, ord: ord, pc: null, taken_ts: null, wait_on: null }, now: now });
+      if (!u.ok) continue;
+      woke.push(id);
+      await chatAdd(env, cardOf('bonbu1'), id, '일정 시각: ' + refNo(id) + ' ' + cut(itemTitle(cur), 40) + ' → 대기 맨 앞', '', cur.test);
+    }
+  }
+  try { await env.DB.prepare("DELETE FROM agent_tasks WHERE k LIKE 'schedwake-2%' AND ts < ?1").bind(now - 8 * 86400000).run(); } catch (e) {}
+  return { ok: true, woke: woke };
 }
 /* 작업목록 사본 커밋을 맡을 한 곳(컴퓨터·팀) — 10분 임대, 같은 곳이 다시 오면 연장. {release:1} 이면 내려놓기 */
 const MDW_MS = 10 * 60 * 1000;
