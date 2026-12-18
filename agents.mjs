@@ -36,7 +36,22 @@ const TPHOTO_MAX_B64 = 400000; /* 팀 사진 한 장(base64) 최대 — 지시 #
 /* [137] 팀 카드 영상(mp4, 사장님이 자르고 반복 처리한 것 그대로) — D1 한 칸 2MB 아래라 원본 약 1.4MB 까지. 올리기는 sites-tools/agentlog/team-video.mjs */
 const TVIDEO_MAX_B64 = 1900000;
 /* [137] 팀 카드 목소리(유튜브와 같은 SunHi). 글자 200자까지, 무료 등급 60초 20회라 서버는 60초 15회까지만 부른다(같은 글은 캐시) */
-const TTS_MAX = 200, TTS_RL_N = 15, TTS_RL_MS = 60000, TTS_VOICE = 'ko-KR-SunHiNeural';
+const TTS_MAX = 200, TTS_RL_N = 15, TTS_RL_MS = 60000;
+/* [162] 팀마다 다른 목소리(대표님 "담당 목소리가 다 똑같아"). 팀 사진이 모두 20~30대 여성이라 한국어 여성 목소리 셋(선히·지민·유진)에
+   빠르기(r)·높낮이(p)를 달리해 9팀이 겹치지 않게. 서현(어린이)·순복(어르신)은 사진과 안 맞아 뺌. HD 목소리는 무료 한도 밖이라 안 씀.
+   표에 없는 팀은 본부1팀 목소리. 서버 캐시 열쇠에 목소리·빠르기·높낮이를 넣어 예전(모두 선히) 캐시와 섞이지 않는다 */
+export const TTS_VOICES = {
+  main: { v: 'ko-KR-SunHiNeural', r: '+0%', p: '+0%' },
+  bonbu2: { v: 'ko-KR-JiMinNeural', r: '-4%', p: '-6%' },
+  planner: { v: 'ko-KR-YuJinNeural', r: '+8%', p: '+4%' },
+  analyst: { v: 'ko-KR-SunHiNeural', r: '-6%', p: '-8%' },
+  design: { v: 'ko-KR-JiMinNeural', r: '-2%', p: '+8%' },
+  marketing: { v: 'ko-KR-YuJinNeural', r: '+12%', p: '+10%' },
+  scout: { v: 'ko-KR-SunHiNeural', r: '+10%', p: '+10%' },
+  qa: { v: 'ko-KR-JiMinNeural', r: '+8%', p: '+0%' },
+  secretary: { v: 'ko-KR-YuJinNeural', r: '-8%', p: '-8%' }
+};
+function ttsVoice(a) { return Object.prototype.hasOwnProperty.call(TTS_VOICES, a) ? TTS_VOICES[a] : TTS_VOICES.main; }
 /* 결정 필요 내용 정리: { what:[3줄], options:[{key,title,desc,rec,files:[id]}] } — 글자만 남기고 길이 제한 */
 function cleanDecide(d) {
   if (!d || typeof d !== 'object') return null;
@@ -2690,19 +2705,21 @@ async function tvResp(request, env, id) {
 }
 function ttsEsc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;'); }
 /* 유튜브 azure.mjs 와 같은 SSML(문장 사이 0.25초 쉼, 빠르기 그대로) */
-function ttsSsml(text) {
+function ttsSsml(text, vo) {
+  vo = vo || ttsVoice('main');
   const body = text.split(/(?<=[.?!])\s+/).filter(Boolean).map(ttsEsc).join('<break time="250ms"/>');
-  return '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="ko-KR"><voice name="' + TTS_VOICE + '"><prosody rate="+0%">' + body + '</prosody></voice></speak>';
+  return '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="ko-KR"><voice name="' + vo.v + '"><prosody rate="' + vo.r + '" pitch="' + vo.p + '">' + body + '</prosody></voice></speak>';
 }
 function ttsNo(why) { return J({ ok: false, fallback: true, error: why }); }
 /* 화면 글 → mp3 응답. 같은 글은 서버 캐시(30일)로 다시 부르지 않는다. 키(AZURE_TTS_KEY)는 본부팀이 시크릿으로 등록 */
-export async function ttsResp(env, text0, origin) {
+export async function ttsResp(env, text0, origin, who) {
+  const vo = ttsVoice(String(who || ''));
   const text = String(text0 == null ? '' : text0).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return J({ ok: false, error: '읽을 글이 없습니다' });
   if (text.length > TTS_MAX) return J({ ok: false, error: TTS_MAX + '자까지 읽을 수 있습니다' });
   if (!env.AZURE_TTS_KEY) return ttsNo('nokey');
   const hd = { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' };
-  const ck = new Request(origin + '/__tts-cache/' + hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(TTS_VOICE + '|' + text))));
+  const ck = new Request(origin + '/__tts-cache/' + hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(vo.v + '|' + vo.r + '|' + vo.p + '|' + text))));
   const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
   if (cache) { const hit = await cache.match(ck).catch(function () { return null; }); if (hit) return new Response(hit.body, { headers: Object.assign({ 'X-Tts': 'cache' }, hd) }); }
   /* 연타 막기: 최근 60초 부른 시각을 D1 한 칸에 둔다 */
@@ -2715,7 +2732,7 @@ export async function ttsResp(env, text0, origin) {
   const region = String(env.AZURE_TTS_REGION || 'koreacentral').replace(/[^a-z0-9]/g, '');
   let r = null;
   try {
-    r = await fetch('https://' + region + '.tts.speech.microsoft.com/cognitiveservices/v1', { method: 'POST', headers: { 'Ocp-Apim-Subscription-Key': env.AZURE_TTS_KEY, 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'User-Agent': 'company-tts' }, body: ttsSsml(text) });
+    r = await fetch('https://' + region + '.tts.speech.microsoft.com/cognitiveservices/v1', { method: 'POST', headers: { 'Ocp-Apim-Subscription-Key': env.AZURE_TTS_KEY, 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'User-Agent': 'company-tts' }, body: ttsSsml(text, vo) });
   } catch (e) { return ttsNo('fetch'); }
   if (!r || !r.ok) return ttsNo('azure ' + (r ? r.status : 0));
   const buf = await r.arrayBuffer();
@@ -2825,7 +2842,7 @@ export async function agentsRoute(request, env, path) {
         return J({ ok: true, map: map });
       }
       /* [137] 팀 인사 목소리: 화면이 만든 글(200자까지) → mp3. 키가 없거나 막히면 JSON {fallback:true} → 화면이 브라우저 음성으로 */
-      if (b.op === 'tts') return await ttsResp(env, b.text, new URL(request.url).origin);
+      if (b.op === 'tts') return await ttsResp(env, b.text, new URL(request.url).origin, b.a);
       /* 결정 시안 사진 한 장(base64) */
       if (b.op === 'file') {
         const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1').bind(num(b.id)).first();
@@ -4104,14 +4121,17 @@ function hiStop(){
 }
 /* 아이폰은 누른 순간에만 소리를 열어 준다 → 누를 때 소리 장치를 먼저 깨워 두고, 서버 음성이 오면 그걸로 */
 function acGet(){var C=window.AudioContext||window.webkitAudioContext;if(!C)return null;try{if(!HI.ac)HI.ac=new C();if(HI.ac.state==='suspended'&&HI.ac.resume)HI.ac.resume();}catch(e){return null;}return HI.ac;}
-function sayLocal(text,done){
+/* [162] 서버 목소리를 못 쓸 때(브라우저 목소리): 팀 표의 빠르기·높낮이를 그대로 옮기고, 여성 한국어 목소리를 먼저 고른다(팀 사진이 모두 여성) */
+var TTS_V=${JSON.stringify(TTS_VOICES)};
+function sayLocal(text,done,a){
   var S=window.speechSynthesis;if(!S||!window.SpeechSynthesisUtterance){done();return;}
-  try{S.cancel();var u=new SpeechSynthesisUtterance(text);u.lang='ko-KR';u.rate=1.05;
-    var vs=(S.getVoices&&S.getVoices())||[],v=null;for(var i=0;i<vs.length;i++){if(/^ko/i.test(vs[i].lang)){v=vs[i];break;}}if(v)u.voice=v;
+  try{S.cancel();var u=new SpeechSynthesisUtterance(text);u.lang='ko-KR';
+    var o=Object.prototype.hasOwnProperty.call(TTS_V,a)?TTS_V[a]:TTS_V.main,pc=function(x){return (parseFloat(x)||0)/100;};u.rate=Math.max(.5,Math.min(2,1.05*(1+pc(o.r))));u.pitch=Math.max(0,Math.min(2,1+2*pc(o.p)));
+    var vs=(S.getVoices&&S.getVoices())||[],v=null,f=null;for(var i=0;i<vs.length;i++){if(!/^ko/i.test(vs[i].lang))continue;if(!v)v=vs[i];if(!f&&/female|여성|여자|yuna|heami|sunhi|jimin|yujin|seoyeon|sora/i.test(vs[i].name))f=vs[i];}if(f||v)u.voice=f||v;
     u.onend=function(){done();};u.onerror=function(){done();};S.speak(u);}catch(e){done();}
 }
-function sayServer(text,ok,fail){
-  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'tts',text:text})}).then(function(r){
+function sayServer(text,ok,fail,a){
+  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'tts',text:text,a:a||''})}).then(function(r){
     var ct=r.headers.get('Content-Type')||'';
     if(r.ok&&ct.indexOf('audio/')===0)return r.arrayBuffer().then(ok);
     return r.json().then(function(j){if(j&&j.error==='nokey')TTS_SRV=false;fail();});
@@ -4134,14 +4154,14 @@ function hello(k){
     document.querySelectorAll('.tm-tmp').forEach(function(x){if(x.parentNode)x.parentNode.removeChild(x);});};
   HI.t=setTimeout(hiStop,HI_MAX*1000+400);
   var fin=function(){if(HI.my===my)hiStop();};
-  if(!TTS_SRV){sayLocal(text,fin);return;}
+  if(!TTS_SRV){sayLocal(text,fin,k);return;}
   var ac=acGet();
   try{if(window.speechSynthesis&&window.SpeechSynthesisUtterance)speechSynthesis.speak(new SpeechSynthesisUtterance(''));}catch(e){}
   sayServer(text,function(buf){
     if(HI.my!==my)return;
     if(!ac){var au=new Audio(URL.createObjectURL(new Blob([buf],{type:'audio/mpeg'})));au.onended=fin;au.play().catch(fin);return;}
-    ac.decodeAudioData(buf,function(ab){if(HI.my!==my)return;var s=ac.createBufferSource();s.buffer=ab;s.connect(ac.destination);s.onended=fin;HI.src=s;s.start(0,0,Math.min(ab.duration,HI_MAX));},function(){if(HI.my===my)sayLocal(text,fin);});
-  },function(){if(HI.my===my)sayLocal(text,fin);});
+    ac.decodeAudioData(buf,function(ab){if(HI.my!==my)return;var s=ac.createBufferSource();s.buffer=ab;s.connect(ac.destination);s.onended=fin;HI.src=s;s.start(0,0,Math.min(ab.duration,HI_MAX));},function(){if(HI.my===my)sayLocal(text,fin,k);});
+  },function(){if(HI.my===my)sayLocal(text,fin,k);},k);
 }
 var SPK_SVG='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 function drawTeam(d,now){
