@@ -1029,7 +1029,7 @@ async function migrateDry(env, plan) {
   return { ok: !errors.length, mode: 'dry', n: items.length, first_no: ITEM_BASE, max_id: maxId, lines: lines, summary: summary, errors: errors.slice(0, 50) };
 }
 /* ev 'list-md' — 작업목록.md 자동 사본 글(설계 ③). 스위치가 꺼져 있어도 조회는 된다(시험용).
-   순서: [일정] → 진행 중·멈춤 → 결정 필요 → 다음 단계 대기 → 대기(순서대로, 나중에는 뒤) → 최근 14일 완료.
+   순서: [일정] → 진행 중·멈춤 → 결정 필요 → 다음 단계 대기 → ## 지금 할 일(대기, 순서대로) → ## 예약(나중에, 시작 날짜순·날짜 미정 뒤, [150]) → ## 끝난 일(최근 14일).
    제목 줄: "## [134] 제목 (옛 #101·[128]) (디자인팀) — 진행 중(본부1팀 3/6 단계) [집 컴]" */
 const OWNER_LABEL = {}; AGENT_LIST.forEach(function (a) { OWNER_LABEL[a[0]] = a[1]; });
 function mdNo(id) { return Number(id) >= ITEM_BASE ? '[' + id + ']' : '[#' + id + ']'; }
@@ -1043,7 +1043,11 @@ export async function itemsMd(env, now) {
   if (on) rows = rows.filter(function (x) { return x.id >= ITEM_BASE || ['done', 'cancel'].indexOf(x.status) < 0; }); /* 켜진 뒤 끝난 옛 지시는 보관 md 에 있다 */
   const G = { doing: [], decide: [], next: [], todo: [], done: [] };
   rows.forEach(function (x) { const s = st6(x); x._s = s; (G[s.k === 'stop' ? 'doing' : s.k] || G.todo).push(x); });
-  G.todo.sort(function (a, b) { return (a.later ? 1 : 0) - (b.later ? 1 : 0) || (a.ord == null ? a.id : a.ord) - (b.ord == null ? b.id : b.ord) || a.id - b.id; });
+  /* [150] 대기는 둘로: 지금 할 일(나중에 아님, 가져갈 순서) / 예약(나중에, 시작 날짜 빠른 순 → 범위(참고) → 날짜 미정) */
+  const byOrd = function (a, b) { return (a.ord == null ? a.id : a.ord) - (b.ord == null ? b.id : b.ord) || a.id - b.id; };
+  let starts = {}; if (G.todo.some(function (x) { return x.later; })) { try { starts = await schedStarts(env, now); } catch (e) {} }
+  G.now = G.todo.filter(function (x) { return !x.later; }).sort(byOrd);
+  G.resv = G.todo.filter(function (x) { return x.later; }).sort(function (a, b) { const ka = startKey(starts[a.id]), kb = startKey(starts[b.id]); return ka < kb ? -1 : ka > kb ? 1 : byOrd(a, b); });
   G.done.sort(function (a, b) { return (b.done_ts || b.ts) - (a.done_ts || a.ts); });
   const L = ['# 작업목록 (자동 사본 — 직접 고치지 마세요)', '',
     '서버 목록(나의 회사)에서 자동으로 만든 사본입니다. 바꾸려면 채널 도구(list_set·list_add·list_note)나 나의 회사 화면을 쓰세요.',
@@ -1063,6 +1067,7 @@ export async function itemsMd(env, now) {
     } else if (s.k === 'stop') { const w = String(x.result || '').replace(/^\s*멈춤\s*[:：]?\s*/, ''); if (w) st += '(' + cut(w, 40) + ')'; }
     else if (s.k === 'next') { const wo = parseWo(x.wait_on), nd = wo && Array.isArray(wo.needs) ? wo.needs.map(num).filter(Boolean) : []; st += nd.length ? '(' + nd.map(refNo).join('·') + ' 뒤)' : x.result ? '(' + cut(x.result, 40) + ')' : ''; }
     else if (s.k === 'done') { const d = x.done_ts || x.ts; st += ' (' + kstDay(d) + ')'; }
+    else if (s.k === 'todo' && x.later) { const sx = starts[x.id]; st += ', ' + (sx && sx.day ? startTxt(sx, now) + ' 시작' : sx && sx.rf ? '날짜 미정(참고 ' + startTxt(sx, now) + ')' : '날짜 미정'); } /* "대기(나중에), 12월 30일(수) 시작" — 옛 읽기(대기·나중에)가 그대로 되게 앞은 안 바꿈 */
     return '## ' + mdNo(x.id) + ' ' + title + (refs.length ? ' (옛 ' + refs.join('·') + ')' : '') + (x.owner ? ' (' + (OWNER_LABEL[x.owner] || clean(x.owner, 20)) + ')' : '') + ' — ' + st + (x.pc ? ' [' + (PC_LABEL[x.pc] || x.pc) + ']' : '');
   };
   const bodyOf = function (x) {
@@ -1081,7 +1086,10 @@ export async function itemsMd(env, now) {
     if ((s.k === 'done' || s.k === 'decide') && x.result) out.push('결과: ' + mdLine(x.result));
     return out.join('\n');
   };
-  ['doing', 'decide', 'next', 'todo', 'done'].forEach(function (k) {
+  /* [150] 칸 머리줄은 "## 지금 할 일"·"## 예약"·"## 끝난 일"(대괄호 없음 — 번호 줄 "## [번호]" 만 읽는 도구들이 건너뜀) */
+  const SEC = { now: '## 지금 할 일 — 위에서부터 차례로 가져감 (' + G.now.length + '건)', resv: '## 예약 — 날짜가 되면 지금 할 일 맨 앞으로 (' + G.resv.length + '건)', done: '## 끝난 일 — 최근 14일' };
+  ['doing', 'decide', 'next', 'now', 'resv', 'done'].forEach(function (k) {
+    if (SEC[k] && (k !== 'done' || G.done.length)) { L.push('', SEC[k]); if (!G[k].length) L.push('없음'); }
     G[k].forEach(function (x) { L.push('', head(x)); const bd = bodyOf(x); if (bd) L.push(bd); });
   });
   return { ok: true, items: on ? 1 : 0, lv: lv, n: rows.length, md: L.join('\n') + '\n' };
@@ -1474,6 +1482,8 @@ async function itemsList(env, now, locks, teamLast) {
   const rows = ((a && a.results) || []).concat((d && d.results) || []);
   /* 대기 차례: 나중에가 아닌 대기만, 가져갈 순서대로 1, 2, 3… */
   const q = {}; rows.filter(function (x) { return x.status === 'sent' && !x.later; }).sort(function (x, y) { return (x.ord == null ? x.id : x.ord) - (y.ord == null ? y.id : y.ord) || x.id - y.id; }).forEach(function (x, i) { q[x.id] = i + 1; });
+  /* [150] 예약 칸(나중에) 시작 날짜 — 일정 칸에서 */
+  let starts = {}; if (rows.some(function (x) { return x.status === 'sent' && x.later; })) { try { starts = await schedStarts(env, now); } catch (e) {} }
   const out = [];
   for (const x of rows) {
     const s = st6(x), t = rowTeam(x);
@@ -1491,7 +1501,8 @@ async function itemsList(env, now, locks, teamLast) {
       ts: x.ts, taken_ts: x.taken_ts, touch_ts: x.touch_ts, done_ts: x.done_ts, result: x.result || '', why: why,
       steps: stepsOf(x.steps), stall: s.k === 'doing' && !!last && now - last > ITEM_STALL_MS,
       decide: dj, answer: x.answer || '', answer_note: x.answer_note || '', answer_ts: x.answer_ts || null,
-      kind: x.kind || '', parent: x.parent || '', test: !!x.test
+      kind: x.kind || '', parent: x.parent || '', test: !!x.test,
+      start: x.status === 'sent' && x.later && starts[x.id] ? starts[x.id] : null
     });
   }
   return out;
@@ -1533,9 +1544,16 @@ async function itemAct(env, b) {
   if (['up', 'down', 'top', 'pos'].indexOf(act) >= 0) return await itemMove(env, cur, act, num(b.pos));
   if (act === 'later' || act === 'now') {
     if (cur.status !== 'sent') return { ok: false, error: '대기 중인 항목만 나중에로 바꿀 수 있습니다' };
-    const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['sent'], set: { later: act === 'later' ? 1 : 0 }, now: now });
+    /* [150] 예약 칸의 '대기로' = 지금 진행 버튼(itemButton)·일정 깨우기와 같게 지금 할 일 맨 앞으로 */
+    const set = { later: act === 'later' ? 1 : 0 };
+    if (act === 'now') {
+      const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = 0 AND id != ?1").bind(id).first();
+      const mv = mn && mn.m != null && Number.isFinite(Number(mn.m)) ? Number(mn.m) : id; /* 순서 값은 0·음수일 수 있어 num() 을 쓰지 않는다 */
+      set.ord = Math.min(mv, id) - 1;
+    }
+    const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['sent'], set: set, now: now });
     if (!u.ok) return u;
-    await chatAdd(env, 'me', id, no + (act === 'later' ? ' 나중에로 미룸' : ' 다시 대기로'), '', cur.test);
+    await chatAdd(env, 'me', id, no + (act === 'later' ? ' 나중에로 미룸(예약 칸)' : ' 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다'), '', cur.test);
     return { ok: true, id: id };
   }
   if (act === 'out') {
@@ -1698,6 +1716,38 @@ export async function schedWake(env, now, o) {
   try { await env.DB.prepare("DELETE FROM agent_tasks WHERE k LIKE 'schedwake-2%' AND ts < ?1").bind(now - 8 * 86400000).run(); } catch (e) {}
   return { ok: true, woke: woke };
 }
+/* [150] 예약 칸 날짜(2026-12-18): 일정 줄의 [번호]·#번호 → 항목 번호(resolveNo, 옛 번호도)마다
+   { day, time }: 날짜 하나짜리 줄 중 아직 안 지난 가장 이른 것(지난 기준은 schedWake 와 같음 — 시각 없으면 09:00),
+   { rf, rt, rtime }: 날짜 하나짜리가 없을 때 참고용 — 아직 안 끝난 범위 줄 중 시작이 가장 이른 것. 일정 칸을 읽기만 한다 */
+async function schedStarts(env, now) {
+  now = Number(now) || Date.now();
+  const today = kstDay(now), hm = kstHm(now), out = {}, ids = {};
+  for (const l of await schedLines(env)) {
+    const x = schedObjs([l])[0]; if (!x) continue;
+    const one = x.from === x.to;
+    if (one ? (x.from < today || (x.from === today && hm >= hm5(x.time))) : x.to < today) continue;
+    const refs = [];
+    String(x.text).replace(/\[\s*(\d{1,7}(?:-[A-Za-z0-9]{1,4})?)\s*\]|#\s*(\d{1,7})/g, function (m0, a, b) { refs.push(a ? '[' + a + ']' : '#' + b); return m0; });
+    for (const ref of refs) {
+      if (!(ref in ids)) { try { ids[ref] = await resolveNo(env, ref); } catch (e) { ids[ref] = null; } }
+      const id = ids[ref]; if (!id) continue;
+      const o = out[id] || (out[id] = {}), t = x.time ? hm5(x.time) : '';
+      if (one) { if (!o.day || x.from + (t || '09:00') < o.day + (o.time || '09:00')) { o.day = x.from; o.time = t; } }
+      else if (!o.rf || x.from < o.rf) { o.rf = x.from; o.rt = x.to; o.rtime = t; }
+    }
+  }
+  Object.keys(out).forEach(function (k) { if (out[k].day) { delete out[k].rf; delete out[k].rt; delete out[k].rtime; } });
+  return out;
+}
+/* 예약 칸 날짜 글: "12월 30일(수) 09:10", 범위는 "12월 18일(금)~12월 24일(목) 18:00" */
+function mdDay(day, now) { const d = new Date(dayMs(day)); return (String(day).slice(0, 4) !== kstDay(now || Date.now()).slice(0, 4) ? d.getUTCFullYear() + '년 ' : '') + (d.getUTCMonth() + 1) + '월 ' + d.getUTCDate() + '일(' + WEEK_KO[d.getUTCDay()] + ')'; }
+function startTxt(s, now) {
+  if (s && s.day) return mdDay(s.day, now) + (s.time ? ' ' + s.time : '');
+  if (s && s.rf) return mdDay(s.rf, now) + '~' + mdDay(s.rt, now) + (s.rtime ? ' ' + s.rtime : '');
+  return '';
+}
+/* 예약 칸 순서: 날짜 하나 → 범위(참고) → 날짜 미정, 같으면 원래 순서 */
+function startKey(s) { return s && s.day ? '0' + s.day + (s.time || '09:00') : s && s.rf ? '1' + s.rf : '2'; }
 /* 작업목록 사본 커밋을 맡을 한 곳(컴퓨터·팀) — 10분 임대, 같은 곳이 다시 오면 연장. {release:1} 이면 내려놓기 */
 const MDW_MS = 10 * 60 * 1000;
 async function mdWriter(env, b, pc, now) {
@@ -3203,6 +3253,13 @@ button.it-gh{min-height:52px;cursor:pointer}
 .ib-st.stop{background:#b45309}
 .ib-st.end{background:#64748b}
 .ib-st.tw{background:#475569}  /* 대기: .todo 는 업무처리 칸 이름이라 쓰지 않음 */
+.ib-st.rv{background:#0e7490}
+/* [150] 예약 칸 시작 날짜(크게) · 오늘/내일/n일 뒤 · 범위 줄 참고(작게) */
+.it-when{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin:0 0 6px;color:#0e7490}
+.it-when b{font-size:22px;font-weight:900;line-height:1.25}
+.it-when.none b{font-size:18px;color:#64748b}
+.it-rel{font-size:14px;font-weight:800;color:#fff;background:#0e7490;border-radius:999px;padding:0 10px;line-height:24px;white-space:nowrap}
+.it-ref{font-size:14px;font-weight:700;color:#475569;margin:-2px 0 6px;overflow-wrap:anywhere}
 .it-stall{font-size:14px;font-weight:900;color:#fff;background:#b91c1c;border-radius:999px;padding:0 10px;line-height:24px;white-space:nowrap}
 .it-why{font-size:15px;font-weight:700;color:#92400e;background:#fffbeb;border:2px solid #fcd34d;border-radius:10px;padding:6px 10px;margin-top:8px;overflow-wrap:anywhere}
 .it-warn{font-size:15px;font-weight:800;color:#b91c1c;margin-top:6px}
@@ -4314,10 +4371,22 @@ function renderInbox(arr){
 /* ===== [132-4] 한 목록(스위치 켜졌을 때만): 업무처리 결정·할 일 목록을 한 줄 모양(itemRow) 하나로 =====
    서버 d.list 한 행 = { id, title, body, refs[], owner, owner_label, k(todo|doing|next|decide|stop|done), label, end, later, ord, q, team_label, pc, ts, taken_ts, done_ts, result, why, steps, stall, decide, answer… }
    버튼은 모두 op 'item' {id, act} → 서버 itemSet 한 길. 끝나면 다시 읽는다 */
-var IT_GROUPS=[['doing','진행 중','#1d4ed8','시작한 일은 순서를 바꿀 수 없어요'],['stop','멈춤','#b45309','다시 시작을 누르면 대기 맨 위로 가서 이어서 해요'],['decide','결정 필요','#c2410c','맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'],['next','다음 단계 대기','#7e22ce','앞 일이 끝나면 저절로 시작해요'],['todo','대기','#475569','위에서부터 차례로 가져가요. ▲▼ 버튼이나 ≡ 를 끌어서 순서를 바꿔요'],['done','끝난 일','#15803d','']];
+var IT_GROUPS=[['doing','진행 중','#1d4ed8','시작한 일은 순서를 바꿀 수 없어요'],['stop','멈춤','#b45309','다시 시작을 누르면 대기 맨 위로 가서 이어서 해요'],['decide','결정 필요','#c2410c','맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'],['next','다음 단계 대기','#7e22ce','앞 일이 끝나면 저절로 시작해요'],['todo','지금 할 일','#475569','위에서부터 차례로 가져가요. ▲▼ 버튼이나 ≡ 를 끌어서 순서를 바꿔요'],['resv','예약','#0e7490','정한 날짜가 되면 저절로 지금 할 일 맨 앞으로 가요. 바로 시키려면 대기로를 눌러요'],['done','끝난 일','#15803d','']];
 var IT_ST={doing:'doing',stop:'stop',decide:'decide',next:'wait',todo:'tw'};
 var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DONE_OPEN=false,IT_DONE_N=20,IT_Q='';
 function itNo(x){return x.id>=134?'['+x.id+']':'#'+x.id;}
+/* [150] 예약 칸 날짜: 서버 x.start = {day,time} 또는 {rf,rt,rtime}(범위, 참고) 또는 없음(날짜 미정) */
+var IT_WK=['일','월','화','수','목','금','토'];
+function itDayKo(day,now){var d=new Date(day+'T00:00:00Z'),y=new Date(Number(now)+9*3600e3).getUTCFullYear();return (d.getUTCFullYear()!==y?d.getUTCFullYear()+'년 ':'')+(d.getUTCMonth()+1)+'월 '+d.getUTCDate()+'일('+IT_WK[d.getUTCDay()]+')';}
+function itRel(day,now){var t=new Date(Number(now)+9*3600e3).toISOString().slice(0,10),n=Math.round((Date.parse(day)-Date.parse(t))/864e5);return n<=0?'오늘':n===1?'내일':n+'일 뒤';}
+function itStartKey(x){var s=x.start;return s&&s.day?'0'+s.day+(s.time||'09:00'):s&&s.rf?'1'+s.rf:'2';}
+function itWhen(x,now){
+  var s=x.start,w=el('div','it-when'+(s&&s.day?'':' none'));
+  if(s&&s.day){w.appendChild(el('b',null,itDayKo(s.day,now)+(s.time?' '+s.time:'')));w.appendChild(el('span','it-rel',itRel(s.day,now)));return [w];}
+  w.appendChild(el('b',null,'날짜 미정'));
+  if(!(s&&s.rf))return [w];
+  return [w,el('div','it-ref','참고 기간: '+itDayKo(s.rf,now)+'~'+itDayKo(s.rt,now)+(s.rtime?' '+s.rtime:''))];
+}
 function itRefs(x){return (x.refs||[]).join('·');}
 /* 옛 번호로 거르기: "#101" = 옛 지시, "[128]"·"128" = 번호·옛 작업목록, 글자는 제목 */
 function itHit(x,q){
@@ -4367,15 +4436,16 @@ function itSub(x){
   return sb;
 }
 function itemRow(x,now){
-  var k=x.k,w=el('div','ib-item it-row k-'+k+(x.test?' test':''));w.id='it-'+x.id;w.setAttribute('data-lt',x.later?'1':'0');
+  var k=x.k,rv=k==='todo'&&!!x.later,w=el('div','ib-item it-row k-'+k+(rv?' rv':'')+(x.test?' test':''));w.id='it-'+x.id;w.setAttribute('data-lt',x.later?'1':'0');
   var L=el('div','it-l');L.appendChild(el('span','ib-id',itNo(x)));
-  if(k==='todo'&&!IT_Q&&x._n>1){var h=el('button','it-drag','≡');h.type='button';h.title='끌어서 순서 옮기기';h.setAttribute('aria-label',itNo(x)+' 끌어서 순서 옮기기');itDrag(h,w,x);L.appendChild(h);}
+  if(k==='todo'&&!rv&&!IT_Q&&x._n>1){var h=el('button','it-drag','≡');h.type='button';h.title='끌어서 순서 옮기기';h.setAttribute('aria-label',itNo(x)+' 끌어서 순서 옮기기');itDrag(h,w,x);L.appendChild(h);}
   w.appendChild(L);
   var m=el('div','ib-main');
+  if(rv)itWhen(x,now).forEach(function(z){m.appendChild(z);});
   m.appendChild(el('div','ib-text',x.title||''));
   var sb=itSub(x);if(sb)m.appendChild(sb);
   var meta=el('div','ib-meta');
-  var b=el('span','ib-st '+(k==='done'?(x.end==='done'?'done':'end'):(IT_ST[k]||'tw')));if(k==='doing')b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(x.label||''));meta.appendChild(b);
+  var b=el('span','ib-st '+(rv?'rv':k==='done'?(x.end==='done'?'done':'end'):(IT_ST[k]||'tw')));if(k==='doing')b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(rv?'예약':x.label||''));meta.appendChild(b);
   if(x.test)meta.appendChild(testTag());
   if(k==='todo'&&x.q)meta.appendChild(el('span','ib-q',x.q+'번째'));
   if(x.stall)meta.appendChild(el('span','it-stall','멈춤 의심'));
@@ -4399,9 +4469,14 @@ function itemRow(x,now){
   var acts=el('div','it-acts'),bs=[],nm=itNo(x)+' '+(x.title||'');
   var B=function(t,cls,fn,lab,off){var bt=el('button','it-b'+(cls?' '+cls:''),t);bt.type='button';if(lab)bt.setAttribute('aria-label',lab);bt.disabled=!!IT_BUSY[x.id]||!!off;bt.onclick=fn;acts.appendChild(bt);bs.push(bt);return bt;};
   var go=function(act,extra,ask){itPost(x,act,extra||{},bs,ask);};
-  if(k==='todo'){
+  if(rv){
+    /* [150] 예약 칸: 대기로(지금 할 일 맨 앞)·빼기·메모 */
+    B('대기로','go',function(){go('now');},nm+' 지금 할 일 맨 앞으로');
+    B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
+    B(IT_MEMO[x.id]?'메모 닫기':'메모','tg',function(){IT_MEMO[x.id]=!IT_MEMO[x.id];renderItems(IB_LAST);});
+  }else if(k==='todo'){
     if(!IT_Q&&x._n>1){B('▲','mv',function(){go('up');},nm+' 한 칸 위로',x._i===0);B('▼','mv',function(){go('down');},nm+' 한 칸 아래로',x._i===x._n-1);B('맨 위로','',function(){go('top');},'',x._i===0);}
-    if(x.later)B('대기로','',function(){go('now');});else B('나중에','',function(){go('later');});
+    B('나중에','',function(){go('later');},nm+' 나중에(예약 칸으로)');
     B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
     B(IT_MEMO[x.id]?'메모 닫기':'메모','tg',function(){IT_MEMO[x.id]=!IT_MEMO[x.id];renderItems(IB_LAST);});
   }else if(k==='next')B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
@@ -4431,17 +4506,19 @@ function renderItems(arr){
   IB_LAST=arr||[];var box=document.getElementById('items');if(!box)return;box.textContent='';urClear();
   var now=Number((LAST_D||{}).now)||Date.now(),q=IT_Q,G={};
   IT_GROUPS.forEach(function(g){G[g[0]]=[];});
-  IB_LAST.filter(vis).forEach(function(x){if(q&&!itHit(x,q))return;(G[x.k]||G.todo).push(x);});
+  IB_LAST.filter(vis).forEach(function(x){if(q&&!itHit(x,q))return;(G[x.k==='todo'&&x.later?'resv':x.k]||G.todo).push(x);});
   ['doing','stop','decide','next'].forEach(function(k){G[k].sort(function(a,b){return a.id-b.id;});});
-  G.todo.sort(function(a,b){return (a.later-b.later)||(a.ord-b.ord)||(a.id-b.id);});
+  G.todo.sort(function(a,b){return (a.ord-b.ord)||(a.id-b.id);});
+  G.resv.sort(function(a,b){var ka=itStartKey(a),kb=itStartKey(b);return ka<kb?-1:ka>kb?1:(a.ord-b.ord)||(a.id-b.id);}); /* [150] 날짜 빠른 순, 범위(참고)·날짜 미정은 뒤 */
   G.done.sort(function(a,b){return (Number(b.done_ts||b.ts)-Number(a.done_ts||a.ts))||(b.id-a.id);});
-  var cnt=[0,0];G.todo.forEach(function(x){x._i=cnt[x.later?1:0]++;});G.todo.forEach(function(x){x._n=cnt[x.later?1:0];});
+  G.todo.forEach(function(x,i){x._i=i;x._n=G.todo.length;});G.resv.forEach(function(x){x._i=0;x._n=0;});
   var any=0;IT_GROUPS.forEach(function(g){any+=G[g[0]].length;});
   if(q){var qb=el('div','it-qon');qb.appendChild(el('span',null,'"'+q+'" 로 거른 목록 · '+any+'건'));var cl=el('button','it-b tg','거르기 지우기');cl.type='button';
     cl.onclick=function(){IT_Q='';document.getElementById('itQ').value='';renderItems(IB_LAST);};qb.appendChild(cl);box.appendChild(qb);}
   if(!any){var e=el('div','it-grp');e.appendChild(el('div','ib-empty',q?'목록에서 찾지 못했어요. 찾기를 누르면 끝난 옛 일·보관함까지 찾아봐요.':'목록이 비어 있어요. 위 칸에 지시를 보내 보세요.'));box.appendChild(e);urTotals();return;}
   IT_GROUPS.forEach(function(g){
-    var a=G[g[0]];if(!a.length)return;
+    var a=G[g[0]],e0=g[0]==='todo'&&!q&&!a.length&&G.resv.length; /* [150] 예약만 있을 때도 지금 할 일 칸은 보인다(비어 있음 안내) */
+    if(!a.length&&!e0)return;
     var w=el('div','it-grp k-'+g[0]);w.style.setProperty('--c',g[2]);
     if(g[0]==='done'){
       var open=IT_DONE_OPEN||!!q;
@@ -4454,7 +4531,8 @@ function renderItems(arr){
       }else a.filter(function(x){return urRows(x.id).length||UR_KEEPI[x.id];}).forEach(function(x){w.appendChild(itemRow(x,now));}); /* 접혀 있어도 안 본 보고가 있는 일은 보인다 */
     }else{
       var h=el('div','it-gh');h.appendChild(document.createTextNode(g[1]));h.appendChild(el('span','it-gn',a.length+'건'));
-      var hint=g[0]==='todo'&&q?'거르는 중에는 순서를 바꿀 수 없어요':g[3];if(hint)h.appendChild(el('span','it-gs',hint));w.appendChild(h);
+      var hint=g[0]==='todo'&&q?'거르는 중에는 순서를 바꿀 수 없어요':e0?'':g[3];if(hint)h.appendChild(el('span','it-gs',hint));w.appendChild(h);
+      if(e0)w.appendChild(el('div','ib-empty','지금 바로 할 일이 없어요. 예약에서 대기로를 누르면 여기 맨 앞으로 와요.'));
       a.forEach(function(x){w.appendChild(itemRow(x,now));});
     }
     box.appendChild(w);
