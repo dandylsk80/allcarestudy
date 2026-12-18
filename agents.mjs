@@ -3755,6 +3755,7 @@ function sayClean(t){
   t=t.replace(/([①-⑳])\s*(번|단계|째)/g,function(m,c,u){return (SAY_CIRC.indexOf(c)+1)+u;}).replace(/[①-⑳](\s*~\s*[①-⑳])?(\s*(은|는|이|가|을|를|도|의)(?=\s))?/g,', ');
   /* 커밋 번호(7자 이상 영문숫자, 배포·커밋 뒤의 숫자 7자리) */
   t=t.replace(/(배포|커밋|보정|라이브)\s*[0-9a-f]{7,40}(\s*[·,\/]\s*[0-9a-f]{7,40})*/gi,'$1').replace(/\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/gi,' ');
+  t=t.replace(/(^|[\s,.:])\d+((\s*[·,]\s*|\s+)\d+)+(?![\d.]|\s*(번|편|건|개|곳|가지|단계|일|월|시|분|명|%))/g,'$1 ');  /* [152] 맨 숫자만 연달아("96 97") 남은 것은 지시 번호 → 뺀다 */
   /* 숫자 모양: 통과 5 · 문제 0 → 통과 5건, 문제 0건 / 3/7단계 → 7단계 중 3단계 / 12/30 → 12월 30일 / 04:15 → 4시 15분 / 1~4 → 1에서 4 */
   t=t.replace(/(통과|문제|맞음|어긋남|실패|성공)\s*(\d+)(?!\s*(건|개|곳|편|번|가지|단계|분|시간|일|%|\d))/g,'$1 $2건').replace(/(\d+건)\s*[·\/]\s*(?=(통과|문제|맞음|어긋남|실패|성공))/g,'$1, ')
    .replace(/(\d+)\s*\/\s*(\d+)\s*단계/g,'$2단계 중 $1단계').replace(/\b(\d{1,2})\s*\/\s*(\d{1,2})\b/g,function(m,a,b){return +a>=1&&+a<=12&&+b>=1&&+b<=31?a+'월 '+b+'일':' ';})
@@ -3771,14 +3772,14 @@ function sayClean(t){
 }
 /* "습니다" 투 → "어요" 투(말하듯), 메모 투("~함", "~됨")도 말로, 겹친 끝말은 하나로 */
 function sayYo(t){
-  t=t.replace(/(입니다|습니다|니다)(\s*(입니다|습니다|니다))+/g,'$1').replace(/([가-힣\d%])입니다/g,function(m,c){return c+sayJ(c,'이에요','예요');})
+  t=t.replace(/(입니다|습니다|니다)(\s*(입니다|습니다|니다))+/g,'$1').replace(/(보|쓰|놓|쌓|붙|줄|높|먹|잡|뽑|꽂)입니다/g,function(m,c){return {'보':'보여','쓰':'쓰여','놓':'놓여','쌓':'쌓여','붙':'붙여','줄':'줄여','높':'높여','먹':'먹여','잡':'잡혀','뽑':'뽑혀','꽂':'꽂혀'}[c]+'요';}).replace(/지시함/g,'지시\u0006').replace(/([가-힣\d%])입니다/g,function(m,c){return c+sayJ(c,'이에요','예요');})
    .replace(/합니다/g,'해요').replace(/(만듭|압|엽|겁|놉|듭|삽|웁)니다/g,function(m,s){return {'만듭':'만들어요','압':'알아요','엽':'열어요','겁':'거예요','놉':'놀아요','듭':'들어요','삽':'살아요','웁':'울어요'}[s];}).replace(/([가-힣])습니다/g,function(m,c){return c+sayEo(c);})
    .replace(/([가-힣])니다/g,function(m,c){return sayBat(c)===17?sayB(c):m;});
   var E='(?=[\\s,.]|$)';
   t=t.replace(new RegExp('([가-힣])음'+E,'g'),function(m,c){return /[었았였했됐겠없있]/.test(c)?c+'어요':c==='않'?'않았어요':c==='남'?'남았어요':m;})
    .replace(new RegExp('([가-힣])함'+E,'g'),function(m,c){return c==='포'?m:c+'했어요';}).replace(new RegExp('([가-힣])됨'+E,'g'),'$1됐어요')
    .replace(new RegExp('(마침|끝냄|올라감|나옴|둠)'+E,'g'),function(m){return {'마침':'마쳤어요','끝냄':'끝냈어요','올라감':'올라갔어요','나옴':'나왔어요','둠':'뒀어요'}[m];});
-  return sayDedup(t);
+  return sayDedup(t.replace(/\u0006/g,'함'));
 }
 function sayDedup(t){
   for(var i=0;i<3;i++)t=t.replace(/(입니다|이에요|예요|어요|아요|해요|에요)(\s*(입니다|이에요|예요|어요|아요|해요|에요|요|니다|다)(?![가-힣]))+/g,'$1').replace(/요(\s*요)+/g,'요').replace(/(\S+)(\s+\1)+(?=[\s,.]|$)/g,'$1');
@@ -3803,12 +3804,35 @@ function sayDrop(p,whole){p=String(p||'').replace(/^[\s,.:]+|[\s,.:]+$/g,'');if(
   var ok=gs.filter(function(g){return g.indexOf('\u0004')<0&&g.replace(/\s/g,'');});
   if(!ok.length)return '';var cutEnd=gs[gs.length-1].indexOf('\u0004')>=0;
   return ok.join(', ').replace(/\s+/g,' ').replace(/^[\s,.:]+|[\s,.:]+$/g,'')+(cutEnd?'\u0005':'');}
+/* [152] 쉬는 중·꺼짐 때 읽는 옛 보고 다듬기: 끝난 일만, 지난 꼴로.
+   ① "지금·현재…", "…하고 있어요/하는 중/중이에요", "남은 …", "예정·목표·…겠어요·것 같아요" 마디는 뺀다(옛 보고의 '지금'은 지금이 아님)
+   ② "…면 돼요"(조건), "…주세요"(부탁), "알림·신호" 이야기, "…결과예요·보고예요·상황이에요" 같은 빈 문장, 알맹이 8자 아래 문장은 뺀다
+   ③ 끝말이 지금 꼴(켜요·진행해요)이면 "…하기로 했어요", 그 밖의 지금 꼴 움직씨는 문장째 뺀다 */
+var SAY_NOW=/(^|\s)(지금|현재|아직도|아직)(은|도|부터)?\s|(고|하고)\s있(어요|고|는)|(는|진행|작업|검수|확인|대기|배포)\s중(이|인|에|(?=[\s,.]|$))|남은\s(것|일|시간)(은|이)|남았(어요|고)|예정|목표|겠어요|겠고|할게요|것\s같아요|내일|이따|기다리는|전이에요|있어요$|일이고$|것이고$/;
+var SAY_EMPTY=/(결과|보고|상황|신호|알림|소식|내용|정리)(예요|이에요)$|알림|신호예요|^아무것도/;
+function sayPast(ss){
+  var out=[];
+  for(var i=0;i<ss.length;i++){var s=ss[i].replace(/\.$/,'').replace(/고\s+(지금|현재)/g,'고, $1');
+    if(/(되면|하면|으면|오면|나면|있으면|없으면|보면|이면)\s|주세요$|줘요$/.test(s))continue;
+    var gs=s.split(/\s*,\s*/);if(SAY_NOW.test(gs[0])||/^일(은|이|을|도)\s/.test(s))continue;  /* 꾸밈 없는 "일은 …"은 앞 문장(빠진 번호)에 기대는 말이라 뺀다 */
+    var ok=gs.filter(function(g){return !SAY_NOW.test(g)&&!(/(예요|이에요)$/.test(g)&&!/\d/.test(g)&&g.replace(/\s/g,'').length<8);});
+    if(!ok.length)continue;var cut=ok.length<gs.length&&gs[gs.length-1]!==ok[ok.length-1];
+    s=ok.join(', ');if(cut||!/(요|다)$/.test(s))s=sayEnd(s);if(!/(요|다)$/.test(s))continue;
+    if(SAY_EMPTY.test(s))continue;
+    if(s.replace(/\s/g,'').replace(/(했|됐|었|았|였)?어요$|(이에요|예요)$/,'').length<6)continue;
+    /* 지금 꼴 움직씨 끝말: 받침 ㅆ(지난 꼴)·이에요/예요·있어요/없어요/같아요 같은 그림씨가 아니면 */
+    var m=s.match(/(\S+)요$/),w=m?m[1]:'',lc=w.charAt(w.length-2);
+    if(w&&!/(이에|예|있어|없어|같아|많아|좋아|않아|아니에|적어|커|작아|달라|맞아)$/.test(w)&&sayBat(lc)!==20&&!/[었았였했됐갔왔났봤줬썼냈켰렸졌]/.test(lc)){
+      if(/해$/.test(w))s=s.replace(/해요$/,'하기로 했어요');else if(/켜$/.test(w))s=s.replace(/켜요$/,'켜기로 했어요');else continue;}
+    out.push(s+'.');}
+  return out;
+}
 /* 글 → 말로 끝나는 문장들. 메모 투("완료: 검수 통과")도 말로. 못 바꾸면 [] */
 function saySents(raw){
   var t=sayClean(raw);if(!t)return [];
   var pre='';
   var m=t.match(/^(완료|끝|결정\s*필요|기다림|보류|멈춤)\s*:\s*(.*)$/);
-  if(m){t=m[2];pre=/결정/.test(m[1])?'대표님이 정하실 일이 하나 있어요.':/기다림/.test(m[1])?'앞 일이 끝나길 기다리는 중이에요.':/보류/.test(m[1])?'일 하나를 잠시 미뤄 두었어요.':/멈춤/.test(m[1])?'일 하나를 잠시 멈췄어요.':'';}
+  if(m){t=m[2];pre=/결정/.test(m[1])?'대표님께 정하실 일을 여쭸어요.':/기다림/.test(m[1])?'앞 일이 끝나길 기다렸어요.':/보류/.test(m[1])?'일 하나를 잠시 미뤄 두었어요.':/멈춤/.test(m[1])?'일 하나를 잠시 멈췄어요.':'';}
   /* "A: B" — A 가 "…결과"면 "A는 B", 검수·확인 같은 일이면 "A에서 B", 아니면 B 만 */
   t=t.replace(/^([^:.]{1,24}):\s*(?=\S)/,function(m0,a){a=a.trim();if(/결과$/.test(a))return sayP(a,'는')+' ';if(/(검수|재검수|확인|시험|조회|대조|점검)$/.test(a))return a+'에서 ';return '';});
   t=sayYo(t);
@@ -3847,7 +3871,11 @@ function helloText(c,now){
   var title=String(c.title||''),tc=sayClean(title).replace(/\s*하는\s*일\s*:.*$/,''),ci=tc.indexOf(':');tc=(ci>=0?tc.slice(0,ci+1)+' '+sayDrop(tc.slice(ci+1)):sayDrop(tc)).replace(/[\u0004\u0005]/g,'').replace(/\s+/g,' ').trim();
   var talk=/(어|아|해|줘|야|지)[.!?](\s|$)/.test(tc),isSent=saySentQ(sayYo(tc))||/결과\s*:/.test(tc),ask=!isSent&&/\?\s*$/.test(tc);
   var st=isSent||ask||talk?{t:'',cut:false}:sayTitle(tc);
-  if(st.t&&/[가-힣]까$/.test(st.t))st.t=st.t.replace(/까$/,'지')+' 정하기';  /* 결정 질문 제목 "…어디에 둘까" → "…어디에 둘지 정하기" */
+  /* [152] 일 이름 다듬기: 앞의 "…해서" 떼기, 끝의 시킴말(해봐·해줘) 떼기, 그래도 움직씨로 끝나거나 너무 짧거나 잘린 규칙 글("…은 … 때")이면 읽지 않음 */
+  if(st.t){st.t=st.t.replace(/^\S+(해서|하고|한\s뒤)\s+/,'').replace(/\s*(해\s*봐|해\s*줘|해\s*주세요|달아\s*줘|봐|줘)$/,'').trim();
+    if(/(아|어|해)$/.test(st.t)||st.t.replace(/\s|^(다시|이어서|계속)/g,'').length<4||(st.cut&&/\S(은|는)\s/.test(st.t)))st.t='';}
+  if(st.t&&/[가-힣]까$/.test(st.t))st.t=st.t.replace(/까$/,'지')+' 정하기';
+  else if(st.t&&!st.cut&&!SAY_VN.test(st.t)&&(!/(기|구현|보강|통일|준비|마련|제작|표시|작업|일)$/.test(st.t)||/크기$/.test(st.t)))st.t+=' 작업';  /* "팀 카드 영상·목소리를 하고" → "… 작업을 하고" */  /* 결정 질문 제목 "…어디에 둘까" → "…어디에 둘지 정하기" */
   var adv=/^(다시|이어서|계속)\s/.test(st.t)&&!st.cut;  /* "다시 진행" → "다시 진행하고 있어요" */  /* talk: 대표님이 반말로 쓴 지시 원문("…멈춰 있었어. …해 줘")은 일 이름으로 못 바꿔서 읽지 않는다 */
   if(c.working){
     var d=c.since?sayDur2(now-c.since):'',ti=st.t;
@@ -3861,12 +3889,13 @@ function helloText(c,now){
   var since=c.team&&!c.online&&c.hb?c.hb:c.last_ts,e=since?sayDur2(now-since):'';
   var off=(c.team||c.agent==='secretary')&&!c.online;
   t+='지금은 '+(e?e+'째 ':'')+(off?'꺼져 있어요.':c.team?'다음 지시를 기다리고 있어요.':c.agent==='secretary'?'대화를 기다리고 있어요.':'쉬고 있어요.');
-  var rs=saySents(c.result),body='';
+  var rs=sayPast(saySents(c.result)),body='';
   if(rs.length)body=sayFit(rs,SAY_LEN-t.length-7);
-  if(!body&&isSent){var ts=saySents(title);if(ts.length)body=sayFit(ts,SAY_LEN-t.length-7);}
+  if(!body&&isSent){var ts=sayPast(saySents(title));if(ts.length)body=sayFit(ts,SAY_LEN-t.length-7);}
   if(body)t+=' '+(/^(지금|현재|아무것도|다만|대표님이|앞 일이|일 하나를)/.test(body)?'':'마지막으로 ')+body;
   else if(ask)t+=' 마지막으로 대표님 질문에 답했어요.';
-  else if(st.t){var p=st.t.replace(/\s+일$/,'');t+=' 마지막으로 '+(st.cut?p+' 등의 일을 끝냈어요.':adv?p+'했어요.':sayP(p,'를')+' 끝냈어요.');}
+  else if(st.t&&st.t.replace(/\s|^(다시|이어서|계속)/g,'').length>=4){var p=st.t.replace(/\s+일$/,'');t+=' 마지막으로 '+(st.cut?p+' 등의 일을 끝냈어요.':adv?p+'했어요.':sayP(p,'를')+' 끝냈어요.');}
+  else if(sayClean(c.title)||sayClean(c.result))t+=' 마지막 일을 끝냈어요.';  /* [152] 읽을 만한 알맹이가 안 남으면 기본 문장 */
   return sayDedup(t).trim();
 }
 function hiCard(k){var w=document.querySelector('.ag-card[data-a="'+k+'"]');return w;}
