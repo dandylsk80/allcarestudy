@@ -1465,7 +1465,7 @@ async function itemNote(env, b, pc, now) {
 /* ===================== [132-4] 화면 한 목록 (2026-12-18, 설계 ⑤) =====================
    - agentsData.list(스위치가 켜졌을 때만): 열린 항목 전부 + 끝난 항목(134 이상) 최근 200. 화면이 상태별로 묶어 itemRow 하나로 그린다.
    - 화면 op 'item' {id, act, note, choice, pos} → 상태가 바뀌는 건 전부 itemSet(또는 itemSet 을 쓰는 inboxRestart·ctlSet). 스위치가 꺼져 있으면 거절.
-     act: up·down·top·pos(끌어 옮기기, pos=같은 묶음 안 1부터) / later·now(나중에·대기로) / out(빼기) / note(메모) / restart(다시 시작) / stop(즉시 멈춤 = 그 팀) / answer(결정 답)
+     act: up·down·top·pos(끌어 옮기기, pos=같은 묶음 안 1부터) / later·now(나중에·지금 할 일로) / date(날짜 바꾸기 {day,time}, [153]) / out(빼기) / note(메모) / restart(다시 시작) / stop(즉시 멈춤 = 그 팀) / answer(결정 답)
    - 화면 op 'item-find' {q}: 옛 번호 찾기(끝난 옛 지시·보관함 줄까지). 읽기만. */
 const ITEM_DONE_MAX = 200, ITEM_STALL_MS = 30 * 60 * 1000;
 const ITEM_SEL = 'id, ts, text, status, pc, team, taken_ts, done_ts, result, wait_on, steps, ord, title, body, old_refs, owner, later, end_kind, decide_json, answer, answer_note, answer_ts, touch_ts, kind, parent, test';
@@ -1542,18 +1542,43 @@ async function itemAct(env, b) {
   if (!cur || cur.status === 'moved') return { ok: false, error: '그 번호가 없습니다' };
   const no = refNo(id), note = clean(b.note, 200);
   if (['up', 'down', 'top', 'pos'].indexOf(act) >= 0) return await itemMove(env, cur, act, num(b.pos));
-  if (act === 'later' || act === 'now') {
+  /* [153] 날짜 바꾸기 {day:'YYYY-MM-DD'|''(날짜 미정), time:'HH:MM'|''} — 일정 칸 줄을 고친다(schedSetDate). 이미 지난 시각이면 지금 할 일 맨 앞으로 */
+  let dateMsg = '';
+  if (act === 'date') {
+    if (cur.status !== 'sent') return { ok: false, error: '대기·예약 중인 항목만 날짜를 바꿀 수 있습니다' };
+    const day = String(b.day == null ? '' : b.day).trim(), time = String(b.time == null ? '' : b.time).trim();
+    /* 없는 날짜(2027-02-31 등)는 시각으로 바꿨다 되돌린 글이 달라지므로 거절. 받는 범위: 1년 전 ~ 2년 뒤(지난 날짜는 아래에서 바로 지금 할 일로) */
+    if (day) {
+      const dm = Date.parse(day + 'T00:00:00Z');
+      if (!DAY_RE.test(day) || isNaN(dm) || new Date(dm).toISOString().slice(0, 10) !== day) return { ok: false, error: '날짜가 맞지 않습니다' };
+      const tm = dayMs(kstDay(now));
+      if (dm < tm - 365 * 86400000) return { ok: false, error: '1년 넘게 지난 날짜는 고를 수 없습니다' };
+      if (dm > tm + 731 * 86400000) return { ok: false, error: '2년 안의 날짜만 고를 수 있습니다' };
+    }
+    if (time && (!day || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(time))) return { ok: false, error: '시각이 맞지 않습니다' };
+    const r = await schedSetDate(env, cur, day, time, now);
+    if (!r.ok) return r;
+    const was = r.before ? startTxt(r.before, now) : '날짜 미정';
+    if (!r.past) {
+      await lvBump(env);
+      const st = (await schedStarts(env, now))[id] || null;
+      await chatAdd(env, 'me', id, no + ' 시작 날짜 ' + was + ' → ' + (st && st.day ? startTxt(st, now) : '날짜 미정'), '', cur.test);
+      return { ok: true, id: id, start: st };
+    }
+    dateMsg = no + ' 시작 날짜 ' + was + ' → 지난 시각(' + day + (time ? ' ' + time : '') + ')이라 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다';
+  }
+  if (act === 'later' || act === 'now' || dateMsg) {
     if (cur.status !== 'sent') return { ok: false, error: '대기 중인 항목만 나중에로 바꿀 수 있습니다' };
     /* [150] 예약 칸의 '대기로' = 지금 진행 버튼(itemButton)·일정 깨우기와 같게 지금 할 일 맨 앞으로 */
     const set = { later: act === 'later' ? 1 : 0 };
-    if (act === 'now') {
+    if (act !== 'later') {
       const mn = await env.DB.prepare("SELECT MIN(COALESCE(ord, id)) m FROM agent_inbox WHERE status = 'sent' AND COALESCE(later, 0) = 0 AND id != ?1").bind(id).first();
       const mv = mn && mn.m != null && Number.isFinite(Number(mn.m)) ? Number(mn.m) : id; /* 순서 값은 0·음수일 수 있어 num() 을 쓰지 않는다 */
       set.ord = Math.min(mv, id) - 1;
     }
     const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['sent'], set: set, now: now });
     if (!u.ok) return u;
-    await chatAdd(env, 'me', id, no + (act === 'later' ? ' 나중에로 미룸(예약 칸)' : ' 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다'), '', cur.test);
+    await chatAdd(env, 'me', id, dateMsg || (no + (act === 'later' ? ' 나중에로 미룸(예약 칸)' : ' 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다')), '', cur.test);
     return { ok: true, id: id };
   }
   if (act === 'out') {
@@ -1748,6 +1773,50 @@ function startTxt(s, now) {
 }
 /* 예약 칸 순서: 날짜 하나 → 범위(참고) → 날짜 미정, 같으면 원래 순서 */
 function startKey(s) { return s && s.day ? '0' + s.day + (s.time || '09:00') : s && s.rf ? '1' + s.rf : '2'; }
+/* [153] 예약 항목 시작 날짜 바꾸기(화면 act 'date' {id, day, time}). 일정 칸 고치기는 schedEv(add·del) 길만 쓴다.
+   - 대상 줄 = 이 항목을 가리키는 날짜 하나짜리 줄 중 아직 안 지난 것(범위 줄·지난 줄은 손대지 않음).
+   - 줄의 번호가 모두 이 항목이면 "내 줄", 다른 번호(못 찾는 번호 포함)가 섞이면 "여러 번호 줄" — 여러 번호 줄은 날짜를 바꾸지 않고 이 항목 번호만 떼어 낸다.
+   - day 있음: 가장 이른 내 줄의 날짜·시각만 바꾸고(글은 그대로), 내 줄이 없으면 "날짜 [시각] 제목 [번호]" 새 줄. 새 날짜보다 이른 다른 줄에서는 이 항목 번호만 떼어
+     (그 줄 글은 일정 안내로 남음) 보이는 날짜가 고른 날짜와 같게 한다.
+   - day 빈 값(날짜 미정): 대상 줄 모두에서 이 항목 번호만 뗀다(줄 글은 일정 안내로 남아 지울 일이 없음).
+   - 고른 시각이 이미 지났으면 줄을 쓰지 않고 바로 지금 할 일 맨 앞으로(일정 깨우기와 같은 결과 — 지난 날짜는 깨우기가 안 보므로 여기서 바로). */
+function schedRefs(text) { const r = []; String(text).replace(/\[\s*(\d{1,7}(?:-[A-Za-z0-9]{1,4})?)\s*\]|#\s*(\d{1,7})/g, function (m0, a, b) { r.push({ m: m0, ref: a ? '[' + a + ']' : '#' + b }); return m0; }); return r; }
+async function schedSetDate(env, cur, day, time, now) {
+  const id = cur.id, today = kstDay(now), hm = kstHm(now), ids = {};
+  const res = async function (ref) { if (!(ref in ids)) { try { ids[ref] = await resolveNo(env, ref); } catch (e) { ids[ref] = null; } } return ids[ref]; };
+  const mine = [];
+  for (const l of await schedLines(env)) {
+    const x = schedObjs([l])[0]; if (!x || x.from !== x.to) continue;
+    if (x.from < today || (x.from === today && hm >= hm5(x.time))) continue;
+    const rf = schedRefs(x.text); let me = 0, other = 0;
+    for (const r of rf) { if ((await res(r.ref)) === id) me++; else other++; }
+    if (me) mine.push({ l: l, x: x, rf: rf, solo: !other });
+  }
+  mine.sort(function (a, b) { return (a.x.from + hm5(a.x.time)) < (b.x.from + hm5(b.x.time)) ? -1 : 1; });
+  const before = await schedStarts(env, now);
+  const strip = async function (o) { /* 이 항목 번호만 떼어 낸 줄로 바꾼다 */
+    let t = o.x.text; for (const r of o.rf) { if (ids[r.ref] === id) t = t.split(r.m).join(' '); }
+    t = t.replace(/\s{2,}/g, ' ').trim();
+    const nl = o.x.from + (o.x.time ? ' ' + o.x.time : '') + ' ' + (t || '(번호 뗀 일정)');
+    await schedEv(env, { act: 'del', line: o.l }, now); await schedEv(env, { act: 'add', line: nl }, now);
+  };
+  if (!day) { for (const o of mine) await strip(o); return { ok: true, before: before[id] || null }; }
+  const t = time ? hm5(time) : '';
+  if (day < today || (day === today && hm >= (t || '09:00'))) return { ok: true, past: true, before: before[id] || null };
+  const key = day + (t || '09:00');
+  const own = mine.find(function (o) { return o.solo; });
+  for (const o of mine) { if (o === own) continue; if (!o.solo || o.x.from + hm5(o.x.time) < key) await strip(o); }
+  if (own) {
+    await schedEv(env, { act: 'del', line: own.l }, now);
+    const r = await schedEv(env, { act: 'add', line: day + (t ? ' ' + t : '') + ' ' + own.x.text }, now);
+    if (!r.ok) return r;
+  } else {
+    const ttl = cut(String(itemTitle(cur)).replace(/\[[^\]]*\]|#\s*\d+/g, ' ').replace(/\s+/g, ' ').trim(), 50) || '예약한 일';
+    const r = await schedEv(env, { act: 'add', line: day + (t ? ' ' + t : '') + ' ' + ttl + ' [' + id + ']' }, now);
+    if (!r.ok) return r;
+  }
+  return { ok: true, before: before[id] || null };
+}
 /* 작업목록 사본 커밋을 맡을 한 곳(컴퓨터·팀) — 10분 임대, 같은 곳이 다시 오면 연장. {release:1} 이면 내려놓기 */
 const MDW_MS = 10 * 60 * 1000;
 async function mdWriter(env, b, pc, now) {
@@ -3260,6 +3329,23 @@ button.it-gh{min-height:52px;cursor:pointer}
 .it-when.none b{font-size:18px;color:#64748b}
 .it-rel{font-size:14px;font-weight:800;color:#fff;background:#0e7490;border-radius:999px;padding:0 10px;line-height:24px;white-space:nowrap}
 .it-ref{font-size:14px;font-weight:700;color:#475569;margin:-2px 0 6px;overflow-wrap:anywhere}
+/* [153] 지금 할 일·예약 한 쌍: 휴대폰은 위아래, PC(901px~)는 나란히 같은 높이, 내용이 많으면 칸 안에서만 스크롤 */
+.it-pair{display:flex;flex-direction:column;gap:12px;margin-bottom:12px}
+.it-pair .it-grp{margin-bottom:0}
+.it-half{display:flex;flex-direction:column;min-width:0}
+.it-gb{flex:1 1 auto;min-height:0}
+.it-gb:focus-visible{outline:3px solid #4338ca;outline-offset:-3px}
+@media(min-width:901px){
+.it-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch}
+.it-half{max-height:min(78vh,860px)}
+.it-gb{overflow-y:auto;overscroll-behavior:contain}
+}
+.it-date{margin-top:10px;padding:12px;border:2px solid #0e7490;border-radius:10px;background:#ecfeff;display:flex;flex-direction:column;gap:8px}
+.it-drow{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-end}
+.it-dl{display:flex;flex-direction:column;gap:4px;font-size:14px;font-weight:800;color:#164e63;flex:1 1 150px;min-width:0}
+.it-di{min-height:48px;border:2px solid #64748b;border-radius:10px;padding:8px 10px;font-size:16px;background:#fff;color:#0f172a;width:100%;min-width:0;box-sizing:border-box}
+.it-dh{font-size:14px;font-weight:700;color:#164e63}
+.it-dh.past{color:#b45309;font-weight:900}
 .it-stall{font-size:14px;font-weight:900;color:#fff;background:#b91c1c;border-radius:999px;padding:0 10px;line-height:24px;white-space:nowrap}
 .it-why{font-size:15px;font-weight:700;color:#92400e;background:#fffbeb;border:2px solid #fcd34d;border-radius:10px;padding:6px 10px;margin-top:8px;overflow-wrap:anywhere}
 .it-warn{font-size:15px;font-weight:800;color:#b91c1c;margin-top:6px}
@@ -3381,7 +3467,7 @@ function post(b){return fetch('/api/agents',{method:'POST',headers:{'Content-Typ
 function lsGet(k){try{return JSON.parse(localStorage.getItem(k)||'{}')||{};}catch(e){return {};}}
 function lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
 /* 입력 중인 칸이 있으면 그 구역은 다시 그리지 않는다(쓰던 글이 지워지지 않게) */
-function typing(){if(IT_DRAG)return true;var a=document.activeElement;return !!(a&&/(^| )(dc-note|dt-note|tk-note|it-note|it-q)( |$)/.test(a.className||''));}
+function typing(){if(IT_DRAG)return true;var a=document.activeElement;return !!(a&&/(^| )(dc-note|dt-note|tk-note|it-note|it-q|it-di)( |$)/.test(a.className||''));}
 var IT_ON=false,IT_DRAG=false;  /* [132-4] 한 목록 스위치(서버 d.items·d.list), 끌어 옮기는 중엔 다시 그리지 않음 */
 function reList(){if(IT_ON)renderItems(IB_LAST);else renderInbox(IB_LAST);}
 var SHOW_TEST=false;
@@ -4400,14 +4486,36 @@ function renderInbox(arr){
 /* ===== [132-4] 한 목록(스위치 켜졌을 때만): 업무처리 결정·할 일 목록을 한 줄 모양(itemRow) 하나로 =====
    서버 d.list 한 행 = { id, title, body, refs[], owner, owner_label, k(todo|doing|next|decide|stop|done), label, end, later, ord, q, team_label, pc, ts, taken_ts, done_ts, result, why, steps, stall, decide, answer… }
    버튼은 모두 op 'item' {id, act} → 서버 itemSet 한 길. 끝나면 다시 읽는다 */
-var IT_GROUPS=[['doing','진행 중','#1d4ed8','시작한 일은 순서를 바꿀 수 없어요'],['stop','멈춤','#b45309','다시 시작을 누르면 대기 맨 위로 가서 이어서 해요'],['decide','결정 필요','#c2410c','맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'],['next','다음 단계 대기','#7e22ce','앞 일이 끝나면 저절로 시작해요'],['todo','지금 할 일','#475569','위에서부터 차례로 가져가요. ▲▼ 버튼이나 ≡ 를 끌어서 순서를 바꿔요'],['resv','예약','#0e7490','정한 날짜가 되면 저절로 지금 할 일 맨 앞으로 가요. 바로 시키려면 대기로를 눌러요'],['done','끝난 일','#15803d','']];
+var IT_GROUPS=[['doing','진행 중','#1d4ed8','시작한 일은 순서를 바꿀 수 없어요'],['stop','멈춤','#b45309','다시 시작을 누르면 대기 맨 위로 가서 이어서 해요'],['decide','결정 필요','#c2410c','맨 위 "다니엘 대표님 업무처리"에서 답해 주세요'],['next','다음 단계 대기','#7e22ce','앞 일이 끝나면 저절로 시작해요'],['todo','지금 할 일','#475569','위에서부터 차례로 가져가요. ▲▼ 버튼이나 ≡ 를 끌어서 순서를 바꿔요'],['resv','예약','#0e7490','가까운 날짜부터. 날짜가 되면 저절로 지금 할 일 맨 앞으로 가요'],['done','끝난 일','#15803d','']];
 var IT_ST={doing:'doing',stop:'stop',decide:'decide',next:'wait',todo:'tw'};
-var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DONE_OPEN=false,IT_DONE_N=20,IT_Q='';
+var IT_OPEN={},IT_MEMO={},IT_NOTE={},IT_BUSY={},IT_DATE={},IT_DV={},IT_DONE_OPEN=false,IT_DONE_N=20,IT_Q='';
 function itNo(x){return x.id>=134?'['+x.id+']':'#'+x.id;}
 /* [150] 예약 칸 날짜: 서버 x.start = {day,time} 또는 {rf,rt,rtime}(범위, 참고) 또는 없음(날짜 미정) */
 var IT_WK=['일','월','화','수','목','금','토'];
 function itDayKo(day,now){var d=new Date(day+'T00:00:00Z'),y=new Date(Number(now)+9*3600e3).getUTCFullYear();return (d.getUTCFullYear()!==y?d.getUTCFullYear()+'년 ':'')+(d.getUTCMonth()+1)+'월 '+d.getUTCDate()+'일('+IT_WK[d.getUTCDay()]+')';}
 function itRel(day,now){var t=new Date(Number(now)+9*3600e3).toISOString().slice(0,10),n=Math.round((Date.parse(day)-Date.parse(t))/864e5);return n<=0?'오늘':n===1?'내일':n+'일 뒤';}
+/* [153] 날짜 바꾸기 칸: 날짜(필수)+시각(고르면) → 바꾸기 / 날짜 미정으로. 지난 시각이면 지금 할 일로 바로 옮긴다고 한 번 묻는다 */
+function itDatePick(x,now){
+  var s=x.start||{},v=IT_DV[x.id]||(IT_DV[x.id]={d:s.day||new Date(Number(now)+33*3600e3).toISOString().slice(0,10),t:s.time||''});
+  var w=el('div','it-date'),nm=itNo(x)+' '+(x.title||'');
+  var l1=el('label','it-dl');l1.appendChild(el('span',null,'날짜'));var di=el('input','it-di');di.type='date';di.value=v.d;
+  di.min=new Date(Number(now)+9*3600e3-365*864e5).toISOString().slice(0,10);di.max=new Date(Number(now)+9*3600e3+730*864e5).toISOString().slice(0,10);l1.appendChild(di);
+  var l2=el('label','it-dl');l2.appendChild(el('span',null,'시각(고르면)'));var ti=el('input','it-di');ti.type='time';ti.value=v.t;l2.appendChild(ti);
+  var sv=el('button','it-b go','이 날짜로');sv.type='button';var nd=el('button','it-b tg','날짜 미정으로');nd.type='button';
+  var help=el('div','it-dh','');
+  var upd=function(){v.d=di.value;v.t=ti.value;sv.disabled=!v.d;
+    var past=v.d&&Date.parse(v.d+'T'+(v.t||'09:00')+':00+09:00')<=Date.now();
+    help.textContent=!v.d?'날짜를 골라 주세요':past?'이미 지난 시각이에요. 누르면 지금 할 일 맨 앞으로 바로 옮겨요':v.t?'그날 '+v.t+'에 지금 할 일로 옮겨요':'시각을 안 고르면 그날 아침 9시에 지금 할 일로 옮겨요';
+    help.className='it-dh'+(past?' past':'');return past;};
+  di.oninput=ti.oninput=upd;di.onchange=ti.onchange=upd;upd();
+  sv.onclick=function(){var past=upd();if(!v.d)return;
+    itPost(x,'date',{day:v.d,time:v.t},[sv,nd],past?nm+'\n고른 시각이 이미 지났어요. 지금 할 일로 바로 옮길까요?':'',function(){delete IT_DV[x.id];IT_DATE[x.id]=false;});};
+  nd.disabled=!(s&&s.day);
+  nd.onclick=function(){itPost(x,'date',{day:'',time:''},[sv,nd],nm+'\n날짜 미정으로 둘까요? 저절로 옮겨지지 않아요.',function(){delete IT_DV[x.id];IT_DATE[x.id]=false;});};
+  var row=el('div','it-drow');row.appendChild(l1);row.appendChild(l2);w.appendChild(row);w.appendChild(help);
+  var br=el('div','it-drow');br.appendChild(sv);br.appendChild(nd);w.appendChild(br);
+  return w;
+}
 function itStartKey(x){var s=x.start;return s&&s.day?'0'+s.day+(s.time||'09:00'):s&&s.rf?'1'+s.rf:'2';}
 function itWhen(x,now){
   var s=x.start,w=el('div','it-when'+(s&&s.day?'':' none'));
@@ -4444,6 +4552,7 @@ function itDrag(h,w,x){
     var mv=function(ev){
       var y=ev.clientY;
       if(y<70)window.scrollBy(0,-14);else if(y>window.innerHeight-70)window.scrollBy(0,14);
+      if(par.classList.contains('it-gb')&&par.scrollHeight>par.clientHeight){var pb=par.getBoundingClientRect();if(y<pb.top+48)par.scrollTop-=14;else if(y>pb.bottom-48)par.scrollTop+=14;} /* [153] 칸 안에서만 스크롤될 때 */
       var rs=sib();
       for(var i=0;i<rs.length;i++){var r=rs[i];if(r===w)continue;var bx=r.getBoundingClientRect();
         if(y>bx.top&&y<bx.bottom){if(y>bx.top+bx.height/2){if(r.nextSibling!==w)par.insertBefore(w,r.nextSibling);}else if(r.previousSibling!==w)par.insertBefore(w,r);break;}}
@@ -4499,8 +4608,9 @@ function itemRow(x,now){
   var B=function(t,cls,fn,lab,off){var bt=el('button','it-b'+(cls?' '+cls:''),t);bt.type='button';if(lab)bt.setAttribute('aria-label',lab);bt.disabled=!!IT_BUSY[x.id]||!!off;bt.onclick=fn;acts.appendChild(bt);bs.push(bt);return bt;};
   var go=function(act,extra,ask){itPost(x,act,extra||{},bs,ask);};
   if(rv){
-    /* [150] 예약 칸: 대기로(지금 할 일 맨 앞)·빼기·메모 */
-    B('대기로','go',function(){go('now');},nm+' 지금 할 일 맨 앞으로');
+    /* [150] 예약 칸: 지금 할 일로(맨 앞)·날짜 바꾸기([153])·빼기·메모 */
+    B('지금 할 일로','go',function(){go('now');},nm+' 지금 할 일 맨 앞으로');
+    var db=B(IT_DATE[x.id]?'날짜 닫기':'날짜 바꾸기','tg',function(){IT_DATE[x.id]=!IT_DATE[x.id];renderItems(IB_LAST);});db.setAttribute('aria-expanded',IT_DATE[x.id]?'true':'false');
     B('빼기','out',function(){go('out',{},nm+'\n목록에서 뺄까요?');});
     B(IT_MEMO[x.id]?'메모 닫기':'메모','tg',function(){IT_MEMO[x.id]=!IT_MEMO[x.id];renderItems(IB_LAST);});
   }else if(k==='todo'){
@@ -4518,6 +4628,7 @@ function itemRow(x,now){
   if(bs.length)m.appendChild(acts);
   if(op&&x.body&&k!=='done')m.appendChild(el('div','it-body',x.body));
   if(IT_BUSY[x.id])m.appendChild(el('div','it-pend','바꾸는 중…'));
+  if(rv&&IT_DATE[x.id])m.appendChild(itDatePick(x,now));
   if(k==='todo'&&IT_MEMO[x.id]){
     var mm=el('div','it-memo'),nt=el('input','it-note');nt.type='text';nt.maxLength=200;nt.placeholder='메모 예: 이번 주 안에, 글은 짧게';nt.setAttribute('aria-label',itNo(x)+' 메모');nt.value=IT_NOTE[x.id]||'';
     var sv=el('button','it-b','메모 붙이기');sv.type='button';sv.disabled=!nt.value.trim();
@@ -4545,10 +4656,13 @@ function renderItems(arr){
   if(q){var qb=el('div','it-qon');qb.appendChild(el('span',null,'"'+q+'" 로 거른 목록 · '+any+'건'));var cl=el('button','it-b tg','거르기 지우기');cl.type='button';
     cl.onclick=function(){IT_Q='';document.getElementById('itQ').value='';renderItems(IB_LAST);};qb.appendChild(cl);box.appendChild(qb);}
   if(!any){var e=el('div','it-grp');e.appendChild(el('div','ib-empty',q?'목록에서 찾지 못했어요. 찾기를 누르면 끝난 옛 일·보관함까지 찾아봐요.':'목록이 비어 있어요. 위 칸에 지시를 보내 보세요.'));box.appendChild(e);urTotals();return;}
+  /* [153] 지금 할 일(왼쪽)·예약(오른쪽)을 한 쌍으로 — PC 는 나란히(높이 같게, 칸 안에서만 스크롤), 휴대폰은 위아래. 한쪽만 있어도 다른 쪽은 빈 칸 안내 */
+  var pair=null,pairOn=!!(G.todo.length||G.resv.length);
   IT_GROUPS.forEach(function(g){
-    var a=G[g[0]],e0=g[0]==='todo'&&!q&&!a.length&&G.resv.length; /* [150] 예약만 있을 때도 지금 할 일 칸은 보인다(비어 있음 안내) */
+    var a=G[g[0]],pg=g[0]==='todo'||g[0]==='resv',e0=pg&&pairOn&&!q&&!a.length;
     if(!a.length&&!e0)return;
-    var w=el('div','it-grp k-'+g[0]);w.style.setProperty('--c',g[2]);
+    if(pg&&!pair){pair=el('div','it-pair');box.appendChild(pair);}
+    var w=el('div','it-grp k-'+g[0]+(pg?' it-half':''));w.style.setProperty('--c',g[2]);
     if(g[0]==='done'){
       var open=IT_DONE_OPEN||!!q;
       var hb=el('button','it-gh');hb.type='button';hb.setAttribute('aria-expanded',open?'true':'false');
@@ -4561,10 +4675,11 @@ function renderItems(arr){
     }else{
       var h=el('div','it-gh');h.appendChild(document.createTextNode(g[1]));h.appendChild(el('span','it-gn',a.length+'건'));
       var hint=g[0]==='todo'&&q?'거르는 중에는 순서를 바꿀 수 없어요':e0?'':g[3];if(hint)h.appendChild(el('span','it-gs',hint));w.appendChild(h);
-      if(e0)w.appendChild(el('div','ib-empty','지금 바로 할 일이 없어요. 예약에서 대기로를 누르면 여기 맨 앞으로 와요.'));
-      a.forEach(function(x){w.appendChild(itemRow(x,now));});
+      var gb=pg?el('div','it-gb'):w;if(pg){w.appendChild(gb);gb.setAttribute('tabindex','0');gb.setAttribute('aria-label',g[1]+' 목록');}
+      if(e0)gb.appendChild(el('div','ib-empty',g[0]==='todo'?'지금 바로 할 일이 없어요. 예약에서 지금 할 일로를 누르면 여기 맨 앞으로 와요.':'예약한 일이 없어요. 지금 할 일에서 나중에를 누르면 여기로 와요.'));
+      a.forEach(function(x){gb.appendChild(itemRow(x,now));});
     }
-    box.appendChild(w);
+    (pg?pair:box).appendChild(w);
   });
   urTotals();
 }
