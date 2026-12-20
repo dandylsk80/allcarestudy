@@ -50,18 +50,43 @@ const TTS_MAX = 200, TTS_RL_N = 15, TTS_RL_MS = 60000;
 /* [162] 팀마다 다른 목소리(대표님 "담당 목소리가 다 똑같아"). 팀 사진이 모두 20~30대 여성이라 한국어 여성 목소리 셋(선히·지민·유진)에
    빠르기(r)·높낮이(p)를 달리해 9팀이 겹치지 않게. 서현(어린이)·순복(어르신)은 사진과 안 맞아 뺌. HD 목소리는 무료 한도 밖이라 안 씀.
    표에 없는 팀은 본부1팀 목소리. 서버 캐시 열쇠에 목소리·빠르기·높낮이를 넣어 예전(모두 선히) 캐시와 섞이지 않는다 */
-export const TTS_VOICES = {
-  main: { v: 'ko-KR-SunHiNeural', r: '+0%', p: '+0%' },
-  bonbu2: { v: 'ko-KR-JiMinNeural', r: '-4%', p: '-6%' },
-  planner: { v: 'ko-KR-YuJinNeural', r: '+8%', p: '+4%' },
-  analyst: { v: 'ko-KR-SunHiNeural', r: '-6%', p: '-8%' },
-  design: { v: 'ko-KR-JiMinNeural', r: '-2%', p: '+8%' },
-  marketing: { v: 'ko-KR-YuJinNeural', r: '+12%', p: '+10%' },
-  scout: { v: 'ko-KR-SunHiNeural', r: '+10%', p: '+10%' },
-  qa: { v: 'ko-KR-JiMinNeural', r: '+8%', p: '+0%' },
-  secretary: { v: 'ko-KR-YuJinNeural', r: '-8%', p: '-8%' }
+/* 2026-12-20 [169] 대표님 "말을 20~25% 빠르게, 팀마다 다른 여자 목소리". 한국어 여성 목소리 다섯(선히·지민·서현·유진·순복)을 다 쓰고
+   9팀은 높낮이로 가른다. 팀마다 후보 3개(빠르기는 모두 +20~25%) — 첫 후보가 기본값. 본부1팀·본부2팀·비서실장은 첫 후보 목소리가 서로 다르다.
+   화면 "팀 목소리 고르기"에서 고르면 agent_tasks 'tts-pick' {팀:{v,r,p}} 에 저장되고, 고른 값이 기본값보다 먼저 쓰인다 */
+const TV_SUN = 'ko-KR-SunHiNeural', TV_JI = 'ko-KR-JiMinNeural', TV_SEO = 'ko-KR-SeoHyeonNeural', TV_YU = 'ko-KR-YuJinNeural', TV_SOON = 'ko-KR-SoonBokNeural';
+export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON];
+export const TTS_VOICE_NAME = { [TV_SUN]: '선히', [TV_JI]: '지민', [TV_SEO]: '서현', [TV_YU]: '유진', [TV_SOON]: '순복' };
+function tvo(v, r, p) { return { v: v, r: r, p: p }; }
+export const TTS_CANDS = {
+  main: [tvo(TV_SUN, '+22%', '+0%'), tvo(TV_YU, '+22%', '+4%'), tvo(TV_JI, '+20%', '-6%')],
+  bonbu2: [tvo(TV_JI, '+22%', '+0%'), tvo(TV_SUN, '+22%', '-8%'), tvo(TV_SOON, '+24%', '+6%')],
+  planner: [tvo(TV_SEO, '+22%', '-10%'), tvo(TV_YU, '+24%', '+8%'), tvo(TV_SUN, '+22%', '+4%')],
+  analyst: [tvo(TV_SUN, '+20%', '-10%'), tvo(TV_JI, '+20%', '-10%'), tvo(TV_YU, '+20%', '-12%')],
+  design: [tvo(TV_JI, '+24%', '+10%'), tvo(TV_SEO, '+22%', '-4%'), tvo(TV_SUN, '+24%', '+12%')],
+  marketing: [tvo(TV_YU, '+25%', '+10%'), tvo(TV_JI, '+25%', '+6%'), tvo(TV_SOON, '+25%', '+10%')],
+  scout: [tvo(TV_SEO, '+25%', '+4%'), tvo(TV_SUN, '+25%', '+6%'), tvo(TV_JI, '+25%', '+14%')],
+  qa: [tvo(TV_SOON, '+22%', '+4%'), tvo(TV_YU, '+22%', '-10%'), tvo(TV_SUN, '+22%', '-4%')],
+  secretary: [tvo(TV_YU, '+20%', '-4%'), tvo(TV_SUN, '+20%', '+8%'), tvo(TV_SEO, '+20%', '-12%')]
 };
+export const TTS_VOICES = {};
+Object.keys(TTS_CANDS).forEach(function (k) { TTS_VOICES[k] = TTS_CANDS[k][0]; });
 function ttsVoice(a) { return Object.prototype.hasOwnProperty.call(TTS_VOICES, a) ? TTS_VOICES[a] : TTS_VOICES.main; }
+/* 2026-12-20 [169] 값 검사: 목소리는 다섯 중 하나, 빠르기·높낮이는 -30%~+40% 정수 % 만. 맞으면 '+N%' 꼴로 고쳐 돌려준다 */
+function ttsPct(x) { const m = String(x == null ? '' : x).match(/^([+-]?)(\d{1,2})%$/); if (!m) return null; const n = (m[1] === '-' ? -1 : 1) * Number(m[2]); return n < -30 || n > 40 ? null : (n < 0 ? '-' : '+') + Math.abs(n) + '%'; }
+export function ttsVoOk(o) {
+  if (!o || typeof o !== 'object' || TTS_VOICE_OK.indexOf(o.v) < 0) return null;
+  const r = ttsPct(o.r), p = ttsPct(o.p);
+  return r && p ? { v: o.v, r: r, p: p } : null;
+}
+/* 고른 목소리 표(없거나 깨졌으면 {}). 표에 없는 팀·잘못된 값은 버린다 */
+async function ttsPickGet(env) {
+  try {
+    const row = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'tts-pick'").first();
+    const raw = JSON.parse((row && row.v) || '{}'), out = {};
+    Object.keys(raw || {}).forEach(function (k) { const o = Object.prototype.hasOwnProperty.call(TTS_CANDS, k) ? ttsVoOk(raw[k]) : null; if (o) out[k] = o; });
+    return out;
+  } catch (e) { return {}; }
+}
 /* 결정 필요 내용 정리: { what:[3줄], options:[{key,title,desc,rec,files:[id]}] } — 글자만 남기고 길이 제한 */
 function cleanDecide(d) {
   if (!d || typeof d !== 'object') return null;
@@ -2760,6 +2785,8 @@ export async function agentsData(env) {
   /* [132] 한 목록 스위치·목록 판 번호(화면 [132-4] 가 쓴다) */
   let itemsFlag = 0, lv = 0; try { itemsFlag = (await itemsOn(env)) ? 1 : 0; lv = await lvGet(env); } catch (e) {}
   const out = { ok: true, ver: PAGE_VER, tp: tp, tv: tv, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
+  /* 2026-12-20 [169] 대표님이 고른 팀 목소리(화면 카드·시험 칸이 쓴다) */
+  out.tts_pick = await ttsPickGet(env);
   /* [165] 팀별 사용량(두 컴퓨터 합). 아직 아무 컴퓨터도 안 올렸으면 응답에 usage 가 없다 */
   try {
     const ur = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k IN ('usage-home', 'usage-office')").all();
@@ -2823,8 +2850,12 @@ function ttsSsml(text, vo) {
 }
 function ttsNo(why) { return J({ ok: false, fallback: true, error: why }); }
 /* 화면 글 → mp3 응답. 같은 글은 서버 캐시(30일)로 다시 부르지 않는다. 키(AZURE_TTS_KEY)는 본부팀이 시크릿으로 등록 */
-export async function ttsResp(env, text0, origin, who) {
-  const vo = ttsVoice(String(who || ''));
+export async function ttsResp(env, text0, origin, who, vo0) {
+  /* 2026-12-20 [169] 목소리 순서: 시험 듣기(vo0, 값 검사 통과한 것) → 대표님이 고른 값(tts-pick) → 기본값 */
+  const wk = String(who || '');
+  let vo = ttsVoOk(vo0);
+  if (!vo && env && env.DB) { const pk = await ttsPickGet(env); if (Object.prototype.hasOwnProperty.call(pk, wk)) vo = pk[wk]; }
+  if (!vo) vo = ttsVoice(wk);
   const text = String(text0 == null ? '' : text0).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return J({ ok: false, error: '읽을 글이 없습니다' });
   if (text.length > TTS_MAX) return J({ ok: false, error: TTS_MAX + '자까지 읽을 수 있습니다' });
@@ -2984,7 +3015,18 @@ export async function agentsRoute(request, env, path) {
         return J({ ok: true, map: map });
       }
       /* [137] 팀 인사 목소리: 화면이 만든 글(200자까지) → mp3. 키가 없거나 막히면 JSON {fallback:true} → 화면이 브라우저 음성으로 */
-      if (b.op === 'tts') return await ttsResp(env, b.text, new URL(request.url).origin, b.a);
+      if (b.op === 'tts') return await ttsResp(env, b.text, new URL(request.url).origin, b.a, b.vo);
+      /* 2026-12-20 [169] 팀 목소리 고르기: a(팀) + vo{v,r,p} → 'tts-pick' 에 저장. vo 가 null 이면 그 팀은 기본값으로 되돌림 */
+      if (b.op === 'tts-pick') {
+        const a = String(b.a || '');
+        if (!Object.prototype.hasOwnProperty.call(TTS_CANDS, a)) return J({ ok: false, error: '팀이 맞지 않습니다' });
+        const vo = b.vo == null ? null : ttsVoOk(b.vo);
+        if (b.vo != null && !vo) return J({ ok: false, error: '목소리 값이 맞지 않습니다' });
+        const pk = await ttsPickGet(env);
+        if (vo) pk[a] = vo; else delete pk[a];
+        await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('tts-pick', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(JSON.stringify(pk), Date.now()).run();
+        return J({ ok: true, pick: pk });
+      }
       /* 결정 시안 사진 한 장(base64) */
       if (b.op === 'file') {
         const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1').bind(num(b.id)).first();
@@ -3354,6 +3396,35 @@ button,input,textarea{font-family:inherit}
 .us-row.tot .us-nm,.us-row.tot .us-v{font-size:16px;font-weight:900}
 .us-note{margin-top:10px;font-size:14px;color:#334155;line-height:1.5}
 .us-note b{font-weight:800}
+/* 2026-12-20 [169] 팀 목소리 고르기 */
+.vo-box{background:#fff;border:2px solid #334155;border-radius:12px;padding:14px 16px 16px}
+.vo-help{font-size:15px;line-height:1.55;color:#334155;margin:0 0 10px;word-break:keep-all}
+.vo-msg{font-size:15px;font-weight:800;line-height:1.45;color:#1e3a8a;background:#eff6ff;border-radius:8px;padding:8px 12px;margin:0 0 10px}
+.vo-msg[hidden]{display:none}
+.vo-list{list-style:none;margin:0;padding:0}
+.vo-team{display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px 14px;align-items:center;padding:12px 0;border-top:1px solid #e2e8f0}
+.vo-team:first-child{border-top:0;padding-top:2px}
+.vo-tn{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:900;color:#0f172a}
+.vo-tn i{flex:0 0 auto;width:10px;height:10px;border-radius:50%}
+.vo-cs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.vo-c{display:flex;flex-direction:column;gap:8px;min-width:0;padding:10px 12px;border:2px solid #cbd5e1;border-radius:10px;background:#f8fafc}
+.vo-c.on{border-color:var(--c);background:#fff;box-shadow:inset 5px 0 0 var(--c)}
+.vo-ci{min-width:0}
+.vo-ch{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
+.vo-vn{font-size:17px;font-weight:900;color:#0f172a}
+.vo-tag{font-size:13px;font-weight:800;color:#fff;background:var(--c);border-radius:999px;padding:2px 8px;white-space:nowrap}
+.vo-d{display:block;margin-top:2px;font-size:14px;font-weight:600;color:#475569;word-break:keep-all}
+.vo-bs{display:flex;gap:6px}
+.vo-bs button{flex:1 1 0;min-height:44px;padding:4px 10px;border-radius:9px;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
+.vo-play{background:#fff;border:2px solid #334155;color:#0f172a}
+.vo-play.on{background:#334155;color:#fff}
+.vo-play:disabled{opacity:.45;cursor:default}
+.vo-pick{background:#1e3a8a;border:2px solid #1e3a8a;color:#fff}
+.vo-pick:disabled{background:#e2e8f0;border-color:#e2e8f0;color:#475569;cursor:default}
+.vo-bs button:focus-visible{outline:3px solid #2563eb;outline-offset:2px}
+@media(max-width:900px){.vo-team{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.vo-box{padding:12px 12px 14px}.vo-cs{grid-template-columns:minmax(0,1fr)}.vo-c{flex-direction:row;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px}.vo-bs{flex:0 0 auto}.vo-bs button{flex:0 0 auto;min-width:62px;padding:4px 8px}}
+@media(max-width:380px){.vo-bs button{min-width:54px}}
 .ag-logmore{border-top:2px solid #334155}
 /* 팀 캐릭터(직접 그린 SVG). --t = 페이지 시작 뒤 지난 시간(음수) → 새로고침으로 다시 그려도 움직임이 끊기지 않고 이어짐 */
 .tm svg{display:block;overflow:visible}
@@ -3722,6 +3793,7 @@ body{padding:10px}
     <div id="items"></div>
   </section>
   <section class="ag-sec" id="team"></section>
+  <section class="ag-sec" id="voice"></section><!-- 2026-12-20 [169] 팀 목소리 고르기 -->
   <section class="ag-sec" id="usage" hidden></section>
   <section class="ag-sec" id="logsec"></section>
   <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="비서실장에게 말하기, 오늘 브리핑" title="비서실장에게"></button>
@@ -4068,7 +4140,7 @@ function tvWake(v){if(TV_WAIT.indexOf(v)<0)TV_WAIT.push(v);if(TV_WOK)return;TV_W
 /* 다시 그릴 때 떼었다 붙인 영상은 브라우저가 멈추므로 이어서 재생 */
 function tvKick(p){var v=p.querySelector('video');if(!v||!v._want)return;setTimeout(function(){if(v._want&&v.paused&&v.isConnected)tvPlay(v);},0);}
 /* ---- 카드 인사(목소리): "안녕하세요, ○○입니다" + 지금 하는 일(쉬는 중이면 마지막 일) + 몇 분째. 16초 안 ---- */
-var HI={k:null,end:null,t:0,ac:null,src:null},TTS_SRV=true,HI_MAX=16;
+var HI={k:null,end:null,t:0,ac:null,src:null},TTS_SRV=true,HI_MAX=18;  /* 2026-12-20 [169] 인사가 120자까지 늘어 16→18초 */
 /* [137 보정] 제목 → 말하기 좋은 짧은 말. 앞의 명령 투("git pull 하고,")·번호·옛 번호·괄호·파일 이름은 빼고,
    길면 낱말 단위로 자른 뒤 끝의 조사·연결 어미 낱말("…을", "…하고")을 떼어 {t, cut} 로 돌려준다(잘렸으면 "○○ 등의 일") */
 var SAY_MAX=34;
@@ -4117,7 +4189,9 @@ function sayCut(e){
 }
 /* [149] 사람이 말하듯 짧게: 작업 기록 글을 말하기 좋게 다듬는다(자막도 같은 글).
    동그라미 숫자·괄호·커밋 번호·[번호]·#번호·파일 이름·영어 약어는 빼거나 우리말로, "습니다"는 "어요"로, 겹친 끝말은 하나로 */
-var SAY_EN=[[/(챗\s*|Chat\s*)GPT/gi,'챗지피티'],[/\bqa\b/gi,'검수'],[/\bPC\b/g,'컴퓨터'],[/\bD1\b/g,'기록 저장소'],[/\bTTS\b/gi,'목소리'],[/\bIndexNow\b/gi,'검색엔진 알림'],[/\bSEO\b/g,'검색 노출'],[/\bCSS\b/g,'화면 꾸밈'],[/\bUI\b/g,'화면'],[/\bAPI\b/g,'서버'],[/\bOG\b/gi,'공유 그림'],[/\bCTA\b/g,'문의 버튼'],[/\bFAQ\b/g,'자주 묻는 질문'],[/\bAI\b/g,'인공지능']];
+/* 2026-12-20 [169] 대표님 "영어 약어는 읽지 말고 빼기": qa·D1·SEO 같은 기술 약어는 붙은 토씨까지 통째로 뺀다(SAY_ENX). 뜻이 쉬운 말로 바로 바뀌는 것(PC·FAQ·AI·챗GPT)만 우리말로 */
+var SAY_EN=[[/(챗\s*|Chat\s*)GPT/gi,'챗지피티'],[/\bPC\b/g,'컴퓨터'],[/\bFAQ\b/g,'자주 묻는 질문'],[/\bAI\b/g,'인공지능']];
+var SAY_ENX=/(^|[^A-Za-z0-9])(qa|D1|SEO|TTS|IndexNow|CSS|UI|API|OG|CTA|JSON-LD|LCP)(에서|으로|을|를|이|가|은|는|도|에|로|의|와|과)?(?![A-Za-z0-9가-힣])/gi;
 var SAY_CIRC='①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳',SAY_JP={'은':'는','이':'가','을':'를','과':'와'};
 /* 받침 번호(없으면 0, ㄹ=8, ㅆ=20). 숫자는 읽는 소리로(영·일·삼·육·칠·팔·십) */
 function sayBat(ch){var c=String(ch||'').charCodeAt(0);if(c>=0xAC00&&c<=0xD7A3)return (c-0xAC00)%28;if(c>=48&&c<=57)return '0136781'.indexOf(ch)>=0?1:0;return 0;}
@@ -4130,7 +4204,7 @@ function sayEo(ch){var b=sayBat(ch),v=sayVow(ch);return b!==20&&(v===0||v===8)?'
 /* "ㅂ니다" 줄기(받침 ㅂ 떼고) → 해요 꼴: 가→가요, 되→돼요, 걸리→걸려요, 쓰→써요, 주→줘요, 보→봐요 */
 function sayB(ch){var c=ch.charCodeAt(0)-0xAC00,ini=Math.floor(c/588),v=Math.floor((c%588)/28);var to={8:9,13:14,20:6,18:4,11:10}[v];if(to==null)to=v;return String.fromCharCode(0xAC00+ini*588+to*28)+'요';}
 function sayClean(t){
-  t=String(t||'');
+  t=String(t||'').replace(/(\d),(?=\d{3}(?!\d))/g,'$1');  /* 2026-12-20 [169] 천 단위 쉼표(1,234)는 떼야 마디 나누기에서 "1, 234"로 안 갈라짐 */
   if(/^\s*<(channel|agent-message|summary|task-notification)/i.test(t))return '';
   t=t.replace(/<[^>]*>/g,' ').replace(/…|\.\.\./g,'…').replace(/\s*→\s*(지금 진행|나중에|빼기|추천대로 진행|[A-D]안?)\s*$/,'');
   t=t.replace(/(^|\s)\d{1,2}\)\s+/g,' ').replace(/\s*\([^)]*\)?/g,'').replace(/\s*（[^）]*）?/g,'');
@@ -4152,6 +4226,7 @@ function sayClean(t){
    .replace(/(\d+)\s*\/\s*(\d+)\s*단계/g,'$2단계 중 $1단계').replace(/\b(\d{1,2})\s*\/\s*(\d{1,2})\b/g,function(m,a,b){return +a>=1&&+a<=12&&+b>=1&&+b<=31?a+'월 '+b+'일':' ';})
    .replace(/\b(\d{1,2}):(\d{2})\b/g,function(m,h,mi){return (+h)+'시'+(+mi?' '+(+mi)+'분':'');}).replace(/(\d)\s*~\s*(\d)/g,'$1에서 $2');
   /* 영어 약어 → 우리말, 명령어 투·파일 이름·남은 영어 낱말(뒤 토씨까지)은 뺀다 */
+  t=t.replace(SAY_ENX,'$1 ');
   for(var i=0;i<SAY_EN.length;i++)t=t.replace(SAY_EN[i][0],SAY_EN[i][1]);
   t=t.replace(/\b(git|npx|npm|node|bash|wr)\s+[\w.\-\/]+(\s+[\w.\-\/]+)*\s*(하고|한\s*뒤|해서)?/gi,' ')
    .replace(/(^|\s)[~.]?\/?[\w.-]*\/[\w.\/-]*/g,' ').replace(/[^\s,]+\.(mjs|js|md|json|sh|html|css|toml|py|mp4|png|jpg)\b(\s*(을|를|이|가|은|는|도|에|로|의|와|과|에서)(?=[\s,.]))?/gi,' ')
@@ -4254,11 +4329,21 @@ function sayFit(ss,n){
   return out;
 }
 function sayDur2(ms){var m=Math.floor(Math.max(0,ms)/60000);if(m<1)return '';var h=Math.floor(m/60);if(!h)return m+'분';if(h>=24)return Math.floor(h/24)+'일';return h+'시간';}
-var SAY_LEN=90;  /* 16초 안: 한국어 목소리는 1초에 6~7자 → 인사 전체 90자까지(쉼표·마침표 쉼 포함 약 13~15초) */
+/* 2026-12-20 [169] 카드 인사를 친근한 존댓말로 짧게: "안녕하세요, ○○팀이에요!" + 지금 하는 일 한 문장 + 남은 시간(있으면) — 2~3문장, 120자 안.
+   목소리가 22% 빨라져서 120자도 약 14초 안에 끝난다. 한 번 읽을 때 문장 끝말(있어요·남았어요…)이 겹치지 않게 고른다 */
+var SAY_LEN=120;
+/* 남은 분: 단계 표시(본부팀) 중 남은 시간이 적힌 첫 것. 없으면 null */
+function sayLeft(c,now){var ps=c.prog||[];for(var i=0;i<ps.length;i++){var l=stepLeft(ps[i],now);if(l!=null)return l;}return null;}
+function sayMin(l){if(l<=0)return '곧 끝나요.';if(l<60)return l+'분쯤 남았어요.';var h=Math.round(l/60);return h+'시간쯤 남았어요.';}
+/* 문장 끝말(마지막 낱말 끝 세 글자): "기다리고 있어요." → "있어요", "팀이에요!" → "이에요" */
+function sayTail(s){s=String(s||'').replace(/[\s.!?…]+$/,'');var m=s.match(/(\S+)$/);var w=m?m[1]:'';return w.slice(-3);}
+/* 후보 중 앞 문장들과 끝말이 겹치지 않는 첫 문장(다 겹치면 '') */
+function sayUniq(prev,cands){var tl=prev.map(sayTail);for(var i=0;i<cands.length;i++){var s=cands[i];if(s&&tl.indexOf(sayTail(s))<0)return s;}return '';}
 /* 말로 끝난 문장이 있나(필요·중요·주요 같은 이름씨 "~요"는 빼고) */
 function saySentQ(t){var re=/([가-힣])요(?=[.!?…,\s]|$)/g,m;while((m=re.exec(t))){if('필중수주'.indexOf(m[1])<0)return true;}return /(니다|했다|됐다)(?=[.!?…,\s]|$)/.test(t);}
+function sayJoin(ss){var out='';ss.forEach(function(s){if(!s)return;if(out&&(out+' '+s).length>SAY_LEN)return;out+=(out?' ':'')+s;});return sayDedup(out).trim();}
 function helloText(c,now){
-  var name=c.label||c.agent,t='안녕하세요, '+name+sayJ(name,'이에요.','예요.')+' ',n=(c.works||[]).length;
+  var name=c.label||c.agent,t='안녕하세요, '+name+sayJ(name,'이에요!','예요!'),n=(c.works||[]).length;
   var title=String(c.title||''),tc=sayClean(title).replace(/\s*하는\s*일\s*:.*$/,''),ci=tc.indexOf(':');tc=(ci>=0?tc.slice(0,ci+1)+' '+sayDrop(tc.slice(ci+1)):sayDrop(tc)).replace(/[\u0004\u0005]/g,'').replace(/\s+/g,' ').trim();
   var talk=/(어|아|해|줘|야|지)[.!?](\s|$)/.test(tc),isSent=saySentQ(sayYo(tc))||/결과\s*:/.test(tc),ask=!isSent&&/\?\s*$/.test(tc);
   var st=isSent||ask||talk?{t:'',cut:false}:sayTitle(tc);
@@ -4268,26 +4353,37 @@ function helloText(c,now){
   if(st.t&&/[가-힣]까$/.test(st.t))st.t=st.t.replace(/까$/,'지')+' 정하기';
   else if(st.t&&!st.cut&&!SAY_VN.test(st.t)&&(!/(기|구현|보강|통일|준비|마련|제작|표시|작업|일)$/.test(st.t)||/크기$/.test(st.t)))st.t+=' 작업';  /* "팀 카드 영상·목소리를 하고" → "… 작업을 하고" */  /* 결정 질문 제목 "…어디에 둘까" → "…어디에 둘지 정하기" */
   var adv=/^(다시|이어서|계속)\s/.test(st.t)&&!st.cut;  /* "다시 진행" → "다시 진행하고 있어요" */  /* talk: 대표님이 반말로 쓴 지시 원문("…멈춰 있었어. …해 줘")은 일 이름으로 못 바꿔서 읽지 않는다 */
+  /* 막힘(멈춤 의심)·일시정지는 일하는 중이어도 그 말을 먼저 */
+  if(c.stall)return sayJoin([t,'하던 일이 한동안 멈춰 있어요.','한번 살펴봐 주세요.']);
+  if(c.ctl&&c.ctl.paused&&!c.working)return sayJoin([t,'지금은 일시정지해 두었어요.','다시 시작을 누르면 이어서 할게요.']);
   if(c.working){
-    var d=c.since?sayDur2(now-c.since):'',ti=st.t;
-    /* [149 보정] 할 일 제목이 보고 글(이미 끝말로 끝남·"결과"·쉼표 두 개 넘는 30자 넘는 글·반말 끝)이면 제목은 읽지 않고 "○분째 일하고 있어요"만 */
+    var d=c.since?sayDur2(now-c.since):'',ti=st.t,l=sayLeft(c,now),s2='';
+    /* [149 보정] 할 일 제목이 보고 글(이미 끝말로 끝남·"결과"·쉼표 두 개 넘는 30자 넘는 글·반말 끝)이면 제목은 읽지 않는다 */
     var rep=isSent||/결과/.test(tc)||(tc.split(',').length>2&&tc.length>30)||/(었어|았어|였어|했어|있어|없어|야|지|요|다)$/.test(ti||'');
-    if(ti&&!rep){ti=ti.replace(/\s+일$/,'');t+='지금 '+(d?d+'째 ':'')+(st.cut||n>1?ti+' 등의 일을 하고':adv?ti+'하고':sayP(ti,'를')+' 하고')+' 있어요.';}
-    else if(ask)t+='지금 '+(d?d+'째 ':'')+'대표님 질문에 답하고 있어요.';
-    else t+=d?'지금 '+d+'째 일하고 있어요.':'방금 일을 시작했어요.';
-    return sayDedup(t).trim();
+    /* 제목을 못 쓰면 단계 이름(본부팀이 적은 "화면 고치기" 같은 짧은 말)으로 */
+    if((!ti||rep)&&!ask){var pl=((c.prog||[])[0]||{}).label||'',ps=pl?sayTitle(sayClean(pl).replace(/[\u0004\u0005]/g,' ')):{t:''};if(ps.t&&ps.t.replace(/\s/g,'').length>=3&&!/(아|어|해|요|다)$/.test(ps.t)){ti=ps.t;rep=false;st.cut=ps.cut;}}
+    /* "…일정 짜기" 같은 움직씨 이름꼴은 "…일정 짜고 있어요"로(단말기·자판기·크기 같은 이름씨는 앞 글자가 달라 안 걸림) */
+    var vk=ti&&!rep&&!st.cut&&n<=1&&!adv&&/(하|짜|치|들|듬|넣|빼|찾|리|이|피|보|쓰|우|누|추|꾸|키|내|옮기)기$/.test(ti.replace(/\s+일$/,''));
+    if(vk)s2='지금 '+ti.replace(/\s+일$/,'').replace(/기$/,'고')+' 있어요.';
+    else if(ti&&!rep){ti=ti.replace(/\s+일$/,'');s2='지금 '+(st.cut||n>1?ti+' 등의 일을 하고':adv?ti+'하고':sayP(ti,'를')+' 하고')+' 있어요.';}
+    else if(ask)s2='지금 대표님 질문에 답하고 있어요.';
+    else if(c.agent==='secretary')s2='지금 대표님 말씀을 정리하고 있어요.';
+    else s2=d||l!=null?'지금 열심히 일하고 있어요.':'방금 일을 시작했어요.';
+    var s3=l!=null?sayMin(l):d&&s2.indexOf('시작')<0?'시작한 지 '+d+' 됐어요.':'';
+    return sayJoin([t,s2,sayUniq([t,s2],[s3])]);
   }
-  var since=c.team&&!c.online&&c.hb?c.hb:c.last_ts,e=since?sayDur2(now-since):'';
   var off=(c.team||c.agent==='secretary')&&!c.online;
-  t+='지금은 '+(e?e+'째 ':'')+(off?'꺼져 있어요.':c.team?'다음 지시를 기다리고 있어요.':c.agent==='secretary'?'대화를 기다리고 있어요.':'쉬고 있어요.');
-  var rs=sayPast(saySents(c.result)),body='';
-  if(rs.length)body=sayFit(rs,SAY_LEN-t.length-7);
-  if(!body&&isSent){var ts=sayPast(saySents(title));if(ts.length)body=sayFit(ts,SAY_LEN-t.length-7);}
-  if(body)t+=' '+(/^(지금|현재|아무것도|다만|대표님이|앞 일이|일 하나를)/.test(body)?'':'마지막으로 ')+body;
-  else if(ask)t+=' 마지막으로 대표님 질문에 답했어요.';
-  else if(st.t&&st.t.replace(/\s|^(다시|이어서|계속)/g,'').length>=4){var p=st.t.replace(/\s+일$/,'');t+=' 마지막으로 '+(st.cut?p+' 등의 일을 끝냈어요.':adv?p+'했어요.':sayP(p,'를')+' 끝냈어요.');}
-  else if(sayClean(c.title)||sayClean(c.result))t+=' 마지막 일을 끝냈어요.';  /* [152] 읽을 만한 알맹이가 안 남으면 기본 문장 */
-  return sayDedup(t).trim();
+  var s2r=off?'지금은 꺼져 있어요.':c.team?'지금은 다음 지시를 기다리고 있어요.':c.agent==='secretary'?'지금은 대화를 기다리고 있어요.':'지금은 쉬고 있어요.';
+  /* 마지막 일: 짧은 일 이름("…를 끝냈어요")을 먼저, 못 쓰면 결과 첫 문장(짧게), 그래도 없으면 기본 문장. 끝말이 앞과 겹치면 다음 후보 */
+  var room=Math.min(60,SAY_LEN-t.length-s2r.length-2),cs=[];
+  if(st.t&&st.t.replace(/\s|^(다시|이어서|계속)/g,'').length>=4){var p=st.t.replace(/\s+일$/,'');cs.push('마지막으로 '+(st.cut?p+' 등의 일을 끝냈어요.':adv?p+'했어요.':sayP(p,'를')+' 끝냈어요.'));}
+  if(c.agent==='secretary')return sayJoin([t,s2r]);  /* 비서실장은 쉬는 중엔 두 문장만(마지막 일 = 대화라 읽을 게 없음) */
+  var rs=sayPast(saySents(c.result));if(!rs.length&&isSent)rs=sayPast(saySents(title));
+  if(rs.length){var body=sayFit(rs.slice(0,1),room-6);if(body)cs.push((/^(지금|현재|아무것도|다만|대표님이|앞 일이|일 하나를|대표님께)/.test(body)?'':'마지막으로 ')+body);}
+  if(ask)cs.push('마지막으로 대표님 질문에 답했어요.');
+  if(sayClean(c.title)||sayClean(c.result))cs.push('마지막 일은 잘 끝냈어요.');  /* [152] 읽을 만한 알맹이가 안 남으면 기본 문장 */
+  cs=cs.filter(function(s){return s.length<=room+12;});
+  return sayJoin([t,s2r,sayUniq([t,s2r],cs)]);
 }
 function hiCard(k){var w=document.querySelector('.ag-card[data-a="'+k+'"]');return w;}
 /* 말하는 카드에 자막·멈추기 버튼·영상을 붙인다. 처음 누를 때와, 말하는 중에 카드를 새로 그릴 때(card) 둘 다 */
@@ -4313,22 +4409,28 @@ function hiStop(){
 function acGet(){var C=window.AudioContext||window.webkitAudioContext;if(!C)return null;try{if(!HI.ac)HI.ac=new C();if(HI.ac.state==='suspended'&&HI.ac.resume)HI.ac.resume();}catch(e){return null;}return HI.ac;}
 /* [162] 서버 목소리를 못 쓸 때(브라우저 목소리): 팀 표의 빠르기·높낮이를 그대로 옮기고, 여성 한국어 목소리를 먼저 고른다(팀 사진이 모두 여성) */
 var TTS_V=${JSON.stringify(TTS_VOICES)};
+/* 2026-12-20 [169] 팀 목소리: 대표님이 고른 값(TTS_PICK, 서버 'tts-pick') → 없으면 새 기본값(TTS_V) */
+var TTS_C=${JSON.stringify(TTS_CANDS)},TTS_NM=${JSON.stringify(TTS_VOICE_NAME)},TTS_PICK={};
+function ttsOf(a){return Object.prototype.hasOwnProperty.call(TTS_PICK,a)?TTS_PICK[a]:Object.prototype.hasOwnProperty.call(TTS_V,a)?TTS_V[a]:TTS_V.main;}
 function sayLocal(text,done,a){
   var S=window.speechSynthesis;if(!S||!window.SpeechSynthesisUtterance){done();return;}
   try{S.cancel();var u=new SpeechSynthesisUtterance(text);u.lang='ko-KR';
-    var o=Object.prototype.hasOwnProperty.call(TTS_V,a)?TTS_V[a]:TTS_V.main,pc=function(x){return (parseFloat(x)||0)/100;};u.rate=Math.max(.5,Math.min(2,1.05*(1+pc(o.r))));u.pitch=Math.max(0,Math.min(2,1+2*pc(o.p)));
+    var o=ttsOf(a),pc=function(x){return (parseFloat(x)||0)/100;};u.rate=Math.max(.5,Math.min(2,1.05*(1+pc(o.r))));u.pitch=Math.max(0,Math.min(2,1+2*pc(o.p)));
     var vs=(S.getVoices&&S.getVoices())||[],v=null,f=null;for(var i=0;i<vs.length;i++){if(!/^ko/i.test(vs[i].lang))continue;if(!v)v=vs[i];if(!f&&/female|여성|여자|yuna|heami|sunhi|jimin|yujin|seoyeon|sora/i.test(vs[i].name))f=vs[i];}if(f||v)u.voice=f||v;
     u.onend=function(){done();};u.onerror=function(){done();};S.speak(u);}catch(e){done();}
 }
-function sayServer(text,ok,fail,a){
-  fetch('/api/agents',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pw:PW,op:'tts',text:text,a:a||''})}).then(function(r){
+/* 2026-12-20 [169] vo(시험 듣기 목소리 {v,r,p})·sig(멈추기 신호)를 받을 수 있게. 실패하면 fail(서버 오류 이름) */
+function sayServer(text,ok,fail,a,vo,sig){
+  var b={pw:PW,op:'tts',text:text,a:a||''};if(vo)b.vo=vo;var o={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)};if(sig)o.signal=sig;
+  fetch('/api/agents',o).then(function(r){
     var ct=r.headers.get('Content-Type')||'';
     if(r.ok&&ct.indexOf('audio/')===0)return r.arrayBuffer().then(ok);
-    return r.json().then(function(j){if(j&&j.error==='nokey')TTS_SRV=false;fail();});
-  }).catch(function(){fail();});
+    return r.json().then(function(j){if(j&&j.error==='nokey')TTS_SRV=false;fail(j&&j.error||'');});
+  }).catch(function(){fail('net');});
 }
 function hello(k){
   var c=null;((LAST_D&&LAST_D.cards)||[]).forEach(function(x){if(x.agent===k)c=x;});if(!c)return;
+  vpStop();  /* 2026-12-20 [169] 목소리 시험 중이면 먼저 멈춤(소리는 한 번에 하나) */
   var again=HI.k===k;hiStop();if(again)return;  /* 말하는 카드를 다시 누르면 멈춤 */
   var now=Date.now()+SRV_OFF,text=helloText(c,now),my={};HI.k=k;HI.my=my;HI.text=text;HI.label=c.label||k;
   /* 영상: 처음부터(일하는 중이면 돌던 영상을 되감고, 쉬는 중이면 말하는 동안만 꺼내 튼다). 데이터 접속이면 목소리만 */
@@ -4352,6 +4454,82 @@ function hello(k){
     if(!ac){var au=new Audio(URL.createObjectURL(new Blob([buf],{type:'audio/mpeg'})));au.onended=fin;au.play().catch(fin);return;}
     ac.decodeAudioData(buf,function(ab){if(HI.my!==my)return;var s=ac.createBufferSource();s.buffer=ab;s.connect(ac.destination);s.onended=fin;HI.src=s;s.start(0,0,Math.min(ab.duration,HI_MAX));},function(){if(HI.my===my)sayLocal(text,fin,k);});
   },function(){if(HI.my===my)sayLocal(text,fin,k);},k);
+}
+/* ---- 2026-12-20 [169] 팀 목소리 고르기: 팀마다 후보 3개를 시험 문장으로 듣고 "이걸로"를 누르면 서버('tts-pick')에 저장.
+   소리는 한 번에 하나 — 불러오는 동안 다른 듣기는 막고(1분 15회 제한 보호), 재생 중에 다른 듣기를 누르면 멈추고 새로 ---- */
+var VO_OPEN=false,VO_SIG='',VO_MSG='',VP={k:'',my:null,ab:null,src:null,au:null,busy:false};
+var VO_NAME={main:'본부1팀',bonbu2:'본부2팀',planner:'기획팀',analyst:'분석팀',design:'디자인팀',marketing:'마케팅팀',scout:'스킬팀',qa:'검수팀',secretary:'비서실장'};
+var VO_JOB={main:'고친 사이트를 올리고',bonbu2:'들어온 지시를 나누고',planner:'올페이스토어 일정을 짜고',analyst:'지난주 방문 숫자를 살펴보고',design:'휴대폰 화면을 다듬고',marketing:'자주 묻는 질문을 고치고',scout:'쓸 만한 도구를 찾아보고',qa:'바뀐 화면을 확인하고',secretary:'오늘 할 일을 정리하고'};
+var VO_MIN={main:5,bonbu2:10,planner:10,analyst:15,design:20,marketing:10,scout:15,qa:5,secretary:3};
+function voName(a){var n='';((LAST_D&&LAST_D.cards)||[]).forEach(function(c){if(c.agent===a&&c.label)n=c.label;});return n||VO_NAME[a]||a;}
+function voText(a){var n=voName(a);return '안녕하세요, '+n+sayJ(n,'이에요!','예요!')+' 지금 '+(VO_JOB[a]||'맡은 일을 하고')+' 있어요. '+(VO_MIN[a]||10)+'분쯤 남았어요.';}
+function voSame(x,y){return !!(x&&y&&x.v===y.v&&x.r===y.r&&x.p===y.p);}
+function voCur(a){var cs=TTS_C[a]||[],pk=TTS_PICK[a];if(!pk)return 0;for(var i=0;i<cs.length;i++)if(voSame(cs[i],pk))return i;return -1;}
+function voDesc(o){var p=parseInt(o.p,10)||0,r=parseInt(o.r,10)||0;
+  var h=p===0?'높이 보통':(Math.abs(p)>=10?'':'조금 ')+(p<0?'낮게':'높게')+' '+Math.abs(p)+'%';return h+', '+r+'% 빠르게';}
+function voMsg(s){VO_MSG=s||'';var m=document.getElementById('voMsg');if(m){m.textContent=VO_MSG;m.hidden=!VO_MSG;}}
+/* 버튼 글·막힘만 바꾼다(다시 그리지 않음) */
+function voMark(){
+  document.querySelectorAll('#voice .vo-play').forEach(function(b){var k=b.getAttribute('data-vk'),me=VP.k===k;
+    b.textContent=me?(VP.busy?'불러오는 중':'멈추기'):'듣기';b.setAttribute('aria-pressed',me?'true':'false');b.classList.toggle('on',me);
+    b.disabled=!!(VP.busy&&!me);});
+}
+function vpStop(){
+  VP.my=null;if(VP.ab){try{VP.ab.abort();}catch(e){}VP.ab=null;}
+  if(VP.src){try{VP.src.onended=null;VP.src.stop();}catch(e){}VP.src=null;}
+  if(VP.au){try{VP.au.onended=null;VP.au.pause();}catch(e){}VP.au=null;}
+  VP.k='';VP.busy=false;voMark();
+}
+function voPlay(a,i){
+  var key=a+':'+i;if(VP.k===key){vpStop();return;}  /* 같은 버튼 = 멈춤(불러오는 중이면 취소) */
+  if(VP.busy)return;
+  vpStop();hiStop();voMsg('');
+  var vo=(TTS_C[a]||[])[i];if(!vo)return;
+  var my={},ac=acGet(),ab=window.AbortController?new AbortController():null;VP.k=key;VP.my=my;VP.busy=true;VP.ab=ab;voMark();
+  try{if(window.speechSynthesis&&window.SpeechSynthesisUtterance)speechSynthesis.speak(new SpeechSynthesisUtterance(''));}catch(e){}
+  var fin=function(){if(VP.my===my)vpStop();};
+  sayServer(voText(a),function(buf){
+    if(VP.my!==my)return;VP.busy=false;VP.ab=null;voMark();
+    if(!ac){var au=new Audio(URL.createObjectURL(new Blob([buf],{type:'audio/mpeg'})));VP.au=au;au.onended=fin;au.play().catch(fin);return;}
+    ac.decodeAudioData(buf,function(b){if(VP.my!==my)return;var s=ac.createBufferSource();s.buffer=b;s.connect(ac.destination);s.onended=fin;VP.src=s;s.start(0);},fin);
+  },function(err){if(VP.my!==my)return;vpStop();
+    voMsg(err==='busy'?'1분에 15번까지 들을 수 있어요. 잠시 뒤 다시 눌러 주세요.':err==='nokey'?'서버 목소리가 아직 연결되지 않아 시험할 수 없어요.':'목소리를 불러오지 못했어요. 다시 눌러 주세요.');},a,vo,ab&&ab.signal);
+}
+function voPick(a,i,btn){
+  var vo=(TTS_C[a]||[])[i];if(!vo)return;btn.disabled=true;btn.textContent='저장 중';
+  post({pw:PW,op:'tts-pick',a:a,vo:vo}).then(function(d){
+    if(d&&d.ok){TTS_PICK=d.pick||{};if(LAST_D)LAST_D.tts_pick=TTS_PICK;VO_SIG='';voMsg(voName(a)+' 목소리를 '+sayP(TTS_NM[vo.v]||'새 목소리','로')+' 정했어요. 팀 카드 인사에 바로 쓰여요.');drawVoice(LAST_D);return;}
+    btn.disabled=false;btn.textContent='이걸로';voMsg('저장하지 못했어요'+(d&&d.error?': '+d.error:''));
+  }).catch(function(){btn.disabled=false;btn.textContent='이걸로';voMsg('서버에 연결하지 못했어요.');});
+}
+function drawVoice(d){
+  var w=document.getElementById('voice');if(!w||!d)return;
+  TTS_PICK=d.tts_pick&&typeof d.tts_pick==='object'?d.tts_pick:{};
+  var keys=Object.keys(TTS_C),n=keys.filter(function(a){return TTS_PICK[a];}).length;
+  /* 자동 새로고침(15초)마다 다시 그리면 듣는 중인 버튼이 풀리므로, 펼침·고른 값이 같으면 그대로 둔다 */
+  var sig=(VO_OPEN?1:0)+'|'+JSON.stringify(TTS_PICK)+'|'+keys.map(voName).join(',');if(sig===VO_SIG&&w.firstChild)return;VO_SIG=sig;
+  w.textContent='';
+  w.appendChild(foldBtn(VO_OPEN,'팀 목소리 고르기',n?'고른 팀 '+n+'곳, 나머지는 기본 목소리':'팀마다 후보 3개를 들어 보고 고르기',false,function(){VO_OPEN=!VO_OPEN;if(!VO_OPEN)vpStop();VO_SIG='';drawVoice(LAST_D);}));
+  if(!VO_OPEN)return;
+  var bx=el('div','vo-box fold-in');
+  bx.appendChild(el('p','vo-help','듣기를 눌러 들어 보고, 마음에 드는 목소리에서 이걸로를 누르세요. 고른 목소리는 팀 카드 인사에 바로 쓰여요. 1분에 15번까지 들을 수 있어요.'));
+  var m=el('p','vo-msg');m.id='voMsg';m.setAttribute('role','status');m.textContent=VO_MSG;m.hidden=!VO_MSG;bx.appendChild(m);
+  var ul=el('ul','vo-list');
+  keys.forEach(function(a){
+    var li=el('li','vo-team'),cur=voCur(a),nm=el('div','vo-tn'),dot=el('i');dot.style.background=color(a);nm.appendChild(dot);nm.appendChild(document.createTextNode(voName(a)));li.appendChild(nm);
+    var cs=el('div','vo-cs');cs.setAttribute('role','group');cs.setAttribute('aria-label',voName(a)+' 목소리 후보');
+    (TTS_C[a]||[]).forEach(function(o,i){
+      var on=i===cur,c=el('div','vo-c'+(on?' on':''));c.style.setProperty('--c',color(a));
+      var inf=el('div','vo-ci'),hd=el('div','vo-ch');hd.appendChild(el('b','vo-vn',TTS_NM[o.v]||o.v));if(on)hd.appendChild(el('span','vo-tag',TTS_PICK[a]?'지금 목소리':'지금 목소리(기본)'));inf.appendChild(hd);
+      inf.appendChild(el('span','vo-d',voDesc(o)));c.appendChild(inf);
+      var bs=el('div','vo-bs');
+      var pb=el('button','vo-play','듣기');pb.type='button';pb.setAttribute('data-vk',a+':'+i);pb.setAttribute('aria-label',voName(a)+' 후보 '+(i+1)+' '+(TTS_NM[o.v]||'')+' 듣기');pb.onclick=function(){voPlay(a,i);};bs.appendChild(pb);
+      var kb=el('button','vo-pick',on?'쓰는 중':'이걸로');kb.type='button';kb.disabled=on;kb.setAttribute('aria-label',voName(a)+' 목소리를 후보 '+(i+1)+' '+sayP(TTS_NM[o.v]||'목소리','로')+' 정하기');kb.onclick=function(){voPick(a,i,kb);};bs.appendChild(kb);
+      c.appendChild(bs);cs.appendChild(c);
+    });
+    li.appendChild(cs);ul.appendChild(li);
+  });
+  bx.appendChild(ul);w.appendChild(bx);voMark();
 }
 var SPK_SVG='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 function drawTeam(d,now){
@@ -5153,6 +5331,7 @@ function render(d){
     document.getElementById('tasksAt').textContent=d.tasks_ts?('갱신 '+ago(now-d.tasks_ts)+(d.tasks_pc?', '+d.tasks_pc:'')):'아직 받은 작업목록이 없습니다';
   }
   drawTeam(d,now);
+  drawVoice(d);  /* 2026-12-20 [169] */
   drawUsage(d,now);
   renderLog(d.log);
 }
