@@ -4466,8 +4466,11 @@ function voName(a){var n='';((LAST_D&&LAST_D.cards)||[]).forEach(function(c){if(
 function voText(a){var n=voName(a);return '안녕하세요, '+n+sayJ(n,'이에요!','예요!')+' 지금 '+(VO_JOB[a]||'맡은 일을 하고')+' 있어요. '+(VO_MIN[a]||10)+'분쯤 남았어요.';}
 function voSame(x,y){return !!(x&&y&&x.v===y.v&&x.r===y.r&&x.p===y.p);}
 function voCur(a){var cs=TTS_C[a]||[],pk=TTS_PICK[a];if(!pk)return 0;for(var i=0;i<cs.length;i++)if(voSame(cs[i],pk))return i;return -1;}
-function voDesc(o){var p=parseInt(o.p,10)||0,r=parseInt(o.r,10)||0;
-  var h=p<=-15?'낮고 차분한 목소리':p<0?'조금 낮은 목소리':p>=15?'높고 밝은 목소리':p>0?'조금 높은 목소리':'보통 높이 목소리';return h+' · '+r+'% 빠르게';}
+/* 2026-12-21 [172] 설명은 팀 안에서 실제로 낮은 순서로(목소리마다 원래 높이가 달라 조절 값만 보면 반대로 붙음). 원래 높이는 Azure 합성으로 잰 값(Hz) */
+var VO_HZ={"ko-KR-SunHiNeural":210,"ko-KR-JiMinNeural":195,"ko-KR-YuJinNeural":210,"ko-KR-SeoHyeonNeural":275,"ko-KR-SoonBokNeural":210};
+function voHz(o){return (VO_HZ[o.v]||210)*(1+(parseInt(o.p,10)||0)/100);}
+function voDesc(o,a){var r=parseInt(o.r,10)||0,cs=TTS_C[a]||[o],me=voHz(o),n=0;for(var i=0;i<cs.length;i++)if(voHz(cs[i])<me)n++;
+  var h=cs.length<2?'보통 높이 목소리':n===0?'낮고 차분한 목소리':n>=cs.length-1?'높고 밝은 목소리':'중간 높이 목소리';return h+' · '+r+'% 빠르게';}
 function voMsg(s){VO_MSG=s||'';var m=document.getElementById('voMsg');if(m){m.textContent=VO_MSG;m.hidden=!VO_MSG;}}
 /* 버튼 글·막힘만 바꾼다(다시 그리지 않음) */
 function voMark(){
@@ -4522,7 +4525,7 @@ function drawVoice(d){
     (TTS_C[a]||[]).forEach(function(o,i){
       var on=i===cur,c=el('div','vo-c'+(on?' on':''));c.style.setProperty('--c',color(a));
       var inf=el('div','vo-ci'),hd=el('div','vo-ch');hd.appendChild(el('b','vo-vn',TTS_NM[o.v]||o.v));if(on)hd.appendChild(el('span','vo-tag',TTS_PICK[a]?'지금 목소리':'지금 목소리(기본)'));inf.appendChild(hd);
-      inf.appendChild(el('span','vo-d',voDesc(o)));c.appendChild(inf);
+      inf.appendChild(el('span','vo-d',voDesc(o,a)));c.appendChild(inf);
       var bs=el('div','vo-bs');
       var pb=el('button','vo-play','듣기');pb.type='button';pb.setAttribute('data-vk',a+':'+i);pb.setAttribute('aria-label',voName(a)+' 후보 '+(i+1)+' '+(TTS_NM[o.v]||'')+' 듣기');pb.onclick=function(){voPlay(a,i);};bs.appendChild(pb);
       var kb=el('button','vo-pick',on?'쓰는 중':'이걸로');kb.type='button';kb.disabled=on;kb.setAttribute('aria-label',voName(a)+' 목소리를 후보 '+(i+1)+' '+sayP(TTS_NM[o.v]||'목소리','로')+' 정하기');kb.onclick=function(){voPick(a,i,kb);};bs.appendChild(kb);
