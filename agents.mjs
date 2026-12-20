@@ -3418,6 +3418,7 @@ button,input,textarea{font-family:inherit}
 .vo-ch{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
 .vo-vn{font-size:17px;font-weight:900;color:#0f172a}
 .vo-tag{font-size:14px;font-weight:800;color:#fff;background:var(--c);border-radius:999px;padding:2px 8px;white-space:nowrap}
+.vo-old{margin:4px 0 8px;font-size:14px;line-height:1.5;color:#b45309;font-weight:700}
 .vo-d{display:block;margin-top:2px;font-size:14px;font-weight:600;color:#475569;word-break:keep-all}
 .vo-bs{display:flex;gap:6px}
 .vo-bs button{flex:1 1 0;min-height:44px;padding:4px 10px;border-radius:9px;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
@@ -4371,12 +4372,12 @@ function sayEnCut(t){if(t.indexOf('\u0003')<0)return t;
     if(!q)return;if(mk&&(q.split(' ').length<2||q.replace(/\s/g,'').length<4))return;ok.push(q);});
   return ok.join(', ');}
 /* 2026-12-20 [169] 2차: 대표님이 반말·질문으로 쓴 지시 원문("…너무 느려", "…안돼", "…해 줘", "…?")인지. 그런 제목은 일 이름으로 읽지 않는다 */
-var SAY_TALKX=/(배려|한국어|영어|국어|외국어|단어|미디어|아이디어|자바|오디오)$/;
+var SAY_TALKX=/(배려|한국어|영어|국어|외국어|단어|미디어|아이디어|자바|오디오|검색어|핵심어|용어|언어|금지어)$/;  /* [169] 3차: 이름씨 '…어' 더 */
 function sayTalk(t){t=String(t||'');if(/\?/.test(t))return true;
   /* [169] 3차: 메모 투 문장이 뒤에 더 이어지면("…안바뀜. 이것부터 진행") 대표님 메모로 보고 읽지 않는다(ㅁ 받침 끝 + 마침표 + 다음 글) */
   if(/([가-힣]{2,})\.\s*\S/.test(t)&&t.split(/\.\s+/).slice(0,-1).some(function(g){var w=g.trim().split(' ').pop()||'';return w.length>=2&&sayBat(w.slice(-1))===16&&!SAY_NOUN.test(w);}))return true;
   return t.split(/[.!,]+/).some(function(g){g=g.trim();if(!g)return false;var w=g.split(' ').pop();if(SAY_NOUN.test(w)||SAY_TALKX.test(w))return false;
-    return /(줘|려|돼|해|봐|어|아|야|래|냐|니|까|네|지|라고|잖아|거든|는데|던데|대)$/.test(w)&&!/(요|다)$/.test(w);});}
+    return /(줘|려|돼|해|봐|어|아|야|래|냐|니|네|라고|잖아|거든|는데|던데)$/.test(w)&&!/(요|다)$/.test(w);});}  /* [169] 3차: 까(결정 제목 '…둘까')·지(가지·페이지)·대(확대)는 이름씨·결정 제목에 많아 뺌 */
 function helloText(c,now){
   var name=c.label||c.agent,t='안녕하세요, '+name+sayJ(name,'이에요!','예요!'),n=(c.works||[]).length;
   var title=String(c.title||''),tc=sayClean(title,1).replace(/\s*하는\s*일\s*:.*$/,''),ci=tc.indexOf(':');tc=(ci>=0?tc.slice(0,ci+1)+' '+sayDrop(tc.slice(ci+1)):sayDrop(tc)).replace(/[\u0004\u0005]/g,'').replace(/\s+/g,' ').trim();
@@ -4558,6 +4559,7 @@ function drawVoice(d){
   var ul=el('ul','vo-list');
   keys.forEach(function(a){
     var li=el('li','vo-team'),cur=voCur(a),nm=el('div','vo-tn'),dot=el('i');dot.style.background=color(a);nm.appendChild(dot);nm.appendChild(document.createTextNode(voName(a)));li.appendChild(nm);
+    if(cur<0&&TTS_PICK[a])li.appendChild(el('p','vo-old','예전에 고른 '+(TTS_NM[TTS_PICK[a].v]||'')+' 목소리를 쓰고 있어요. 아래 후보에서 다시 골라 주세요.'));  /* [169] 3차: 후보가 바뀌어 고른 값이 후보 밖일 때 */
     var cs=el('div','vo-cs');cs.setAttribute('role','group');cs.setAttribute('aria-label',voName(a)+' 목소리 후보');
     (TTS_C[a]||[]).forEach(function(o,i){
       var on=i===cur,c=el('div','vo-c'+(on?' on':''));c.style.setProperty('--c',color(a));
