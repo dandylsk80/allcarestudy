@@ -3411,14 +3411,14 @@ button,input,textarea{font-family:inherit}
 .vo-team:first-child{border-top:0;padding-top:2px}
 .vo-tn{display:flex;align-items:center;gap:8px;font-size:16px;font-weight:900;color:#0f172a}
 .vo-tn i{flex:0 0 auto;width:10px;height:10px;border-radius:50%}
-.vo-cs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.vo-cs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;grid-column:-2/-1}  /* [173] 안내 줄이 있어도 후보는 늘 오른쪽 칸(좁은 화면은 한 칸) */
 .vo-c{display:flex;flex-direction:column;gap:8px;min-width:0;padding:10px 12px;border:2px solid #cbd5e1;border-radius:10px;background:#f8fafc}
 .vo-c.on{border-color:var(--c);background:#fff;box-shadow:inset 5px 0 0 var(--c)}
 .vo-ci{min-width:0}
 .vo-ch{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
 .vo-vn{font-size:17px;font-weight:900;color:#0f172a}
 .vo-tag{font-size:14px;font-weight:800;color:#fff;background:var(--c);border-radius:999px;padding:2px 8px;white-space:nowrap}
-.vo-old{margin:4px 0 8px;font-size:14px;line-height:1.5;color:#b45309;font-weight:700}
+.vo-old{grid-column:-2/-1;margin:0;font-size:14px;line-height:1.5;color:#b45309;font-weight:700}
 .vo-d{display:block;margin-top:2px;font-size:14px;font-weight:600;color:#475569;word-break:keep-all}
 .vo-bs{display:flex;gap:6px}
 .vo-bs button{flex:1 1 0;min-height:44px;padding:4px 10px;border-radius:9px;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
