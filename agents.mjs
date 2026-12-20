@@ -57,16 +57,17 @@ const TV_SUN = 'ko-KR-SunHiNeural', TV_JI = 'ko-KR-JiMinNeural', TV_SEO = 'ko-KR
 export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON];
 export const TTS_VOICE_NAME = { [TV_SUN]: '선히', [TV_JI]: '지민', [TV_SEO]: '서현', [TV_YU]: '유진', [TV_SOON]: '순복' };
 function tvo(v, r, p) { return { v: v, r: r, p: p }; }
+/* 2026-12-21 [172] 후보끼리 음높이를 반음 2.5개 이상 벌림(전에는 반음 1개 안팎이라 똑같이 들림). 본부1팀·본부2팀·비서실장 기본값도 서로 멀게 */
 export const TTS_CANDS = {
-  main: [tvo(TV_SUN, '+22%', '+0%'), tvo(TV_YU, '+22%', '+4%'), tvo(TV_JI, '+20%', '-6%')],
-  bonbu2: [tvo(TV_JI, '+22%', '+0%'), tvo(TV_SUN, '+22%', '-8%'), tvo(TV_SOON, '+24%', '+6%')],
-  planner: [tvo(TV_SEO, '+22%', '-10%'), tvo(TV_YU, '+24%', '+8%'), tvo(TV_SUN, '+22%', '+4%')],
-  analyst: [tvo(TV_SUN, '+20%', '-10%'), tvo(TV_JI, '+20%', '-10%'), tvo(TV_YU, '+20%', '-12%')],
-  design: [tvo(TV_JI, '+24%', '+10%'), tvo(TV_SEO, '+22%', '-4%'), tvo(TV_SUN, '+24%', '+12%')],
-  marketing: [tvo(TV_YU, '+25%', '+10%'), tvo(TV_JI, '+25%', '+6%'), tvo(TV_SOON, '+25%', '+10%')],
-  scout: [tvo(TV_SEO, '+25%', '+4%'), tvo(TV_SUN, '+25%', '+6%'), tvo(TV_JI, '+25%', '+14%')],
-  qa: [tvo(TV_SOON, '+22%', '+4%'), tvo(TV_YU, '+22%', '-10%'), tvo(TV_SUN, '+22%', '-4%')],
-  secretary: [tvo(TV_YU, '+20%', '-4%'), tvo(TV_SUN, '+20%', '+8%'), tvo(TV_SEO, '+20%', '-12%')]
+  main: [tvo(TV_SUN, '+22%', '+0%'), tvo(TV_JI, '+18%', '-18%'), tvo(TV_YU, '+25%', '+18%')],
+  bonbu2: [tvo(TV_JI, '+22%', '-20%'), tvo(TV_SUN, '+22%', '+10%'), tvo(TV_SEO, '+22%', '+20%')],
+  planner: [tvo(TV_SEO, '+22%', '+8%'), tvo(TV_SUN, '+20%', '-18%'), tvo(TV_YU, '+25%', '+22%')],
+  analyst: [tvo(TV_SUN, '+20%', '-12%'), tvo(TV_JI, '+18%', '-25%'), tvo(TV_SOON, '+22%', '+12%')],
+  design: [tvo(TV_JI, '+24%', '+12%'), tvo(TV_SEO, '+22%', '+25%'), tvo(TV_SUN, '+22%', '-12%')],
+  marketing: [tvo(TV_YU, '+25%', '+12%'), tvo(TV_SOON, '+25%', '-15%'), tvo(TV_SEO, '+25%', '+25%')],
+  scout: [tvo(TV_SEO, '+25%', '+0%'), tvo(TV_JI, '+25%', '+2%'), tvo(TV_SUN, '+22%', '-25%')],
+  qa: [tvo(TV_SOON, '+22%', '-8%'), tvo(TV_YU, '+20%', '-22%'), tvo(TV_SUN, '+22%', '+15%')],
+  secretary: [tvo(TV_YU, '+20%', '+20%'), tvo(TV_SUN, '+20%', '-6%'), tvo(TV_SOON, '+18%', '-24%')]
 };
 export const TTS_VOICES = {};
 Object.keys(TTS_CANDS).forEach(function (k) { TTS_VOICES[k] = TTS_CANDS[k][0]; });
@@ -4466,7 +4467,7 @@ function voText(a){var n=voName(a);return '안녕하세요, '+n+sayJ(n,'이에�
 function voSame(x,y){return !!(x&&y&&x.v===y.v&&x.r===y.r&&x.p===y.p);}
 function voCur(a){var cs=TTS_C[a]||[],pk=TTS_PICK[a];if(!pk)return 0;for(var i=0;i<cs.length;i++)if(voSame(cs[i],pk))return i;return -1;}
 function voDesc(o){var p=parseInt(o.p,10)||0,r=parseInt(o.r,10)||0;
-  var h=p===0?'높이 보통':(Math.abs(p)>=10?'':'조금 ')+(p<0?'낮게':'높게')+' '+Math.abs(p)+'%';return h+', '+r+'% 빠르게';}
+  var h=p<=-15?'낮고 차분한 목소리':p<0?'조금 낮은 목소리':p>=15?'높고 밝은 목소리':p>0?'조금 높은 목소리':'보통 높이 목소리';return h+' · '+r+'% 빠르게';}
 function voMsg(s){VO_MSG=s||'';var m=document.getElementById('voMsg');if(m){m.textContent=VO_MSG;m.hidden=!VO_MSG;}}
 /* 버튼 글·막힘만 바꾼다(다시 그리지 않음) */
 function voMark(){
