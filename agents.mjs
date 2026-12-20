@@ -58,16 +58,19 @@ export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON];
 export const TTS_VOICE_NAME = { [TV_SUN]: '선히', [TV_JI]: '지민', [TV_SEO]: '서현', [TV_YU]: '유진', [TV_SOON]: '순복' };
 function tvo(v, r, p) { return { v: v, r: r, p: p }; }
 /* 2026-12-21 [172] 후보끼리 음높이를 반음 2.5개 이상 벌림(전에는 반음 1개 안팎이라 똑같이 들림). 본부1팀·본부2팀·비서실장 기본값도 서로 멀게 */
+/* 2026-12-21 [169] 3차: 빠르기는 팀마다 '예전 속도보다' 22% 빠르게(예전 값 main 0·bonbu2 -4·planner +8·analyst -6·design -2·marketing +12·scout +10·qa +8·secretary -8% → ×1.22).
+   후보 셋은 같은 빠르기, 대표님이 이미 고른 목소리도 빠르기는 이 값을 쓴다(목소리·높낮이만 고른 값) */
+export const TTS_RATE = { main: '+22%', bonbu2: '+17%', planner: '+32%', analyst: '+15%', design: '+20%', marketing: '+37%', scout: '+34%', qa: '+32%', secretary: '+12%' };
 export const TTS_CANDS = {
-  main: [tvo(TV_SUN, '+22%', '+0%'), tvo(TV_JI, '+18%', '-18%'), tvo(TV_YU, '+25%', '+18%')],
-  bonbu2: [tvo(TV_JI, '+22%', '-20%'), tvo(TV_SUN, '+22%', '+10%'), tvo(TV_SEO, '+22%', '+20%')],
-  planner: [tvo(TV_SEO, '+22%', '+8%'), tvo(TV_SUN, '+20%', '-18%'), tvo(TV_YU, '+25%', '+22%')],
-  analyst: [tvo(TV_SUN, '+20%', '-12%'), tvo(TV_JI, '+18%', '-25%'), tvo(TV_SOON, '+22%', '+12%')],
-  design: [tvo(TV_JI, '+24%', '+12%'), tvo(TV_SEO, '+22%', '+25%'), tvo(TV_SUN, '+22%', '-12%')],
-  marketing: [tvo(TV_YU, '+25%', '+12%'), tvo(TV_SOON, '+25%', '-15%'), tvo(TV_SEO, '+25%', '+25%')],
-  scout: [tvo(TV_SEO, '+25%', '+0%'), tvo(TV_JI, '+25%', '+2%'), tvo(TV_SUN, '+22%', '-25%')],
-  qa: [tvo(TV_SOON, '+22%', '-8%'), tvo(TV_YU, '+20%', '-22%'), tvo(TV_SUN, '+22%', '+15%')],
-  secretary: [tvo(TV_YU, '+20%', '+20%'), tvo(TV_SUN, '+20%', '-6%'), tvo(TV_SOON, '+18%', '-24%')]
+  main: [tvo(TV_SUN, TTS_RATE.main, '+0%'), tvo(TV_JI, TTS_RATE.main, '-18%'), tvo(TV_YU, TTS_RATE.main, '+18%')],
+  bonbu2: [tvo(TV_JI, TTS_RATE.bonbu2, '-20%'), tvo(TV_SUN, TTS_RATE.bonbu2, '+10%'), tvo(TV_SEO, TTS_RATE.bonbu2, '+20%')],
+  planner: [tvo(TV_SEO, TTS_RATE.planner, '+8%'), tvo(TV_SUN, TTS_RATE.planner, '-18%'), tvo(TV_YU, TTS_RATE.planner, '+22%')],
+  analyst: [tvo(TV_SUN, TTS_RATE.analyst, '-12%'), tvo(TV_JI, TTS_RATE.analyst, '-25%'), tvo(TV_SOON, TTS_RATE.analyst, '+12%')],
+  design: [tvo(TV_JI, TTS_RATE.design, '+12%'), tvo(TV_SEO, TTS_RATE.design, '+25%'), tvo(TV_SUN, TTS_RATE.design, '-12%')],
+  marketing: [tvo(TV_YU, TTS_RATE.marketing, '+12%'), tvo(TV_SOON, TTS_RATE.marketing, '-15%'), tvo(TV_SEO, TTS_RATE.marketing, '+25%')],
+  scout: [tvo(TV_SEO, TTS_RATE.scout, '+0%'), tvo(TV_JI, TTS_RATE.scout, '+2%'), tvo(TV_SUN, TTS_RATE.scout, '-25%')],
+  qa: [tvo(TV_SOON, TTS_RATE.qa, '-8%'), tvo(TV_YU, TTS_RATE.qa, '-22%'), tvo(TV_SUN, TTS_RATE.qa, '+15%')],
+  secretary: [tvo(TV_YU, TTS_RATE.secretary, '+20%'), tvo(TV_SUN, TTS_RATE.secretary, '-6%'), tvo(TV_SOON, TTS_RATE.secretary, '-24%')]
 };
 export const TTS_VOICES = {};
 Object.keys(TTS_CANDS).forEach(function (k) { TTS_VOICES[k] = TTS_CANDS[k][0]; });
@@ -2857,6 +2860,7 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   let vo = ttsVoOk(vo0);
   if (!vo && env && env.DB) { const pk = await ttsPickGet(env); if (Object.prototype.hasOwnProperty.call(pk, wk)) vo = pk[wk]; }
   if (!vo) vo = ttsVoice(wk);
+  if (!ttsVoOk(vo0) && Object.prototype.hasOwnProperty.call(TTS_RATE, wk)) vo = { v: vo.v, r: TTS_RATE[wk], p: vo.p };  /* [169] 3차: 빠르기는 팀 값 */
   const text = String(text0 == null ? '' : text0).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return J({ ok: false, error: '읽을 글이 없습니다' });
   if (text.length > TTS_MAX) return J({ ok: false, error: TTS_MAX + '자까지 읽을 수 있습니다' });
@@ -3413,7 +3417,7 @@ button,input,textarea{font-family:inherit}
 .vo-ci{min-width:0}
 .vo-ch{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
 .vo-vn{font-size:17px;font-weight:900;color:#0f172a}
-.vo-tag{font-size:13px;font-weight:800;color:#fff;background:var(--c);border-radius:999px;padding:2px 8px;white-space:nowrap}
+.vo-tag{font-size:14px;font-weight:800;color:#fff;background:var(--c);border-radius:999px;padding:2px 8px;white-space:nowrap}
 .vo-d{display:block;margin-top:2px;font-size:14px;font-weight:600;color:#475569;word-break:keep-all}
 .vo-bs{display:flex;gap:6px}
 .vo-bs button{flex:1 1 0;min-height:44px;padding:4px 10px;border-radius:9px;font-size:15px;font-weight:800;cursor:pointer;white-space:nowrap}
@@ -4198,14 +4202,16 @@ var SAY_CIRC='①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳',SAY_
 function sayBat(ch){var c=String(ch||'').charCodeAt(0);if(c>=0xAC00&&c<=0xD7A3)return (c-0xAC00)%28;if(c>=48&&c<=57)return '0136781'.indexOf(ch)>=0?1:0;return 0;}
 function sayLast(t){t=String(t||'').replace(/[\s.,·]+$/,'');return t.charAt(t.length-1);}
 function sayJ(t,a,b){return sayBat(sayLast(t))?a:b;}  /* 받침 있으면 a, 없으면 b(을/를·이에요/예요·은/는) */
-function sayP(w,j){if(!j)return w;var b=sayBat(sayLast(w));for(var k in SAY_JP){if(j===k||j===SAY_JP[k])return w+(b?k:SAY_JP[k]);}if(j==='로'||j==='으로')return w+(b&&b!==8?'으로':'로');return w+j;}
+function sayP(w,j){if(!j)return w;var b=sayBat(sayLast(w));for(var k in SAY_JP){if(j===k||j===SAY_JP[k])return w+(b?k:SAY_JP[k]);}if(j==='로'||j==='으로')return w+(b&&b!==8&&'178'.indexOf(sayLast(w))<0?'으로':'로');return w+j;}  /* [169] 2차: 숫자 1·7·8(일·칠·팔)은 ㄹ 받침 → "로" */
 function sayVow(ch){var c=String(ch||'').charCodeAt(0);return c>=0xAC00&&c<=0xD7A3?Math.floor(((c-0xAC00)%588)/28):-1;}
 /* 받침 있는 줄기 뒤 "어요/아요"(ㅆ 받침·었·했은 늘 어요) */
 function sayEo(ch){var b=sayBat(ch),v=sayVow(ch);return b!==20&&(v===0||v===8)?'아요':'어요';}
 /* "ㅂ니다" 줄기(받침 ㅂ 떼고) → 해요 꼴: 가→가요, 되→돼요, 걸리→걸려요, 쓰→써요, 주→줘요, 보→봐요 */
 function sayB(ch){var c=ch.charCodeAt(0)-0xAC00,ini=Math.floor(c/588),v=Math.floor((c%588)/28);var to={8:9,13:14,20:6,18:4,11:10}[v];if(to==null)to=v;return String.fromCharCode(0xAC00+ini*588+to*28)+'요';}
-function sayClean(t){
-  t=String(t||'').replace(/(\d),(?=\d{3}(?!\d))/g,'$1');  /* 2026-12-20 [169] 천 단위 쉼표(1,234)는 떼야 마디 나누기에서 "1, 234"로 안 갈라짐 */
+/* 2026-12-20 [169] 2차: mk 가 참이면(일 제목) 영어·파일 이름을 뺀 자리에 표시(\u0003)를 남긴다 → sayEnCut 이 덜렁 남은 조각을 정리 */
+function sayClean(t,mk){
+  var EX=mk?' \u0003 ':' ';
+  t=String(t||'').replace(/\u0003/g,'').replace(/(\d),(?=\d{3}(?!\d))/g,'$1');  /* 2026-12-20 [169] 천 단위 쉼표(1,234)는 떼야 마디 나누기에서 "1, 234"로 안 갈라짐 */
   if(/^\s*<(channel|agent-message|summary|task-notification)/i.test(t))return '';
   t=t.replace(/<[^>]*>/g,' ').replace(/…|\.\.\./g,'…').replace(/\s*→\s*(지금 진행|나중에|빼기|추천대로 진행|[A-D]안?)\s*$/,'');
   t=t.replace(/(^|\s)\d{1,2}\)\s+/g,' ').replace(/\s*\([^)]*\)?/g,'').replace(/\s*（[^）]*）?/g,'');
@@ -4227,16 +4233,29 @@ function sayClean(t){
    .replace(/(\d+)\s*\/\s*(\d+)\s*단계/g,'$2단계 중 $1단계').replace(/\b(\d{1,2})\s*\/\s*(\d{1,2})\b/g,function(m,a,b){return +a>=1&&+a<=12&&+b>=1&&+b<=31?a+'월 '+b+'일':' ';})
    .replace(/\b(\d{1,2}):(\d{2})\b/g,function(m,h,mi){return (+h)+'시'+(+mi?' '+(+mi)+'분':'');}).replace(/(\d)\s*~\s*(\d)/g,'$1에서 $2');
   /* 영어 약어 → 우리말, 명령어 투·파일 이름·남은 영어 낱말(뒤 토씨까지)은 뺀다 */
-  t=t.replace(SAY_ENX,'$1 ');
+  t=t.replace(SAY_ENX,'$1'+EX);
   for(var i=0;i<SAY_EN.length;i++)t=t.replace(SAY_EN[i][0],SAY_EN[i][1]);
   t=t.replace(/\b(git|npx|npm|node|bash|wr)\s+[\w.\-\/]+(\s+[\w.\-\/]+)*\s*(하고|한\s*뒤|해서)?/gi,' ')
-   .replace(/(^|\s)[~.]?\/?[\w.-]*\/[\w.\/-]*/g,' ').replace(/[^\s,]+\.(mjs|js|md|json|sh|html|css|toml|py|mp4|png|jpg)\b(\s*(을|를|이|가|은|는|도|에|로|의|와|과|에서)(?=[\s,.]))?/gi,' ')
-   .replace(/[A-Za-z][A-Za-z0-9_\-]*(\s*[·\-]\s*[A-Za-z][A-Za-z0-9_\-]*)*(\s+(을|를|이|가|은|는|도|에|로|의|와|과|에서)(?=[\s,.]))?/g,' ');
-  t=t.replace(/["“”'‘’「」『』]/g,'').replace(/[→⇒➜]/g,', ').replace(/\s*[—–|;]\s*/g,', ').replace(/[^0-9가-힣%,.·:~!?…\s\u0004]/g,' ');
+   .replace(/(^|\s)[~.]?\/?[\w.-]*\/[\w.\/-]*/g,'$1'+EX).replace(/[^\s,]+\.(mjs|js|md|json|sh|html|css|toml|py|mp4|png|jpg)\b(\s*(을|를|이|가|은|는|도|에|로|의|와|과|에서)(?=[\s,.]))?/gi,EX)
+   .replace(/[A-Za-z][A-Za-z0-9_\-]*(\s*[·\-]\s*[A-Za-z][A-Za-z0-9_\-]*)*(\s*(을|를|이|가|은|는|도|에|로|의|와|과|에서)(?=[\s,.]|$))?/g,EX);  /* [169] 3차: 붙은 토씨(primeposkorea에)도 같이 뺌 */
+  /* 2026-12-20 [169] 2차: "A → B" 는 "A에서 B로"(sayArrow). 앞뒤가 낱말이 아니면 예전처럼 쉼표 */
+  t=t.replace(/([0-9가-힣%](?:[0-9가-힣%]|\.(?=\d))*)\s*[→⇒➜]\s*([0-9가-힣%](?:[0-9가-힣%]|\.(?=\d))*(?:\s+[0-9가-힣%]+){0,3})/g,sayArrow);
+  t=t.replace(/["“”'‘’「」『』]/g,'').replace(/[→⇒➜]/g,', ').replace(/\s*[—–|;]\s*/g,', ').replace(/[^0-9가-힣%,.·:~!?…\s\u0004\u0003]/g,' ');
   t=t.replace(/\s+/g,' ').replace(/\s+([,.:])/g,'$1').replace(/([,.:])(?=[^\s\d])/g,'$1 ').replace(/(,\s*)+/g,', ').replace(/,\s*([.:])/g,'$1').replace(/:\s*,/g,':')
    .replace(/\s*·\s*(?=[\s,.]|$)/g,'').replace(/(^|\s)·\s*/g,'$1').replace(/\s(도|을|를|은|는|의|와|과|에서|으로)(?=[\s,.])/g,'$1').replace(/\s+/g,' ').replace(/^[\s,.:·]+|[\s,:·]+$/g,'');
   return t;
 }
+/* 2026-12-20 [169] 2차: 화살표 "A → B" → "A에서 B로". B 는 뒤 낱말이 움직씨(늘었습니다·바꾸기·교체)·토씨 붙은 말이 나오기 전까지(최대 세 낱말).
+   "B입니다"면 "A에서 B가 됐습니다", B 에 "로"가 이미 있으면 그대로, B 끝에 다른 토씨가 붙었으면 예전처럼 쉼표 */
+var SAY_ARV=/(기|다|요|고|서|며|면|함|됨|음|게|해|하|되|줘|봐)$|[었았였했됐]/,SAY_ARN=/(단말기|자판기|크기|기기|전기|주기|분기)$/,SAY_ARP=/(은|는|을|를|에|의|와|과|도|만|에서|까지|부터|이|가)$/;
+function sayArrow(m,a,b){var w=b.split(/\s+/),k=1;
+  while(k<w.length&&k<3&&(!SAY_ARV.test(w[k])||SAY_ARN.test(w[k]))&&!SAY_VN.test(w[k])&&(!SAY_ARP.test(w[k])||SAY_NOUN.test(w[k]))&&(!SAY_ARP.test(w[k-1])||SAY_NOUN.test(w[k-1])))k++;
+  var hd=w.slice(0,k).join(' '),rest=w.slice(k).join(' '),lw=w[k-1],e=hd.match(/^(.+?)(입니다|이에요|예요)$/),o;
+  if(e)o=a+'에서 '+sayP(e[1],'가')+' 됐습니다';
+  else if(/[가-힣%\d](으로|로)$/.test(lw)&&lw.length>2)o=a+'에서 '+hd;
+  else if(SAY_ARP.test(lw)&&!SAY_NOUN.test(lw)||/(요|다)$/.test(lw))return a+', '+b;
+  else o=a+'에서 '+sayP(hd,'로');
+  return o+(rest?' '+rest:'');}
 /* "습니다" 투 → "어요" 투(말하듯), 메모 투("~함", "~됨")도 말로, 겹친 끝말은 하나로 */
 function sayYo(t){
   t=t.replace(/(입니다|습니다|니다)(\s*(입니다|습니다|니다))+/g,'$1').replace(/(보|쓰|놓|쌓|붙|줄|높|먹|잡|뽑|꽂)입니다/g,function(m,c){return {'보':'보여','쓰':'쓰여','놓':'놓여','쌓':'쌓여','붙':'붙여','줄':'줄여','높':'높여','먹':'먹여','잡':'잡혀','뽑':'뽑혀','꽂':'꽂혀'}[c]+'요';}).replace(/지시함/g,'지시\u0006').replace(/([가-힣\d%])입니다/g,function(m,c){return c+sayJ(c,'이에요','예요');})
@@ -4335,7 +4354,9 @@ function sayDur2(ms){var m=Math.floor(Math.max(0,ms)/60000);if(m<1)return '';var
 var SAY_LEN=120;
 /* 남은 분: 단계 표시(본부팀) 중 남은 시간이 적힌 첫 것. 없으면 null */
 function sayLeft(c,now){var ps=c.prog||[];for(var i=0;i<ps.length;i++){var l=stepLeft(ps[i],now);if(l!=null)return l;}return null;}
-function sayMin(l){if(l<=0)return '곧 끝나요.';if(l<60)return l+'분쯤 남았어요.';var h=Math.round(l/60);return h+'시간쯤 남았어요.';}
+/* 2026-12-20 [169] 2차: 한 시간 넘으면 30분 단위로 내려 말한다(90분 → 1시간 반쯤, 75분 → 1시간 넘게, 120분 → 2시간쯤) */
+function sayMin(l){if(l<=0)return '곧 끝나요.';if(l<60)return l+'분쯤 남았어요.';var h=Math.floor(l/60),r=l-h*60;
+  return r>=30?h+'시간 반쯤 남았어요.':r>=10?h+'시간 넘게 남았어요.':h+'시간쯤 남았어요.';}
 /* 문장 끝말(마지막 낱말 끝 세 글자): "기다리고 있어요." → "있어요", "팀이에요!" → "이에요" */
 function sayTail(s){s=String(s||'').replace(/[\s.!?…]+$/,'');var m=s.match(/(\S+)$/);var w=m?m[1]:'';return w.slice(-3);}
 /* 후보 중 앞 문장들과 끝말이 겹치지 않는 첫 문장(다 겹치면 '') */
@@ -4343,10 +4364,25 @@ function sayUniq(prev,cands){var tl=prev.map(sayTail);for(var i=0;i<cands.length
 /* 말로 끝난 문장이 있나(필요·중요·주요 같은 이름씨 "~요"는 빼고) */
 function saySentQ(t){var re=/([가-힣])요(?=[.!?…,\s]|$)/g,m;while((m=re.exec(t))){if('필중수주'.indexOf(m[1])<0)return true;}return /(니다|했다|됐다)(?=[.!?…,\s]|$)/.test(t);}
 function sayJoin(ss){var out='';ss.forEach(function(s){if(!s)return;if(out&&(out+' '+s).length>SAY_LEN)return;out+=(out?' ':'')+s;});return sayDedup(out).trim();}
+/* 2026-12-20 [169] 2차: 영어를 뺀 자리(\u0003)가 든 조각(쉼표·"및" 단위)은 두 낱말·4자가 안 남으면 뺀다("D1 저장" → 뺌, "qa 검수 요청" → "검수 요청") */
+function sayEnCut(t){if(t.indexOf('\u0003')<0)return t;
+  var ok=[];t.split(/\s*,\s*|\s+(?:및|그리고|또는)\s+/).forEach(function(p){var q=String(p||'');var mk=q.indexOf('\u0003')>=0;
+    q=q.replace(/\u0003/g,' ').replace(/\s+/g,' ').replace(/^(및|와|과|의|을|를|은|는|이|가|에서|으로|로|에|도)(\s+|$)/,'').replace(/\s+(및|그리고|또는|와|과)$/,'').trim();
+    if(!q)return;if(mk&&(q.split(' ').length<2||q.replace(/\s/g,'').length<4))return;ok.push(q);});
+  return ok.join(', ');}
+/* 2026-12-20 [169] 2차: 대표님이 반말·질문으로 쓴 지시 원문("…너무 느려", "…안돼", "…해 줘", "…?")인지. 그런 제목은 일 이름으로 읽지 않는다 */
+var SAY_TALKX=/(배려|한국어|영어|국어|외국어|단어|미디어|아이디어|자바|오디오)$/;
+function sayTalk(t){t=String(t||'');if(/\?/.test(t))return true;
+  /* [169] 3차: 메모 투 문장이 뒤에 더 이어지면("…안바뀜. 이것부터 진행") 대표님 메모로 보고 읽지 않는다(ㅁ 받침 끝 + 마침표 + 다음 글) */
+  if(/([가-힣]{2,})\.\s*\S/.test(t)&&t.split(/\.\s+/).slice(0,-1).some(function(g){var w=g.trim().split(' ').pop()||'';return w.length>=2&&sayBat(w.slice(-1))===16&&!SAY_NOUN.test(w);}))return true;
+  return t.split(/[.!,]+/).some(function(g){g=g.trim();if(!g)return false;var w=g.split(' ').pop();if(SAY_NOUN.test(w)||SAY_TALKX.test(w))return false;
+    return /(줘|려|돼|해|봐|어|아|야|래|냐|니|까|네|지|라고|잖아|거든|는데|던데|대)$/.test(w)&&!/(요|다)$/.test(w);});}
 function helloText(c,now){
   var name=c.label||c.agent,t='안녕하세요, '+name+sayJ(name,'이에요!','예요!'),n=(c.works||[]).length;
-  var title=String(c.title||''),tc=sayClean(title).replace(/\s*하는\s*일\s*:.*$/,''),ci=tc.indexOf(':');tc=(ci>=0?tc.slice(0,ci+1)+' '+sayDrop(tc.slice(ci+1)):sayDrop(tc)).replace(/[\u0004\u0005]/g,'').replace(/\s+/g,' ').trim();
-  var talk=/(어|아|해|줘|야|지)[.!?](\s|$)/.test(tc),isSent=saySentQ(sayYo(tc))||/결과\s*:/.test(tc),ask=!isSent&&/\?\s*$/.test(tc);
+  var title=String(c.title||''),tc=sayClean(title,1).replace(/\s*하는\s*일\s*:.*$/,''),ci=tc.indexOf(':');tc=(ci>=0?tc.slice(0,ci+1)+' '+sayDrop(tc.slice(ci+1)):sayDrop(tc)).replace(/[\u0004\u0005]/g,'').replace(/\s+/g,' ').trim();
+  var talk=/(어|아|해|줘|야|지)[.!?](\s|$)/.test(tc)||sayTalk(sayClean(title).replace(/\s*하는\s*일\s*:.*$/,''));  /* [169] 2차: 끝 마침표가 떨어진 뒤에도 반말을 알아보게 */
+  tc=sayEnCut(tc).replace(/\s+/g,' ').trim();
+  var isSent=saySentQ(sayYo(tc))||/결과\s*:/.test(tc),ask=!isSent&&/\?\s*$/.test(tc);
   var st=isSent||ask||talk?{t:'',cut:false}:sayTitle(tc);
   /* [152] 일 이름 다듬기: 앞의 "…해서" 떼기, 끝의 시킴말(해봐·해줘) 떼기, 그래도 움직씨로 끝나거나 너무 짧거나 잘린 규칙 글("…은 … 때")이면 읽지 않음 */
   if(st.t){st.t=st.t.replace(/^\S+(해서|하고|한\s뒤)\s+/,'').replace(/\s*(해\s*봐|해\s*줘|해\s*주세요|달아\s*줘|봐|줘)$/,'').trim();
@@ -4362,7 +4398,8 @@ function helloText(c,now){
     /* [149 보정] 할 일 제목이 보고 글(이미 끝말로 끝남·"결과"·쉼표 두 개 넘는 30자 넘는 글·반말 끝)이면 제목은 읽지 않는다 */
     var rep=isSent||/결과/.test(tc)||(tc.split(',').length>2&&tc.length>30)||/(었어|았어|였어|했어|있어|없어|야|지|요|다)$/.test(ti||'');
     /* 제목을 못 쓰면 단계 이름(본부팀이 적은 "화면 고치기" 같은 짧은 말)으로 */
-    if((!ti||rep)&&!ask){var pl=((c.prog||[])[0]||{}).label||'',ps=pl?sayTitle(sayClean(pl).replace(/[\u0004\u0005]/g,' ')):{t:''};if(ps.t&&ps.t.replace(/\s/g,'').length>=3&&!/(아|어|해|요|다)$/.test(ps.t)){ti=ps.t;rep=false;st.cut=ps.cut;}}
+    /* 2026-12-20 [169] 2차: 단계 이름이 쓸 만하면 제목보다 먼저(본부팀이 적은 지금 단계가 더 정확함). "3단계" 같은 번호만인 이름은 건너뜀 */
+    if(!ask){var pl=((c.prog||[])[0]||{}).label||'',ps=pl&&!sayTalk(pl)?sayTitle(sayEnCut(sayClean(pl,1).replace(/[\u0004\u0005]/g,' '))):{t:''};if(ps.t&&ps.t.replace(/\s/g,'').length>=3&&!/(아|어|해|요|다)$/.test(ps.t)&&!/^\d+\s*단계|단계\s*중/.test(ps.t)){ti=ps.t;rep=false;st.cut=ps.cut;}}
     /* "…일정 짜기" 같은 움직씨 이름꼴은 "…일정 짜고 있어요"로(단말기·자판기·크기 같은 이름씨는 앞 글자가 달라 안 걸림) */
     var vk=ti&&!rep&&!st.cut&&n<=1&&!adv&&/(하|짜|치|들|듬|넣|빼|찾|리|이|피|보|쓰|우|누|추|꾸|키|내|옮기)기$/.test(ti.replace(/\s+일$/,''));
     if(vk)s2='지금 '+ti.replace(/\s+일$/,'').replace(/기$/,'고')+' 있어요.';
@@ -4411,8 +4448,8 @@ function acGet(){var C=window.AudioContext||window.webkitAudioContext;if(!C)retu
 /* [162] 서버 목소리를 못 쓸 때(브라우저 목소리): 팀 표의 빠르기·높낮이를 그대로 옮기고, 여성 한국어 목소리를 먼저 고른다(팀 사진이 모두 여성) */
 var TTS_V=${JSON.stringify(TTS_VOICES)};
 /* 2026-12-20 [169] 팀 목소리: 대표님이 고른 값(TTS_PICK, 서버 'tts-pick') → 없으면 새 기본값(TTS_V) */
-var TTS_C=${JSON.stringify(TTS_CANDS)},TTS_NM=${JSON.stringify(TTS_VOICE_NAME)},TTS_PICK={};
-function ttsOf(a){return Object.prototype.hasOwnProperty.call(TTS_PICK,a)?TTS_PICK[a]:Object.prototype.hasOwnProperty.call(TTS_V,a)?TTS_V[a]:TTS_V.main;}
+var TTS_RT=${JSON.stringify(TTS_RATE)},TTS_C=${JSON.stringify(TTS_CANDS)},TTS_NM=${JSON.stringify(TTS_VOICE_NAME)},TTS_PICK={};
+function ttsOf(a){var o=Object.prototype.hasOwnProperty.call(TTS_PICK,a)?TTS_PICK[a]:Object.prototype.hasOwnProperty.call(TTS_V,a)?TTS_V[a]:TTS_V.main;return TTS_RT[a]?{v:o.v,r:TTS_RT[a],p:o.p}:o;}  /* [169] 3차: 빠르기는 팀 값 */
 function sayLocal(text,done,a){
   var S=window.speechSynthesis;if(!S||!window.SpeechSynthesisUtterance){done();return;}
   try{S.cancel();var u=new SpeechSynthesisUtterance(text);u.lang='ko-KR';
@@ -4464,7 +4501,7 @@ var VO_JOB={main:'고친 사이트를 올리고',bonbu2:'들어온 지시를 나
 var VO_MIN={main:5,bonbu2:10,planner:10,analyst:15,design:20,marketing:10,scout:15,qa:5,secretary:3};
 function voName(a){var n='';((LAST_D&&LAST_D.cards)||[]).forEach(function(c){if(c.agent===a&&c.label)n=c.label;});return n||VO_NAME[a]||a;}
 function voText(a){var n=voName(a);return '안녕하세요, '+n+sayJ(n,'이에요!','예요!')+' 지금 '+(VO_JOB[a]||'맡은 일을 하고')+' 있어요. '+(VO_MIN[a]||10)+'분쯤 남았어요.';}
-function voSame(x,y){return !!(x&&y&&x.v===y.v&&x.r===y.r&&x.p===y.p);}
+function voSame(x,y){return !!(x&&y&&x.v===y.v&&x.p===y.p);}  /* [169] 3차: 빠르기는 팀 값이라 목소리·높낮이만 비교 */
 function voCur(a){var cs=TTS_C[a]||[],pk=TTS_PICK[a];if(!pk)return 0;for(var i=0;i<cs.length;i++)if(voSame(cs[i],pk))return i;return -1;}
 /* 2026-12-21 [172] 설명은 팀 안에서 실제로 낮은 순서로(목소리마다 원래 높이가 달라 조절 값만 보면 반대로 붙음). 원래 높이는 Azure 합성으로 잰 값(Hz) */
 var VO_HZ={"ko-KR-SunHiNeural":210,"ko-KR-JiMinNeural":195,"ko-KR-YuJinNeural":210,"ko-KR-SeoHyeonNeural":275,"ko-KR-SoonBokNeural":210};
