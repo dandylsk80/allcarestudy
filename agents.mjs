@@ -661,7 +661,11 @@ export async function doneYday(env, doneRows, yday) {
       const st = m[2].slice(i + 3), dm = st.match(/(\d{4})-(\d{2})-(\d{2})/);
       if (!dm || dm[1] + '-' + dm[2] + '-' + dm[3] !== yday) return;
       const ids = []; l.replace(/지시\s*#\s*(\d{1,7})/g, function (_, n) { ids.push(Number(n)); return _; });
-      arch.push({ n: m[1].trim(), title: m[2].slice(0, i).trim(), ids: ids, sub: '' });
+      /* 2026-12-20 [140] 검수: 붙은 옛 지시 결과("…재검수만 남아 멈춤")가 끝난 일 아래 보였음 → 보관함 줄 자체 설명을 먼저 쓴다.
+         "완료 (날짜, 설명)" 이면 날짜 뒤 설명(닫는 괄호 앞까지, 안 닫혔으면 끝까지), "완료: 설명" 이면 ': ' 뒤. 비었으면 아래에서 지시 결과를 빌림 */
+      const stc = st.replace(/\s*\[(집 컴|사무실 컴)\]\s*$/, '');
+      const sm = stc.match(/^완료\s*\(\s*\d{4}-\d{2}-\d{2}\s*[,，]?\s*([^)]*)/) || stc.match(/^완료\s*[:：]\s*(.*)$/);
+      arch.push({ n: m[1].trim(), title: m[2].slice(0, i).trim(), ids: ids, sub: sm ? cut(sm[1], 60) : '' });
     });
   } catch (e) {}
   const out = [], byN = {}, byId = {}, taken = {};
@@ -676,16 +680,27 @@ export async function doneYday(env, doneRows, yday) {
     if (Number(x.id) < ITEM_BASE) {
       const bt = btnParse(x.text);
       if (bt && bt.n) ns.push(String(bt.n).trim());
-      else { const all = String(x.text || '').match(/\[(\d{1,3}(?:-[A-Za-z0-9]{1,4})?)\]/g) || []; const u = all.filter(function (v, k) { return all.indexOf(v) === k; }); if (u.length === 1) ns.push(u[0].slice(1, -1)); }
+      else {
+        const all = String(x.text || '').match(/\[(\d{1,3}(?:-[A-Za-z0-9]{1,4})?)\]/g) || []; const u = all.filter(function (v, k) { return all.indexOf(v) === k; });
+        if (u.length === 1) ns.push(u[0].slice(1, -1));
+        else {
+          /* 2026-12-20 [140] 검수: #108 처럼 글에 [번호]가 없고 결과가 "[133] 완료: …" 로 시작하면 보관함 [133] 과 두 번 나왔음 → 결과 맨 앞 [번호]를 쓴다 */
+          const rm = String(x.result || '').match(/^\s*\[(\d{1,3}(?:-[A-Za-z0-9]{1,4})?)\]/);
+          if (rm) ns.push(rm[1]);
+        }
+      }
     }
     return ns;
   };
-  const rows = [];
+  const rows = [], seenTxt = {};
   (doneRows || []).filter(function (x) { return x.status === 'done' && x.done_ts && kstDay(x.done_ts) === yday; })
     .sort(function (a, b) { return a.id - b.id; }).forEach(function (x) {
       const ns = rowNs(x), old = Number(x.id) < ITEM_BASE;
       /* ③ 열린 항목이 이 옛 지시(또는 그 [번호])를 옛 번호로 들고 있으면 아직 안 끝난 일 */
       if (old && (openRef['#' + x.id] || ns.some(function (n) { return openRef['[' + n + ']']; }))) return;
+      /* 2026-12-20 [140] 검수: [144]·[145] 처럼 같은 글을 두 번 보낸 지시가 둘 다 나왔음 → 글(공백 정리) 앞 120자가 같으면 번호 작은 것 하나만 */
+      const tk = String(x.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (tk) { if (seenTxt[tk]) return; seenTxt[tk] = 1; }
       /* ② 보관함 줄과 같은 일이면 그 줄에 붙임(결과 한 줄만 빌림) */
       let a = byId[x.id] || null;
       refsOf(x.old_refs).forEach(function (k) { const m = k.match(/^#(\d+)$/); if (!a && m && byId[Number(m[1])]) a = byId[Number(m[1])]; });
