@@ -700,7 +700,7 @@ export async function doneYday(env, doneRows, yday) {
       if (old && (openRef['#' + x.id] || ns.some(function (n) { return openRef['[' + n + ']']; }))) return;
       /* 2026-12-20 [140] 검수: [144]·[145] 처럼 같은 글을 두 번 보낸 지시가 둘 다 나왔음 → 글(공백 정리) 앞 120자가 같으면 번호 작은 것 하나만 */
       const tk = String(x.text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-      if (tk) { if (seenTxt[tk]) return; seenTxt[tk] = 1; }
+      if (tk.length >= 20) { if (seenTxt[tk]) return; seenTxt[tk] = 1; } /* "확인" 같은 짧은 글은 다른 일이어도 같을 수 있어 안 합침 */
       /* ② 보관함 줄과 같은 일이면 그 줄에 붙임(결과 한 줄만 빌림) */
       let a = byId[x.id] || null;
       refsOf(x.old_refs).forEach(function (k) { const m = k.match(/^#(\d+)$/); if (!a && m && byId[Number(m[1])]) a = byId[Number(m[1])]; });
