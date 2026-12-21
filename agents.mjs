@@ -2222,19 +2222,20 @@ async function turnPass(env, team, now) {
    다시 시작한 지시는 전에 맡던 팀이 먼저. 그 팀이 못 받는 때(꺼짐 45초·일시정지·3건 참·다른 컴퓨터)는 번갈아([196])대로. */
 const AFF_MS = 48 * 3600 * 1000;
 const SITE_ALIAS = {
-  allcarestudy: ['올케어스터디', '대시보드', '나의회사', '결정카드', '비서실장', '지시함'], studyonlive: ['스터디온라이브'], semogwa: ['세상의모든과외', '세모과'],
+  allcarestudy: ['올케어스터디', '대시보드'], studyonlive: ['스터디온라이브'], semogwa: ['세상의모든과외', '세모과'],
   myclassup: ['우리동네과외'], 'king-study': ['공부끝판왕', 'kingstudy'], semoacademy: ['세상의모든학원'], classwawa: ['우리동네와와학원', '와와학원'],
   hakwon1: ['스터디스쿨핏', '스쿨핏', 'studyschoolfit'], hakwon2: ['스터디클래스핏', '클래스핏', 'studyclassfit'], hakwon3: ['스터디코치핏', '코치핏', 'studycoachfit'],
   allpaystore: ['올페이스토어', '올페이'], thecardpos: ['더카드포스'], danmalgi: ['단말기닷컴'], '24payshop': ['24페이'], '365posmall': ['365포스'],
   primeposkorea: ['프라임포스', '프라임pos'], primecardkorea: ['프라임카드'], primepaykorea: ['프라임페이', '프라임pay'], primebizkorea: ['프라임비즈', '프라임biz'],
   primeshopkorea: ['프라임샵', '프라임shop'], globaltalkup: ['글로벌톡업'], powerlandschool: ['우리아이회화'], powerlandprep: ['특목고회화'],
-  powerlandtest: ['자격증대비'], powerlandbiz: ['비즈니스회화'], onepickpos: ['원픽포스'], protutorfit: ['프로튜터핏'],
-  'sites-tools/youtube': ['유튜브'], 'sites-tools/insta': ['인스타']
+  powerlandtest: ['자격증대비'], powerlandbiz: ['비즈니스회화'], onepickpos: ['원픽포스'], protutorfit: ['프로튜터핏']
 };
 function affNorm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[\s·.\-_]+/g, ''); }
 /* 지시 글에 나온 저장소들(잠금 키 모양 'repo:…'). 별명표 + 저장소 이름 + 잠글 때 적은 한글 이름표(3자 이상) */
 function affRepos(text, recs) {
-  const t = affNorm(text), out = [];
+  /* 첫 줄 앞부분에서만 찾는다(뒤쪽 예문·인용에 나온 이름 때문에 엉뚱한 팀으로 가지 않게). 다시 시작 안내 줄은 건너뜀 */
+  const first = String(text == null ? '' : text).split('\n').map(function (l) { return l.trim(); }).filter(function (l) { return l && l.indexOf('[다시 시작]') !== 0; })[0] || '';
+  const t = affNorm(first.slice(0, 60)), out = []; /* 첫 줄 앞 60자만(한 줄 긴 글 뒤쪽 예문에 걸리지 않게) */
   if (!t) return out;
   Object.keys(SITE_ALIAS).forEach(function (r) {
     const names = SITE_ALIAS[r].concat([r]);
@@ -2274,6 +2275,9 @@ function affTeamOf(row, A) {
 }
 /* 그 팀이 지금 그 지시를 받을 수 있는지(turnBlocks 와 같은 기준) */
 async function teamCanTake(env, t, now, on, rowPcOnly) {
+  try { return await teamCanTake0(env, t, now, on, rowPcOnly); } catch (e) { return false; } /* 오류면 '못 받음'(옛 방식으로 넘어가지 않게) */
+}
+async function teamCanTake0(env, t, now, on, rowPcOnly) {
   const cl = await env.DB.prepare('SELECT ts, pc FROM agent_tasks WHERE k = ?1').bind('tcl-' + t).first();
   if (!cl || now - (cl.ts || 0) > TURN_ALIVE_MS) return false;
   if (rowPcOnly && cl.pc && cl.pc !== rowPcOnly) return false;
