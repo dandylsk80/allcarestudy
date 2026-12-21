@@ -378,6 +378,13 @@ async function handleLog(request, env) {
     if (!SEC_STATS) return J({ ok: false, error: '숫자 조회를 아직 못 합니다' });
     try { return J(Object.assign({ ok: true }, await SEC_STATS(env))); } catch (e) { return J({ ok: false, error: '숫자를 읽지 못했습니다' }); }
   }
+  /* [201] 비서실장: 화면 목록 버튼과 같은 일(지금 할 일로·나중에·빼기·메모·컴퓨터·순서·날짜·즉시 멈춤·다시 시작, 결정 카드 빼기). 대표님 말(1시간 안)에만 */
+  if (b.ev === 'sec-item') {
+    if (!(await secAuth(env, b.sec_id, now))) return J({ ok: false, error: '대표님이 대화칸·텔레그램에서 한 말(1시간 안)에만 버튼을 대신 누를 수 있습니다' });
+    const act = String(b.act || '');
+    if (['now', 'later', 'out', 'note', 'pconly', 'up', 'down', 'top', 'pos', 'date', 'stop', 'restart'].indexOf(act) < 0) return J({ ok: false, error: 'act 가 맞지 않습니다' });
+    return J(await itemAct(env, { id: b.id, act: act, note: b.note, pc: b.pc, pos: b.pos, day: b.day, time: b.time, _sec: 1 }));
+  }
   if (b.ev === 'sec-decide') { await ordEnsure(env); return J(await secDecide(env, b, now)); }
   if (b.ev === 'sec-inbox-add') {
     const sm = await secAuth(env, b.sec_id, now);
@@ -1746,6 +1753,8 @@ async function itemAct(env, b) {
   const cur = id ? await env.DB.prepare('SELECT id, text, title, body, status, pc, team, later, decide_json, test, pc_only FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
   if (!cur || cur.status === 'moved') return { ok: false, error: '그 번호가 없습니다' };
   const no = refNo(id), note = clean(b.note, 200);
+  /* [201] 비서실장이 대표님 대신 누른 버튼(ev sec-item, 대표님 말 1시간 안만): 채팅에 표시하고 멈춤·다시 시작 기록은 secretary */
+  const SEC = !!b._sec, SECBY = SEC ? '(비서실장이 대신) ' : '', BY = SEC ? 'secretary' : 'me';
   /* [159] 컴퓨터 전용 고르기 {pc: ''|'home'|'office'} */
   if (act === 'pconly') {
     const v = pcOnlyKey(b.pc);
@@ -1753,7 +1762,7 @@ async function itemAct(env, b) {
     if ((cur.pc_only || '') === v) return { ok: true, id: id, pc_only: v };
     const u = await pcOnlySet(env, cur, v, now);
     if (!u.ok) return u;
-    await chatAdd(env, 'me', id, no + (v ? ' ' + pcOnlyLabel(v) + '으로 정함 — 그 컴퓨터만 가져가요' : ' 컴퓨터 전용 표시 지움 — 아무 컴퓨터나 가져가요'), '', cur.test);
+    await chatAdd(env, 'me', id, SECBY + no + (v ? ' ' + pcOnlyLabel(v) + '으로 정함 — 그 컴퓨터만 가져가요' : ' 컴퓨터 전용 표시 지움 — 아무 컴퓨터나 가져가요'), '', cur.test);
     return { ok: true, id: id, pc_only: v };
   }
   if (['up', 'down', 'top', 'pos'].indexOf(act) >= 0) return await itemMove(env, cur, act, num(b.pos));
@@ -1777,7 +1786,7 @@ async function itemAct(env, b) {
     if (!r.past) {
       await lvBump(env);
       const st = (await schedStarts(env, now))[id] || null;
-      await chatAdd(env, 'me', id, no + ' 시작 날짜 ' + was + ' → ' + (st && st.day ? startTxt(st, now) : '날짜 미정'), '', cur.test);
+      await chatAdd(env, 'me', id, SECBY + no + ' 시작 날짜 ' + was + ' → ' + (st && st.day ? startTxt(st, now) : '날짜 미정'), '', cur.test);
       return { ok: true, id: id, start: st };
     }
     dateMsg = no + ' 시작 날짜 ' + was + ' → 지난 시각(' + day + (time ? ' ' + time : '') + ')이라 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다';
@@ -1793,15 +1802,16 @@ async function itemAct(env, b) {
     }
     const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['sent'], set: set, now: now });
     if (!u.ok) return u;
-    await chatAdd(env, 'me', id, dateMsg || (no + (act === 'later' ? ' 나중에로 미룸(예약 칸)' : ' 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다')), '', cur.test);
+    await chatAdd(env, 'me', id, SECBY + dateMsg || (no + (act === 'later' ? ' 나중에로 미룸(예약 칸)' : ' 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다')), '', cur.test);
     return { ok: true, id: id };
   }
   if (act === 'out') {
     const set = { done_ts: now, end_kind: 'out' }; if (note) set.result = note;
-    const u = await itemSet(env, id, 'cancel', 'web', { on: true, from: ['sent', 'wait', 'stop'], set: set, now: now });
-    if (!u.ok) return { ok: false, error: '대기·다음 단계 대기·멈춤 항목만 뺄 수 있습니다' };
+    /* [201] 비서실장은 결정 필요 카드도 뺄 수 있다(결정 카드 취소) */
+    const u = await itemSet(env, id, 'cancel', SEC ? 'sec' : 'web', { on: true, from: SEC ? ['sent', 'wait', 'stop', 'decide'] : ['sent', 'wait', 'stop'], set: set, now: now });
+    if (!u.ok) return { ok: false, error: SEC ? '대기·다음 단계 대기·멈춤·결정 필요 항목만 뺄 수 있습니다(진행 중이면 먼저 멈춤)' : '대기·다음 단계 대기·멈춤 항목만 뺄 수 있습니다' };
     await lockRelease(env, id);
-    await chatAdd(env, 'me', id, no + ' 목록에서 뺌' + (note ? ' — ' + note : ''), '', cur.test);
+    await chatAdd(env, 'me', id, SECBY + no + ' 목록에서 뺌' + (note ? ' — ' + note : ''), '', cur.test);
     return { ok: true, id: id };
   }
   if (act === 'note') {
@@ -1809,15 +1819,16 @@ async function itemAct(env, b) {
     if (END_ST.indexOf(cur.status) >= 0) return { ok: false, error: '끝난 항목에는 메모를 붙이지 않습니다' };
     if (!(await itemAppend(env, cur, '메모(' + kstDay(now).slice(5) + ' ' + kstHm(now) + ' 대표님): ' + note, now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
     await lvBump(env);
-    await chatAdd(env, 'me', id, no + ' 메모: ' + note, '', cur.test);
+    await chatAdd(env, 'me', id, SECBY + no + ' 메모: ' + note, '', cur.test);
     return { ok: true, id: id };
   }
-  if (act === 'restart') return await inboxRestart(env, id, 'me');
+  if (act === 'restart') return await inboxRestart(env, id, BY);
   if (act === 'stop') {
     if (IN_PROG.indexOf(cur.status) < 0) return { ok: false, error: '진행 중인 항목만 멈출 수 있습니다' };
     /* 한 팀은 세션 하나로 일하므로 멈춤은 그 팀 전체(진행 중 일은 모두 멈춤으로) */
-    return await ctlSet(env, rowTeam(cur), 'stop', 'me');
+    return await ctlSet(env, rowTeam(cur), 'stop', BY);
   }
+  if (act === 'answer' && SEC) return { ok: false, error: '결정 답은 decide_answer 로 기록해 주세요' };
   if (act === 'answer') return await itemAnswer(env, cur, String(b.choice || ''), cleanLines(b.note, ANS_NOTE_MAX, 80), 'web', now, false);
   return { ok: false, error: 'act 가 맞지 않습니다' };
 }
