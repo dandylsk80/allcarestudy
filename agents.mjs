@@ -2182,14 +2182,20 @@ async function teamGone(env, team, now) {
 /* [196] 새 지시 번갈아 받기(2026-12-22 대표님 B안). agent_tasks 'turn-claim' 의 v = 다음에 받을 팀.
    차례가 아닌 팀은 새 지시(②)를 가져가지 않는다. 단, 차례인 팀이 받을 수 없으면 지금 팀이 받는다:
    45초 넘게 가져가러 오지 않음(꺼짐·메모리 80%·채널 3건 참) / 일시정지 / 진행 중 3건 꽉 참.
+   차례 팀이 다른 컴퓨터면 그 컴퓨터가 볼 수 있는 지시가 있을 때만 막음(pc_only).
    막힘 풀린 지시(①·③)는 원래대로. 차례 기록이 없으면 먼저 온 팀이 받고 다음 차례를 넘긴다. */
 const TURN_ALIVE_MS = 45 * 1000;
-async function turnBlocks(env, team, now, on) {
+async function turnBlocks(env, team, now, on, pc) {
   const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'turn-claim'").first();
   const t = r && TEAMS[r.v] ? r.v : null;
   if (!t || t === team) return false;
-  const cl = await env.DB.prepare('SELECT ts FROM agent_tasks WHERE k = ?1').bind('tcl-' + t).first();
+  const cl = await env.DB.prepare('SELECT ts, pc FROM agent_tasks WHERE k = ?1').bind('tcl-' + t).first();
   if (!cl || now - (cl.ts || 0) > TURN_ALIVE_MS) return false;
+  /* 차례 팀이 다른 컴퓨터에 있으면, 그 컴퓨터가 볼 수 있는 새 지시가 남았을 때만 막는다(이 컴퓨터 전용 지시가 멈추지 않게) */
+  if (cl.pc && cl.pc !== pc) {
+    const v = await env.DB.prepare("SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(cl.pc) + 'LIMIT 1').first();
+    if (!v) return false;
+  }
   if ((await ctlGet(env, t)).paused) return false;
   if (on && (await progCount(env, t)) >= TEAM_MAX_PROG) return false;
   return true;
@@ -2220,7 +2226,7 @@ async function claimNext(env, pc, now, team) {
     };
     for (const x of ready) if (rowTeam(x) === team) { const r = await resume(x); if (r) return r; }
     /* ② 대기(대표님이 바꾼 순서 ord → id) — [196] 새 지시는 두 팀이 번갈아(차례가 아닌 팀은 건너뜀) */
-    if (await turnBlocks(env, team, now, on)) return null;
+    if (await turnBlocks(env, team, now, on, pc)) return null;
     const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(pc) + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs, att', now: now })).row;
     if (r) {
       try { await turnPass(env, team, now); } catch (e) {}
