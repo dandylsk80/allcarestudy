@@ -1802,7 +1802,7 @@ async function itemAct(env, b) {
     }
     const u = await itemSet(env, id, 'sent', 'web', { on: true, from: ['sent'], set: set, now: now });
     if (!u.ok) return u;
-    await chatAdd(env, 'me', id, SECBY + dateMsg || (no + (act === 'later' ? ' 나중에로 미룸(예약 칸)' : ' 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다')), '', cur.test);
+    await chatAdd(env, 'me', id, SECBY + (dateMsg || (no + (act === 'later' ? ' 나중에로 미룸(예약 칸)' : ' 지금 할 일 맨 앞으로 — 다음에 바로 가져갑니다'))), '', cur.test);
     return { ok: true, id: id };
   }
   if (act === 'out') {
@@ -1817,7 +1817,7 @@ async function itemAct(env, b) {
   if (act === 'note') {
     if (!note) return { ok: false, error: '메모를 적어 주세요' };
     if (END_ST.indexOf(cur.status) >= 0) return { ok: false, error: '끝난 항목에는 메모를 붙이지 않습니다' };
-    if (!(await itemAppend(env, cur, '메모(' + kstDay(now).slice(5) + ' ' + kstHm(now) + ' 대표님): ' + note, now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
+    if (!(await itemAppend(env, cur, '메모(' + kstDay(now).slice(5) + ' ' + kstHm(now) + (SEC ? ' 비서실장이 대표님 말씀대로' : ' 대표님') + '): ' + note, now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
     await lvBump(env);
     await chatAdd(env, 'me', id, SECBY + no + ' 메모: ' + note, '', cur.test);
     return { ok: true, id: id };
@@ -2744,6 +2744,7 @@ async function secDecide(env, b, now) {
   /* 선택: 보류 / 추천대로 / 선택지 키 */
   let key = '';
   if (/보류/.test(choice0)) key = '보류';
+  else if (/^\s*(의견|메모대로)/.test(choice0)) key = '의견'; /* [201] 선택지 없이 글로만 답(화면 "의견으로 보내기"와 같음) */
   else if (/추천/.test(choice0)) { const r = D.options.find(function (o) { return o.rec; }); if (!r) return { ok: false, error: D.target + ' 에는 추천 선택지가 없습니다. 선택지: ' + (D.options.map(function (o) { return o.key; }).join(', ') || '없음') }; key = r.key; }
   else { const k = choice0.toUpperCase().replace(/\s*안.*$/, '').replace(/[^A-Z0-9]/g, ''); if (D.options.some(function (o) { return o.key === k; })) key = k; }
   const note = (SEC_ON_BEHALF + ' ' + (note0 || ('대표님 말씀: ' + cut(sm.text, 100)))).slice(0, 200);
@@ -3167,7 +3168,7 @@ export async function agentsRoute(request, env, path) {
         return J(await ctlSet(env, team, String(b.action || ''), 'me'));
       }
       /* [132-4] 한 목록 버튼(스위치가 켜진 뒤에만) · 옛 번호 찾기 */
-      if (b.op === 'item') return J(await itemAct(env, b));
+      if (b.op === 'item') { const ib = Object.assign({}, b); delete ib._sec; return J(await itemAct(env, ib)); } /* [201] 화면은 비서실장 표시를 못 붙임 */
       if (b.op === 'item-find') { if (!(await itemsOn(env))) return J({ ok: false, error: '한 목록이 아직 꺼져 있습니다' }); return J(await itemFind(env, b.q)); }
       /* [127] 멈춘 지시 다시 시작 */
       if (b.op === 'restart') return J(await inboxRestart(env, b.id, 'me'));
