@@ -616,6 +616,10 @@ function dayMs(day) { return Date.parse(day + 'T00:00:00Z'); }
 function dayKo(day) { const d = new Date(dayMs(day)); return (d.getUTCMonth() + 1) + '월 ' + d.getUTCDate() + '일 ' + WEEK_KO[d.getUTCDay()] + '요일'; }
 function mdKo(day) { const d = new Date(dayMs(day)); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); }
 function cut(s, n) { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+/* [197] 결정 답 이름: 선택지 키면 "A안", 보류, 선택지 대신 글로 답한 것('의견', 옛 기록 '메모대로')은 "대표님 의견" */
+const ANS_NOTE_MAX = 1000;
+function ansOpinion(a) { return a === '의견' || a === '메모대로'; }
+function ansSaid(a) { a = String(a || ''); return a === '보류' ? '보류' : ansOpinion(a) ? '대표님 의견' : a + '안'; }
 function first(s) { return String(s || '').split('\n')[0].replace(/^\s*\[(작업목록|결정)\]\s*/, ''); }
 /* 작업목록 결정 본문에서 "추천:" 줄 */
 function recLine(d) { const m = String(d || '').match(/(?:^|\n)\s*추천\s*[:：]\s*([^\n]+)/); return m ? cut(m[1], 60) : ''; }
@@ -869,7 +873,7 @@ async function askInbox(env, id) {
   let head = nm + '지금 ' + (on && x.status === 'sent' && x.later ? '나중에 하기로 미뤄 둔 상태' : INBOX_ASK[x.status] || INBOX_STATUS[x.status] || x.status) + '입니다.';
   if (x.status === 'done') head = nm + (x.done_ts ? dayKo(kstDay(x.done_ts)) + '에 ' : '') + '끝났습니다.';
   else if (x.status === 'cancel') head = nm + (on && x.end_kind === 'out' ? '목록에서 뺐습니다.' : on && x.end_kind === 'hold' ? '보류해 두었습니다.' : '취소했습니다.');
-  else if (x.answer && (x.status === 'answered' || x.status === 'decide')) head = nm + (x.answer === '보류' ? '대표님이 보류로 두셨습니다.' : '대표님이 ' + cut(x.answer, 10) + '안으로 정하셨고, 컴퓨터가 이어서 진행합니다.');
+  else if (x.answer && (x.status === 'answered' || x.status === 'decide')) head = nm + (x.answer === '보류' ? '대표님이 보류로 두셨습니다.' : ansOpinion(x.answer) ? '대표님이 의견을 글로 보내셨고, 컴퓨터가 그 의견대로 이어서 진행합니다.' : '대표님이 ' + cut(x.answer, 10) + '안으로 정하셨고, 컴퓨터가 이어서 진행합니다.');
   const items = [{ text: on ? refNo(x.id) + ' ' + cut(itemTitle(x), 90) : '지시: ' + cut(first(x.text), 90), sub: kstDay(x.ts) ? '보낸 날 ' + dayKo(kstDay(x.ts)) : '' }];
   if (x.result) items.push({ text: '결과: ' + cut(x.result, 110), sub: '' });
   const rep = await env.DB.prepare("SELECT text, ts FROM agent_chat WHERE inbox_id = ?1 AND who != 'me' AND test = 0 ORDER BY id DESC LIMIT 1").bind(x.id).first();
@@ -1258,7 +1262,7 @@ export async function itemsMd(env, now) {
       const p = [], stp = stepsOf(x.steps);
       if (x.pc) p.push(teamLabel(rowTeam(x)));
       if (stp) p.push(stp.step + '/' + stp.total + ' 단계');
-      if (x.status === 'answered' && x.answer) p.push((x.answer === '보류' ? '보류' : x.answer + '안') + ' 답 받음');
+      if (x.status === 'answered' && x.answer) p.push(ansSaid(x.answer) + ' 답 받음');
       if (p.length) st += '(' + p.join(' ') + ')';
     } else if (s.k === 'stop') { const w = String(x.result || '').replace(/^\s*멈춤\s*[:：]?\s*/, ''); if (w) st += '(' + cut(w, 40) + ')'; }
     else if (s.k === 'next') { const wo = parseWo(x.wait_on), nd = wo && Array.isArray(wo.needs) ? wo.needs.map(num).filter(Boolean) : []; st += nd.length ? '(' + nd.map(refNo).join('·') + ' 뒤)' : x.result ? '(' + cut(x.result, 40) + ')' : ''; }
@@ -1353,7 +1357,7 @@ export function btnParse(text) {
   const mo = m ? null : s.match(/^\[결정\]\s*지시\s*#\s*(\d{1,7})/);
   if (!m && !mo) return null;
   let i = -1;
-  for (let k = s.indexOf('→'); k >= 0; k = s.indexOf('→', k + 1)) { i = k; if (/^\s*([A-E]안|보류|메모대로)/.test(s.slice(k + 1))) break; }
+  for (let k = s.indexOf('→'); k >= 0; k = s.indexOf('→', k + 1)) { i = k; if (/^\s*([A-E]안|보류|메모대로|의견)/.test(s.slice(k + 1))) break; }
   if (i < 0) return null;
   const t = s.slice(i + 1).trim(), j = t.search(/\s\/\s*메모\s*[:：]/);
   const raw = (j >= 0 ? t.slice(0, j) : t).trim(), note = j >= 0 ? t.slice(j).replace(/^\s\/\s*메모\s*[:：]\s*/, '').trim() : '';
@@ -1814,7 +1818,7 @@ async function itemAct(env, b) {
     /* 한 팀은 세션 하나로 일하므로 멈춤은 그 팀 전체(진행 중 일은 모두 멈춤으로) */
     return await ctlSet(env, rowTeam(cur), 'stop', 'me');
   }
-  if (act === 'answer') return await itemAnswer(env, cur, String(b.choice || ''), note, 'web', now, false);
+  if (act === 'answer') return await itemAnswer(env, cur, String(b.choice || ''), cleanLines(b.note, ANS_NOTE_MAX), 'web', now, false);
   return { ok: false, error: 'act 가 맞지 않습니다' };
 }
 /* 결정 선택지 키: decide_json 의 options, 없으면 본문의 "A …"/"B …" 줄(옛 작업목록 결정) */
@@ -1823,17 +1827,20 @@ function itemKeys(cur) {
   if (!keys.length && !cur.decide_json && (cur.body != null || cur.text)) keys = taskOpts(itemBody(cur)).opts.map(function (o) { return o.key; });
   return keys;
 }
-/* 결정 답 한 길(화면 op item answer·버튼 글·비서실장). loose = 선택지와 안 맞는 글은 "메모대로"로 받기(버튼 글·비서실장).
+/* 결정 답 한 길(화면 op item answer·버튼 글·비서실장). loose = 선택지와 안 맞는 글은 "의견"으로 받기(버튼 글·비서실장).
+   [197] 선택지 없이 글만 보내면(choice 빈칸 + note) 화면에서도 "의견"(대표님 의견)으로 받는다. 옛 기록의 '메모대로'도 같은 뜻
    by: 'web'(대표님)·'sec'(비서실장이 대신) */
 async function itemAnswer(env, cur, choice, note, by, now, loose) {
   const id = cur.id;
   if (cur.status !== 'decide') return { ok: false, error: '결정을 기다리는 항목이 아닙니다' };
   const keys = itemKeys(cur);
   choice = String(choice || '');
-  if (loose && choice !== '보류' && keys.indexOf(choice) < 0) { if (choice) note = cut(choice + (note ? ' — ' + note : ''), 200); choice = ''; }
-  const bad = loose ? (choice !== '보류' && !choice && !note) : keys.length ? (choice !== '보류' && keys.indexOf(choice) < 0) : (choice !== '보류' && !note);
-  if (bad) return { ok: false, error: keys.length && !loose ? '선택지가 맞지 않습니다' : '답을 한 줄 적어 주세요' };
-  const ch = choice || '메모대로', said = ch === '보류' ? '보류' : choice ? ch + '안' : '메모대로';
+  note = String(note || '');
+  if (choice === '의견' || choice === '메모대로') choice = '';
+  if (loose && choice !== '보류' && keys.indexOf(choice) < 0) { if (choice) note = cut(choice + (note ? ' — ' + note : ''), ANS_NOTE_MAX); choice = ''; }
+  if (choice && choice !== '보류' && keys.indexOf(choice) < 0) return { ok: false, error: '선택지가 맞지 않습니다' };
+  if (!choice && !note) return { ok: false, error: keys.length ? '의견을 적어 주세요' : '답을 적어 주세요' };
+  const ch = choice || '의견', said = ansSaid(ch);
   const who = by === 'sec' ? '비서실장이 대신' : '대표님';
   if (cur.pc) {
     /* 맡은 팀이 있는 결정: 예전 op answer 와 같다(채널이 가져가 그 팀에 넘김) */
@@ -1850,7 +1857,7 @@ async function itemAnswer(env, cur, choice, note, by, now, loose) {
     const u = await itemSet(env, id, 'sent', by, { on: true, from: ['decide'], set: { answer: ch, answer_note: note, answer_ts: now, answer_sent: 1, later: 0, ord: top, done_ts: null }, now: now });
     if (!u.ok) return { ok: false, error: '이미 답했습니다' };
   }
-  await chatAdd(env, 'me', id, (by === 'sec' ? refNo(id) + ' ' : '') + '결정: ' + said + (note ? ' — ' + note : ''), '', cur.test);
+  await chatAdd(env, 'me', id, (by === 'sec' ? refNo(id) + ' ' : '') + '결정: ' + said + (note ? ' — ' + (note.length > 400 ? note.slice(0, 399) + '…' : note) : ''), '', cur.test);
   return { ok: true, id: id, choice: ch };
 }
 /* 옛 번호 찾기: "#101"·"[128]"·"134"·글자. 목록 행(옮겨졌으면 새 번호) + 보관함 줄(agent_tasks 'archive') */
@@ -2527,7 +2534,7 @@ async function secState(env, now) {
       return o;
     }),
     /* [133] 답을 기다리는 결정(지시함 #번호·작업목록 번호) — decide_answer 의 target 은 여기 target 그대로 */
-    decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: ion ? '결정 필요' : x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : ''); }), answered: x.answered ? '답함: ' + (x.answer || '') : '' }; }),
+    decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: ion ? '결정 필요' : x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : ''); }), answered: x.answered ? '답함: ' + (x.kind === 'i' && x.answer ? ansSaid(x.answer) : (x.answer || '')) : '' }; }),
     teams: teams,
     brief: brief,
     items_on: ion ? 1 : 0
@@ -2635,7 +2642,7 @@ async function secDecide(env, b, now) {
   if (!cands.length) return { ok: false, error: '그런 결정이 없습니다. 지금 답을 기다리는 결정: ' + (open.join(', ') || '없음') };
   if (cands.length > 1) return { ok: false, error: '여러 결정이 맞습니다(' + cands.map(function (x) { return x.target; }).join(', ') + '). 결정마다 한 번씩 불러 주세요', candidates: cands.map(function (x) { return x.target; }) };
   const D = cands[0];
-  if (D.answered) return { ok: false, error: D.target + ' 은(는) 이미 답했습니다' + (D.answer ? '(' + D.answer + ')' : '') };
+  if (D.answered) return { ok: false, error: D.target + ' 은(는) 이미 답했습니다' + (D.answer ? '(' + (D.kind === 'i' ? ansSaid(D.answer) : D.answer) + ')' : '') };
   /* 선택: 보류 / 추천대로 / 선택지 키 */
   let key = '';
   if (/보류/.test(choice0)) key = '보류';
@@ -2660,7 +2667,7 @@ async function secDecide(env, b, now) {
   /* 선택지 없는 지시 결정·작업목록 결정: 화면 버튼처럼 결정 지시를 넣는다 */
   let text;
   if (D.kind === 'i') text = '[결정] 지시 #' + D.id + ' → ' + (key || choice0) + ' / 메모: ' + note;
-  else { const o = D.options.find(function (z) { return z.key === key; }); text = '[결정] 작업목록 [' + String(D.raw.n).replace(/^\[|\]$/g, '').trim() + '] ' + (D.raw.title || '') + ' → ' + (key === '보류' || !o ? (key || choice0 || '메모대로') : taskChoiceLabel(o)) + ' / 메모: ' + note; }
+  else { const o = D.options.find(function (z) { return z.key === key; }); text = '[결정] 작업목록 [' + String(D.raw.n).replace(/^\[|\]$/g, '').trim() + '] ' + (D.raw.title || '') + ' → ' + (key === '보류' || !o ? (key || choice0 || '의견') : taskChoiceLabel(o)) + ' / 메모: ' + note; }
   if (!key && !choice0) return { ok: false, error: '선택이 비어 있습니다' };
   const ins = await inboxInsert(env, text.slice(0, INBOX_MAX_TEXT), sm.test);
   if (!ins.ok) return ins;
@@ -3100,17 +3107,20 @@ export async function agentsRoute(request, env, path) {
         const f = await env.DB.prepare('SELECT mime, data FROM agent_file WHERE id = ?1').bind(num(b.id)).first();
         return J(f ? { ok: true, mime: f.mime, data: f.data } : { ok: false, error: '사진이 없습니다' });
       }
-      /* 결정 답: 선택지 키 또는 '보류' + 한 줄 메모 → 채널이 가져가 Claude Code 로 넘긴다 */
+      /* 결정 답: 선택지 키 또는 '보류' + 메모, [197] 또는 선택지 없이 글만(대표님 의견 '의견') → 채널이 가져가 Claude Code 로 넘긴다 */
       if (b.op === 'answer') {
-        const id = num(b.id), note = clean(b.note, 200);
+        const id = num(b.id), note = cleanLines(b.note, ANS_NOTE_MAX);
         const cur = id ? await env.DB.prepare('SELECT status, decide_json, answer FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
         if (!cur || cur.status !== 'decide') return J({ ok: false, error: '결정을 기다리는 지시가 아닙니다' });
         let keys = []; try { keys = (JSON.parse(cur.decide_json || '{}').options || []).map(function (o) { return o.key; }); } catch (e) {}
-        const choice = String(b.choice || '');
-        if (choice !== '보류' && keys.indexOf(choice) < 0) return J({ ok: false, error: '선택지가 맞지 않습니다' });
+        let choice = String(b.choice || '');
+        if (choice === '의견' || choice === '메모대로') choice = '';
+        if (!choice && !note) return J({ ok: false, error: '의견을 적어 주세요' });
+        if (choice && choice !== '보류' && keys.indexOf(choice) < 0) return J({ ok: false, error: '선택지가 맞지 않습니다' });
+        if (!choice) choice = '의견';
         const r = (await itemSet(env, id, 'answered', 'web', { from: ['decide'], set: { answer: choice, answer_note: note, answer_ts: Date.now(), answer_sent: 0 } })).row;
         if (!r) return J({ ok: false, error: '이미 답했습니다' });
-        await chatAdd(env, 'me', id, '결정: ' + (choice === '보류' ? '보류' : choice + '안') + (note ? ' — ' + note : ''), '', 0);
+        await chatAdd(env, 'me', id, '결정: ' + ansSaid(choice) + (note ? ' — ' + (note.length > 400 ? note.slice(0, 399) + '…' : note) : ''), '', 0);
         return J({ ok: true });
       }
       return J(await agentsData(env));
@@ -3221,6 +3231,17 @@ button,input,textarea{font-family:inherit}
 .dt-note,.dc-note{flex:1 1 220px;min-width:0;width:100%;border:2px solid #64748b;border-radius:10px;padding:10px 12px;font-size:16px;min-height:48px;background:#fff;color:#0f172a}
 .dt-help{font-size:14px;color:#334155}
 .dc-ans .dc-note{flex:0 0 auto}
+/* [197] 의견 칸: 여러 줄 글칸 + [의견으로 보내기] */
+.dc-free{display:flex;flex-direction:column;gap:8px;margin-top:6px;padding-top:12px;border-top:1px dashed #94a3b8}
+.dc-free-h{font-size:16px;font-weight:900;color:#9a3412}
+textarea.dc-free-in{flex:0 0 auto;display:block;width:100%;min-height:96px;line-height:1.55;resize:vertical;font-family:inherit}
+.dc-free-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.dc-btn.dc-free-go{flex:0 0 auto;background:#fff;border-color:#334155;color:#334155}
+.dc-btn.dc-free-go:disabled{opacity:.5;cursor:default}
+.dc-free-n{font-size:14px;color:#475569;margin-left:auto}
+.dc-said{background:#eef2ff;border:2px solid #4338ca;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+.dc-said b{font-size:14px;font-weight:900;color:#3730a3}
+.dc-said-t{font-size:16px;line-height:1.6;color:#0f172a;white-space:pre-line;overflow-wrap:anywhere}
 /* 결정 펼침(지시 결정) */
 .dc-tg{display:inline-flex;align-items:center;gap:6px;background:#c2410c;color:#fff;border:0;border-radius:10px;padding:10px 16px;min-height:48px;font-size:16px;font-weight:800;cursor:pointer}
 .dc-tg.done{background:#4338ca}
@@ -5071,6 +5092,30 @@ function dcImg(fid,wrap){
     if(d.ok){IMG[fid]='data:'+d.mime+';base64,'+d.data;show(IMG[fid]);}else{im.replaceWith(el('div','dc-noimg','사진을 불러오지 못했습니다'));}
   }).catch(function(){});
 }
+/* [197] 결정 답 이름: 'A'→A안, 보류, '의견'(옛 '메모대로')→대표님 의견 */
+function ansOp(a){return a==='의견'||a==='메모대로';}
+function ansLb(a){return a==='보류'?'보류':ansOp(a)?'대표님 의견':a+'안';}
+/* [197] 의견 칸(여러 줄, 1,000자): 이름표 + 안내 + 글칸 + [의견으로 보내기]·글자 수. 글이 비면 버튼은 꺼짐 */
+function dcFree(x,lab){
+  var box=el('div','dc-free');
+  var lb=el('label','dc-free-h','의견·메모');box.appendChild(lb);
+  var ta=el('textarea','dc-note dc-free-in');ta.maxLength=1000;ta.rows=3;ta.placeholder='선택지 말고 직접 적어 보내셔도 돼요. 예: B안처럼 하되 사진은 그대로 둬 주세요';
+  var tid='dcf-'+x.id;ta.id=tid;lb.htmlFor=tid;ta.setAttribute('aria-label',lab+' 의견');ta.value=DC_NOTE[x.id]||'';box.appendChild(ta);
+  var row=el('div','dc-free-row');var go=el('button','dc-btn dc-free-go','의견으로 보내기');go.type='button';
+  var cnt=el('span','dc-free-n');row.appendChild(go);row.appendChild(cnt);box.appendChild(row);
+  var sync=function(){var v=ta.value.trim();go.disabled=!v;cnt.textContent=ta.value.length+' / 1000자';};
+  ta.oninput=function(){DC_NOTE[x.id]=ta.value;sync();};sync();
+  box.appendChild(el('div','dt-help','위 선택 버튼을 누르면 여기 적은 글이 메모로 같이 가요. [의견으로 보내기]는 선택지 없이 이 글만 보내요.'));
+  return {box:box,ta:ta,go:go};
+}
+/* [197] 결정 답 보내기(선택 버튼·의견 공용). choice 빈칸 = 의견만 */
+function dcAnswer(x,choice,note,wrap){
+  var bt=wrap.querySelectorAll('button,textarea');var on=function(v){[].forEach.call(bt,function(z){z.disabled=!v;});};on(false);
+  post(IT_ON?{pw:PW,op:'item',act:'answer',id:x.id,choice:choice,note:note}:{pw:PW,op:'answer',id:x.id,choice:choice,note:note}).then(function(d){
+    if(!d||!d.ok){alert((d&&d.error)||'보내지 못했습니다');on(true);var g=wrap.querySelector('.dc-free-go'),t=wrap.querySelector('.dc-free-in');if(g&&t)g.disabled=!t.value.trim();return;}
+    delete DC_NOTE[x.id];load();
+  }).catch(function(){alert('서버에 연결하지 못했습니다');on(true);});
+}
 function dcBlock(x){
   var D=x.decide,box=el('div');var ans=x.answer;var open=(x.id in DC_OPEN)?!!DC_OPEN[x.id]:!ans;
   /* [133] 답 안 한 결정: 정할 것 + 선택 버튼을 펼치지 않아도 늘 보여 준다. 접고 펼치는 건 선택지 설명·시안 사진만 */
@@ -5078,23 +5123,21 @@ function dcBlock(x){
     var q=el('div','dc dq');
     var wl=el('ul','dc-what');(D.what||[]).forEach(function(t){wl.appendChild(el('li',null,t));});q.appendChild(wl);
     var s0=el('div','dc-ans');s0.appendChild(el('h4',null,'선택하기'));
-    var note=el('input','dc-note');note.type='text';note.maxLength=200;note.placeholder='한 줄 메모(선택) 예: 철거 문구는 빼 주세요';note.setAttribute('aria-label','지시 #'+x.id+' 메모');note.value=DC_NOTE[x.id]||'';note.oninput=function(){DC_NOTE[x.id]=note.value;};
+    /* [197] 의견 칸 하나: 선택 버튼을 누르면 이 글이 메모로 같이 가고, [의견으로 보내기]는 선택지 없이 글만 보낸다 */
+    var fr=dcFree(x,'지시 #'+x.id),note=fr.ta;
     var bs=el('div','dc-btns');
     (D.options||[]).concat([{key:'보류'}]).forEach(function(o){
       var b=el('button','dc-btn'+(o.rec?' rec':'')+(o.key==='보류'?' hold':''));b.type='button';
       if(o.key==='보류')b.textContent='보류';else{b.appendChild(el('b',null,o.key+'안'));if(o.title)b.appendChild(el('span','dc-bt',o.title));if(o.rec)b.appendChild(el('span','dc-br','추천'));}
       b.onclick=function(){
-        var lab=o.key==='보류'?'보류':o.key+'안';if(!confirm(lab+'(으)로 보낼까요? 바로 본부팀에 전달됩니다.'))return;
-        [].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=true;});
-        post(IT_ON?{pw:PW,op:'item',act:'answer',id:x.id,choice:o.key,note:note.value}:{pw:PW,op:'answer',id:x.id,choice:o.key,note:note.value}).then(function(d){
-          if(!d.ok){alert(d.error||'보내지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});return;}
-          delete DC_NOTE[x.id];load();
-        }).catch(function(){alert('서버에 연결하지 못했습니다');[].forEach.call(bs.querySelectorAll('button'),function(z){z.disabled=false;});});
+        var lab=o.key==='보류'?'보류':o.key+'안';if(!confirm(lab+'(으)로 보낼까요?'+(note.value.trim()?' 적은 의견도 메모로 같이 갑니다.':'')+' 바로 본부팀에 전달됩니다.'))return;
+        dcAnswer(x,o.key,note.value.trim(),s0);
       };bs.appendChild(b);
     });
-    s0.appendChild(bs);s0.appendChild(note);q.appendChild(s0);box.appendChild(q);
+    fr.go.onclick=function(){var v=note.value.trim();if(!v){note.focus();return;}if(!confirm('이 의견으로 보낼까요? 바로 본부팀에 전달됩니다.'))return;dcAnswer(x,'',v,s0);};
+    s0.appendChild(bs);s0.appendChild(fr.box);q.appendChild(s0);box.appendChild(q);
   }
-  var tg=el('button','dc-tg'+(ans?' done':' sub'),ans?((ans==='보류'?'보류':ans+'안')+' 선택함 '+(open?'▲ 접기':'▼ 내용 보기')):(open?'▲ 선택지 설명 접기':'▼ 선택지 설명·시안 보기'));tg.type='button';tg.setAttribute('aria-expanded',open?'true':'false');
+  var tg=el('button','dc-tg'+(ans?' done':' sub'),ans?((ansOp(ans)?'대표님 의견으로 답함':ansLb(ans)+' 선택함')+' '+(open?'▲ 접기':'▼ 내용 보기')):(open?'▲ 선택지 설명 접기':'▼ 선택지 설명·시안 보기'));tg.type='button';tg.setAttribute('aria-expanded',open?'true':'false');
   tg.onclick=function(){DC_OPEN[x.id]=!open;redrawDc();};box.appendChild(tg);
   if(!open)return box;
   var p=el('div','dc');
@@ -5108,7 +5151,8 @@ function dcBlock(x){
     g.appendChild(c);
   });
   s2.appendChild(g);p.appendChild(s2);
-  if(ans){var s3=el('div','dc-ans');s3.appendChild(el('div','dc-done','내 답: '+(ans==='보류'?'보류':ans+'안')+(x.answer_note?' — '+x.answer_note:'')+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+', 본부팀에 보냈습니다'));p.appendChild(s3);}
+  if(ans){var s3=el('div','dc-ans');s3.appendChild(el('div','dc-done','내 답: '+(ansOp(ans)?'대표님 의견':ansLb(ans))+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+', 본부팀에 보냈습니다'));
+    if(x.answer_note){var nb=el('div','dc-said');nb.appendChild(el('b',null,ansOp(ans)?'보낸 의견':'같이 보낸 메모'));nb.appendChild(el('div','dc-said-t',x.answer_note));s3.appendChild(nb);}p.appendChild(s3);}
   box.appendChild(p);return box;
 }
 /* 지시와 보고: 진행 중인 지시는 늘 보이고, 끝난 지시만 "지난 지시 n건"으로 접힘 */
@@ -5373,12 +5417,14 @@ function todoIt(x){
   if(x.result)li.appendChild(el('div','td-res',x.result));
   if(x.decide&&(x.decide.options||[]).length){li.appendChild(dcBlock(x));return li;}
   if(x.body)li.appendChild(el('div','dt-body',x.body));
-  var nt=el('input','dc-note');nt.type='text';nt.maxLength=200;nt.placeholder='답을 한 줄로 적어 주세요';nt.setAttribute('aria-label',itNo(x)+' 답');nt.value=DC_NOTE[x.id]||'';nt.oninput=function(){DC_NOTE[x.id]=nt.value;};
-  var row=el('div','dt-btns'),s1=el('button','dt-btn dt-go','답 보내기'),s2=el('button','dt-btn','보류');s1.type='button';s2.type='button';
+  /* [197] 선택지 없는 결정: 같은 의견 칸(여러 줄)으로 답하고, 보류는 따로 */
+  var fr=dcFree(x,itNo(x)),nt=fr.ta,s2=el('button','dc-btn hold','보류');s2.type='button';
+  fr.box.lastChild.textContent='적은 글이 대표님 의견으로 본부팀에 가요. 보류를 누르면 적은 글은 메모로 같이 가요.';
   var send=function(choice){var v=nt.value.trim();if(choice!=='보류'&&!v){nt.focus();return;}li.style.opacity='.5';
-    itPost(x,'answer',{choice:choice,note:v},[s1,s2],choice==='보류'?itNo(x)+' 보류로 둘까요?':'',function(){delete DC_NOTE[x.id];}).then(function(){li.style.opacity='1';});};
-  s1.onclick=function(){send('');};s2.onclick=function(){send('보류');};
-  row.appendChild(nt);row.appendChild(s1);row.appendChild(s2);li.appendChild(row);
+    itPost(x,'answer',{choice:choice,note:v},[fr.go,s2],choice==='보류'?itNo(x)+' 보류로 둘까요?':'이 의견으로 보낼까요? 바로 본부팀에 전달됩니다.',function(){delete DC_NOTE[x.id];}).then(function(){li.style.opacity='1';});};
+  fr.go.onclick=function(){send('');};s2.onclick=function(){send('보류');};
+  fr.box.querySelector('.dc-free-row').insertBefore(s2,fr.box.querySelector('.dc-free-n'));
+  li.appendChild(fr.box);
   return li;
 }
 function renderTodoIt(d){
