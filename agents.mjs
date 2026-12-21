@@ -196,14 +196,14 @@ function same(a, b) {
 }
 /* 글자 정리: 줄바꿈·연속 공백을 하나로, 메일·긴 토큰 모양은 가린다, 길이 제한 */
 /* 줄바꿈은 살리는 clean(본부팀 보고용): 줄마다 clean, 빈 줄은 하나까지 */
-function cleanLines(s, max) {
+function cleanLines(s, max, lines) {
   const out = [];
   String(s == null ? '' : s).replace(/\r/g, '').split('\n').forEach(function (l) {
     l = clean(l, max);
     if (l || (out.length && out[out.length - 1])) out.push(l);
   });
   while (out.length && !out[out.length - 1]) out.pop();
-  return out.slice(0, 20).join('\n').slice(0, max);
+  return out.slice(0, lines || 20).join('\n').slice(0, max);
 }
 export function clean(s, max) {
   s = String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1818,7 +1818,7 @@ async function itemAct(env, b) {
     /* 한 팀은 세션 하나로 일하므로 멈춤은 그 팀 전체(진행 중 일은 모두 멈춤으로) */
     return await ctlSet(env, rowTeam(cur), 'stop', 'me');
   }
-  if (act === 'answer') return await itemAnswer(env, cur, String(b.choice || ''), cleanLines(b.note, ANS_NOTE_MAX), 'web', now, false);
+  if (act === 'answer') return await itemAnswer(env, cur, String(b.choice || ''), cleanLines(b.note, ANS_NOTE_MAX, 80), 'web', now, false);
   return { ok: false, error: 'act 가 맞지 않습니다' };
 }
 /* 결정 선택지 키: decide_json 의 options, 없으면 본문의 "A …"/"B …" 줄(옛 작업목록 결정) */
@@ -3109,7 +3109,7 @@ export async function agentsRoute(request, env, path) {
       }
       /* 결정 답: 선택지 키 또는 '보류' + 메모, [197] 또는 선택지 없이 글만(대표님 의견 '의견') → 채널이 가져가 Claude Code 로 넘긴다 */
       if (b.op === 'answer') {
-        const id = num(b.id), note = cleanLines(b.note, ANS_NOTE_MAX);
+        const id = num(b.id), note = cleanLines(b.note, ANS_NOTE_MAX, 80);
         const cur = id ? await env.DB.prepare('SELECT status, decide_json, answer FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
         if (!cur || cur.status !== 'decide') return J({ ok: false, error: '결정을 기다리는 지시가 아닙니다' });
         let keys = []; try { keys = (JSON.parse(cur.decide_json || '{}').options || []).map(function (o) { return o.key; }); } catch (e) {}
