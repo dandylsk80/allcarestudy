@@ -2139,23 +2139,29 @@ async function lockTake(env, b, pc, now) {
   const files = JSON.stringify((Array.isArray(b.files) ? b.files : []).map(function (f) { return clean(f, 120); }).filter(Boolean).slice(0, 20));
   await lockSweep(env, now);
   const on = await itemsOn(env);
-  let why = await needWhy(env, needs, on);
+  let why = await needWhy(env, needs, on), handTo = null;
   if (!why && keys.length) {
     await env.DB.batch(keys.map(function (k) {
       return env.DB.prepare("INSERT OR IGNORE INTO agent_lock (k, kind, team, pc, inbox_id, label, files, ts, exp) VALUES (?1, 'repo', ?2, ?3, ?4, ?5, ?6, ?7, ?8)").bind(k, team, pc, id, label, files, now, now + LOCK_MS);
     }));
     const all = await lockList(env, now);
     const hit = all.find(function (l) { return l.kind === 'repo' && l.inbox_id !== id && keys.some(function (k) { return keyHit(k, l.k); }); });
-    if (hit) why = lockWho(hit, on);
+    if (hit) { why = lockWho(hit, on); if (hit.team && hit.team !== team && TEAMS[hit.team]) handTo = hit.team; }
   }
   if (why) {
     await lockRelease(env, id);
-    await itemSet(env, id, 'wait', 'pc', { set: { wait_on: JSON.stringify({ repos: keys, needs: needs }), result: clean(why, 100) }, now: now, noEnd: cur.status === 'doing' });
-    await chatAdd(env, cardOf(team), id, noLb(id, on) + ' 기다려요: ' + why + '. 풀리면 이어서 할게요.', pc, cur.test);
+    /* [200] 다른 팀이 같은 사이트를 잡고 있으면 그 팀에 넘긴다(풀리면 그 팀이 ①로 이어서 받음) */
+    const wset = { wait_on: JSON.stringify({ repos: keys, needs: needs }), result: clean(why, 100) };
+    if (handTo) wset.team = handTo;
+    await itemSet(env, id, 'wait', 'pc', { set: wset, now: now, noEnd: cur.status === 'doing' });
+    if (handTo) await chatAdd(env, cardOf(team), id, noLb(id, on) + ' ' + teamLabel(handTo) + '에 넘겼어요: ' + why + '. 같은 사이트는 같은 팀이 이어서 해요.', pc, cur.test);
+    else await chatAdd(env, cardOf(team), id, noLb(id, on) + ' 기다려요: ' + why + '. 풀리면 이어서 할게요.', pc, cur.test);
     /* 팀 카드에서 '하는 일'로 남지 않게 그 지시 기록을 닫는다(다시 시작하면 새로 열림) */
     if (cur.status === 'doing') await logAdd(env, [now, pc, cardOf(team), 'end', 'inbox-' + id, clean(noLb(id, on), 100), clean('기다림: ' + why, 100), null, null, cur.test ? 1 : 0], team);
-    return { ok: true, locked: false, wait: true, reason: why };
+    return { ok: true, locked: false, wait: true, reason: handTo ? teamLabel(handTo) + '이 같은 사이트를 하고 있어 그 팀에 넘김(' + why + ')' : why };
   }
+  /* [200] 이 팀이 이 사이트를 맡았다고 적어 둔다(새 지시가 같은 사이트면 이 팀이 먼저 받음) */
+  if (keys.length) { try { await affSet(env, keys, team, label, id, now); } catch (e) {} }
   /* 이미 잡고 있던 잠금은 이름·만료만 새로, 기다림 표시는 지운다 */
   if (keys.length) await env.DB.prepare("UPDATE agent_lock SET exp = ?1, label = ?2, files = ?3 WHERE inbox_id = ?4 AND kind = 'repo'").bind(now + LOCK_MS, label, files, id).run();
   await env.DB.prepare('UPDATE agent_inbox SET wait_on = NULL WHERE id = ?1 AND wait_on IS NOT NULL').bind(id).run();
@@ -2211,6 +2217,70 @@ async function turnPass(env, team, now) {
   const ks = Object.keys(TEAMS), next = ks[(ks.indexOf(team) + 1) % ks.length];
   await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('turn-claim', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(next, now).run();
 }
+/* [200] 같은 사이트는 같은 팀이(2026-12-22 대표님). 새 지시 글에 사이트 이름이 있고, 그 사이트를 한 팀이
+   지금 잡고 있거나(저장소 잠금) 최근 AFF_MS 안에 잡았으면(agent_tasks 'aff:repo:…' v={t,l,id}) 그 팀이 먼저 받는다.
+   다시 시작한 지시는 전에 맡던 팀이 먼저. 그 팀이 못 받는 때(꺼짐 45초·일시정지·3건 참·다른 컴퓨터)는 번갈아([196])대로. */
+const AFF_MS = 48 * 3600 * 1000;
+const SITE_ALIAS = {
+  allcarestudy: ['올케어스터디', '대시보드', '나의회사', '결정카드', '비서실장', '지시함'], studyonlive: ['스터디온라이브'], semogwa: ['세상의모든과외', '세모과'],
+  myclassup: ['우리동네과외'], 'king-study': ['공부끝판왕', 'kingstudy'], semoacademy: ['세상의모든학원'], classwawa: ['우리동네와와학원', '와와학원'],
+  hakwon1: ['스터디스쿨핏', '스쿨핏', 'studyschoolfit'], hakwon2: ['스터디클래스핏', '클래스핏', 'studyclassfit'], hakwon3: ['스터디코치핏', '코치핏', 'studycoachfit'],
+  allpaystore: ['올페이스토어', '올페이'], thecardpos: ['더카드포스'], danmalgi: ['단말기닷컴'], '24payshop': ['24페이'], '365posmall': ['365포스'],
+  primeposkorea: ['프라임포스', '프라임pos'], primecardkorea: ['프라임카드'], primepaykorea: ['프라임페이', '프라임pay'], primebizkorea: ['프라임비즈', '프라임biz'],
+  primeshopkorea: ['프라임샵', '프라임shop'], globaltalkup: ['글로벌톡업'], powerlandschool: ['우리아이회화'], powerlandprep: ['특목고회화'],
+  powerlandtest: ['자격증대비'], powerlandbiz: ['비즈니스회화'], onepickpos: ['원픽포스'], protutorfit: ['프로튜터핏'],
+  'sites-tools/youtube': ['유튜브'], 'sites-tools/insta': ['인스타']
+};
+function affNorm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[\s·.\-_]+/g, ''); }
+/* 지시 글에 나온 저장소들(잠금 키 모양 'repo:…'). 별명표 + 저장소 이름 + 잠글 때 적은 한글 이름표(3자 이상) */
+function affRepos(text, recs) {
+  const t = affNorm(text), out = [];
+  if (!t) return out;
+  Object.keys(SITE_ALIAS).forEach(function (r) {
+    const names = SITE_ALIAS[r].concat([r]);
+    if (names.some(function (n) { n = affNorm(n); return n.length >= 2 && t.indexOf(n) >= 0; })) out.push('repo:' + r);
+  });
+  (recs || []).forEach(function (x) { const n = affNorm(x.l); if (n.length >= 3 && t.indexOf(n) >= 0 && out.indexOf(x.k) < 0) out.push(x.k); });
+  return out;
+}
+async function affSet(env, keys, team, label, id, now) {
+  await env.DB.batch(keys.map(function (k) {
+    return env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind('aff:' + k, JSON.stringify({ t: team, l: label || '', id: id }), now);
+  }));
+}
+/* 지금 사이트별 맡은 팀: 잠금이 먼저, 없으면 최근 기록 */
+async function affLoad(env, now) {
+  const recs = [];
+  try {
+    const rs = ((await env.DB.prepare("SELECT k, v, ts FROM agent_tasks WHERE k LIKE 'aff:repo:%' AND ts > ?1").bind(now - AFF_MS).all()).results) || [];
+    rs.forEach(function (x) { let o = null; try { o = JSON.parse(x.v); } catch (e) {} if (o && TEAMS[o.t]) recs.push({ k: x.k.slice(4), t: o.t, l: o.l || '', ts: x.ts }); });
+  } catch (e) {}
+  const locks = (await lockList(env, now)).filter(function (l) { return l.kind === 'repo' && TEAMS[l.team]; });
+  return { recs: recs, locks: locks };
+}
+/* 이 지시를 먼저 받을 팀(없으면 null). 여러 팀이 섞이면 null(번갈아대로) */
+function affTeamOf(row, A) {
+  if (row.rs && row.team && TEAMS[row.team]) return row.team;
+  const ks = affRepos(row.text, A.recs.concat(A.locks.map(function (l) { return { k: l.k, l: l.label }; })));
+  if (!ks.length) return null;
+  const ts = [];
+  ks.forEach(function (k) {
+    const l = A.locks.find(function (x) { return keyHit(k, x.k); });
+    let t = l ? l.team : null;
+    if (!t) { const r = A.recs.filter(function (x) { return keyHit(k, x.k); }).sort(function (a, b) { return b.ts - a.ts; })[0]; t = r ? r.t : null; }
+    if (t && ts.indexOf(t) < 0) ts.push(t);
+  });
+  return ts.length === 1 ? ts[0] : null;
+}
+/* 그 팀이 지금 그 지시를 받을 수 있는지(turnBlocks 와 같은 기준) */
+async function teamCanTake(env, t, now, on, rowPcOnly) {
+  const cl = await env.DB.prepare('SELECT ts, pc FROM agent_tasks WHERE k = ?1').bind('tcl-' + t).first();
+  if (!cl || now - (cl.ts || 0) > TURN_ALIVE_MS) return false;
+  if (rowPcOnly && cl.pc && cl.pc !== rowPcOnly) return false;
+  if ((await ctlGet(env, t)).paused) return false;
+  if (on && (await progCount(env, t)) >= TEAM_MAX_PROG) return false;
+  return true;
+}
 async function claimNext(env, pc, now, team) {
   team = TEAMS[team] ? team : 'bonbu1';
   await ordEnsure(env);
@@ -2232,11 +2302,24 @@ async function claimNext(env, pc, now, team) {
       return r;
     };
     for (const x of ready) if (rowTeam(x) === team) { const r = await resume(x); if (r) return r; }
-    /* ② 대기(대표님이 바꾼 순서 ord → id) — [196] 새 지시는 두 팀이 번갈아(차례가 아닌 팀은 건너뜀) */
-    if (await turnBlocks(env, team, now, on, pc)) return null;
-    const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(pc) + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs, att', now: now })).row;
+    /* ② 대기(대표님이 바꾼 순서 ord → id) — [196] 새 지시는 두 팀이 번갈아(차례가 아닌 팀은 건너뜀)
+       [200] 단, 같은 사이트를 맡은 팀이 있으면 그 팀이 먼저(번갈아보다 앞). 그 팀이 못 받으면 번갈아대로 */
+    const cands = ((await env.DB.prepare("SELECT id, text, team, rs, pc_only FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(pc) + ORD_BY + ' LIMIT 10').all()).results) || [];
+    if (!cands.length) return null;
+    let A = null; try { A = await affLoad(env, now); } catch (e) { A = null; }
+    let blocked = null, pickId = null, byAff = false;
+    for (const c of cands) {
+      const a = A ? affTeamOf(c, A) : null;
+      if (a === team) { pickId = c.id; byAff = true; break; }
+      if (a && (await teamCanTake(env, a, now, on, c.pc_only || ''))) continue; /* 그 사이트 맡은 다른 팀 몫 */
+      if (blocked === null) blocked = await turnBlocks(env, team, now, on, pc);
+      if (blocked) continue; /* 차례가 아님 — 이 팀 몫(같은 사이트)이 뒤에 있는지만 더 본다 */
+      pickId = c.id; break;
+    }
+    if (!pickId) return null;
+    const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: 'SELECT ' + num(pickId), set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs, att', now: now })).row;
     if (r) {
-      try { await turnPass(env, team, now); } catch (e) {}
+      if (!byAff) { try { await turnPass(env, team, now); } catch (e) {} }
       /* 다시 시작한 지시는 글 앞에 안내를 붙여 넘긴다(채널 코드는 그대로) */
       if (r.rs) r.text = (on ? RESTART_NOTE_ON : RESTART_NOTE) + '\n' + r.text;
       delete r.rs;
