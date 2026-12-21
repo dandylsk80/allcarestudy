@@ -294,6 +294,8 @@ async function handleLog(request, env) {
     try { await schedWake(env, now); } catch (e) {}
     if (!ow.owner) return J({ ok: true, item: null, pc: pc, standby: 1, owner_pc: ow.owner_pc });
     if ((await ctlGet(env, team)).paused) return J({ ok: true, item: null, pc: pc, paused: 1 });
+    /* [196] 이 팀이 지금 가져가러 오고 있다는 표시(번갈아 받기에서 '받을 수 있는 팀' 판단) */
+    try { await hbPut(env, 'tcl-' + team, pc, now); } catch (e) {}
     const r = await claimNext(env, pc, now, team);
     return J({ ok: true, item: r || null, pc: pc });
   }
@@ -2177,6 +2179,25 @@ async function teamGone(env, team, now) {
   const r = await env.DB.prepare('SELECT ts FROM agent_tasks WHERE k = ?1').bind('thb-' + team).first();
   return !r || now - (r.ts || 0) > TEAM_GONE_MS;
 }
+/* [196] 새 지시 번갈아 받기(2026-12-22 대표님 B안). agent_tasks 'turn-claim' 의 v = 다음에 받을 팀.
+   차례가 아닌 팀은 새 지시(②)를 가져가지 않는다. 단, 차례인 팀이 받을 수 없으면 지금 팀이 받는다:
+   45초 넘게 가져가러 오지 않음(꺼짐·메모리 80%·채널 3건 참) / 일시정지 / 진행 중 3건 꽉 참.
+   막힘 풀린 지시(①·③)는 원래대로. 차례 기록이 없으면 먼저 온 팀이 받고 다음 차례를 넘긴다. */
+const TURN_ALIVE_MS = 45 * 1000;
+async function turnBlocks(env, team, now, on) {
+  const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'turn-claim'").first();
+  const t = r && TEAMS[r.v] ? r.v : null;
+  if (!t || t === team) return false;
+  const cl = await env.DB.prepare('SELECT ts FROM agent_tasks WHERE k = ?1').bind('tcl-' + t).first();
+  if (!cl || now - (cl.ts || 0) > TURN_ALIVE_MS) return false;
+  if ((await ctlGet(env, t)).paused) return false;
+  if (on && (await progCount(env, t)) >= TEAM_MAX_PROG) return false;
+  return true;
+}
+async function turnPass(env, team, now) {
+  const ks = Object.keys(TEAMS), next = ks[(ks.indexOf(team) + 1) % ks.length];
+  await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('turn-claim', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(next, now).run();
+}
 async function claimNext(env, pc, now, team) {
   team = TEAMS[team] ? team : 'bonbu1';
   await ordEnsure(env);
@@ -2198,9 +2219,11 @@ async function claimNext(env, pc, now, team) {
       return r;
     };
     for (const x of ready) if (rowTeam(x) === team) { const r = await resume(x); if (r) return r; }
-    /* ② 대기(대표님이 바꾼 순서 ord → id) */
+    /* ② 대기(대표님이 바꾼 순서 ord → id) — [196] 새 지시는 두 팀이 번갈아(차례가 아닌 팀은 건너뜀) */
+    if (await turnBlocks(env, team, now, on)) return null;
     const r = (await itemSet(env, null, 'taken', 'claim', { on: on, claim: true, team: team, from: ['sent'], pick: "SELECT id FROM agent_inbox WHERE status = 'sent' " + (on ? 'AND COALESCE(later, 0) = 0 ' : '') + pcOnlySql(pc) + ORD_BY + ' LIMIT 1', set: { pc: pc, taken_ts: now, team: team }, ret: 'id, text, ts, test, rs, att', now: now })).row;
     if (r) {
+      try { await turnPass(env, team, now); } catch (e) {}
       /* 다시 시작한 지시는 글 앞에 안내를 붙여 넘긴다(채널 코드는 그대로) */
       if (r.rs) r.text = (on ? RESTART_NOTE_ON : RESTART_NOTE) + '\n' + r.text;
       delete r.rs;
