@@ -5451,21 +5451,48 @@ function secOpen(){
   SEC_OPEN=true;var p=document.getElementById('secPanel'),fb=document.getElementById('secFab');
   p.hidden=false;document.getElementById('secBg').hidden=false;fb.setAttribute('aria-expanded','true');
   var box=document.getElementById('secBr');box.textContent='';box.appendChild(el('div','sec-empty','브리핑을 만드는 중입니다'));
-  document.getElementById('secFt').textContent='';document.getElementById('secIn').scrollTop=0;document.getElementById('secX').focus();
+  /* [181] 열면 맨 아래(최근 대화)부터. 브리핑은 위로 올리면 보인다 */
+  document.getElementById('secFt').textContent='';SEC_UP=false;secVV();secBottom(false);document.getElementById('secX').focus();
   var my=++SEC_REQ;
   scPoll(0);
-  post({pw:PW,op:'brief'}).then(function(d){if(my!==SEC_REQ||!SEC_OPEN)return;if(d&&d.ok&&d.brief)secRender(d.brief);else{box.textContent='';box.appendChild(el('div','sec-note','브리핑을 만들지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));}})
-    .catch(function(){if(my!==SEC_REQ)return;box.textContent='';box.appendChild(el('div','sec-note','서버에 연결하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));});
+  /* 브리핑이 늦게 채워져 위쪽 높이가 바뀌면 다시 맨 아래로 — 그 사이 대표님이 위로 올려 읽고 있으면 그대로 둔다 */
+  var late=function(){if(my===SEC_REQ&&SEC_OPEN&&!SEC_UP)secBottom(false);};
+  post({pw:PW,op:'brief'}).then(function(d){if(my!==SEC_REQ||!SEC_OPEN)return;if(d&&d.ok&&d.brief)secRender(d.brief);else{box.textContent='';box.appendChild(el('div','sec-note','브리핑을 만들지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));}late();})
+    .catch(function(){if(my!==SEC_REQ)return;box.textContent='';box.appendChild(el('div','sec-note','서버에 연결하지 못했습니다. 잠시 뒤 다시 눌러 주세요.'));late();});
 }
 function secClose(back){
-  if(!SEC_OPEN)return;SEC_OPEN=false;clearTimeout(SC_T);
+  if(!SEC_OPEN)return;SEC_OPEN=false;clearTimeout(SC_T);secVV();
   document.getElementById('secPanel').hidden=true;document.getElementById('secBg').hidden=true;
   var fb=document.getElementById('secFab');fb.setAttribute('aria-expanded','false');if(back!==false)fb.focus();
 }
 /* 비서실장에게 묻기(지시 #94 [123]): 서버(op ask)가 작업목록·지시 기록으로 바로 답한다. 대화는 이 창 안에만(본부팀 보고에 안 씀).
    글자는 전부 textContent 로 넣는다. 모르는 질문이면 말풍선에 data-unknown — [124] "비서실장에게 넘기기" 버튼 자리 */
 var SQ_BUSY=false,SQ_MAX=200;
-function sqScroll(n){var box=document.getElementById('secIn');if(!n||!box)return;box.scrollTop=Math.max(0,n.offsetTop-8);}
+/* [181] 대화 칸 맨 아래로. 그린 직후엔 높이(사진·글꼴·브리핑)가 늦게 잡힐 수 있어 다음 그림 때와 0.12초 뒤 한 번씩 더 내린다.
+   SEC_UP: 대표님이 직접 위로 올려 읽는 중(휠·터치·키·스크롤바로 움직였을 때만 판단 — 자동 스크롤은 안 셈) */
+var SEC_UP=false,SEC_UT=0;
+function secBottom(smooth){
+  var box=document.getElementById('secIn');if(!box)return;
+  var rm=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var go=function(){if(!SEC_OPEN)return;var top=box.scrollHeight;if(smooth&&!rm&&box.scrollTo)box.scrollTo({top:top,behavior:'smooth'});else box.scrollTop=top;SEC_UP=false;};
+  go();if(window.requestAnimationFrame)requestAnimationFrame(go);setTimeout(go,120);
+}
+function sqScroll(){secBottom(true);}
+(function(){var box=document.getElementById('secIn');
+  var mark=function(){SEC_UT=Date.now();};
+  ['wheel','touchstart','touchmove','pointerdown','keydown'].forEach(function(t){box.addEventListener(t,mark,{passive:true});});
+  box.addEventListener('scroll',function(){if(Date.now()-SEC_UT>1200)return;SEC_UP=box.scrollHeight-box.scrollTop-box.clientHeight>40;},{passive:true});
+})();
+/* [181] 휴대폰 키보드: 화면에 보이는 높이(visualViewport)가 줄면 창을 키보드 위로 올리고 높이를 맞춘 뒤, 읽는 중이 아니면 맨 아래로 */
+function secVV(){
+  var p=document.getElementById('secPanel'),vv=window.visualViewport;if(!p)return;
+  var kb=vv?Math.round(window.innerHeight-vv.height-vv.offsetTop):0;
+  if(!SEC_OPEN||!vv||window.innerWidth>600||kb<60){p.style.bottom='';p.style.maxHeight='';return;}
+  p.style.bottom=kb+'px';p.style.maxHeight=Math.max(240,Math.round(vv.height-8))+'px';
+  if(!SEC_UP)secBottom(false);
+}
+if(window.visualViewport){visualViewport.addEventListener('resize',secVV);visualViewport.addEventListener('scroll',secVV);}
+document.getElementById('secQ').addEventListener('focus',function(){if(SEC_OPEN&&!SEC_UP)setTimeout(function(){if(!SEC_UP)secBottom(false);},350);});
 function sqKeep(){var qa=document.getElementById('secQa'),n=qa.children.length;for(var i=0;i<qa.children.length&&n>40;){var c=qa.children[i];if(c.getAttribute('data-sid')){i++;continue;}qa.removeChild(c);n--;}}
 function sqSec(){var w=el('div','sq sq-sec'),b=el('div','sq-b'),h=el('div','sq-hd'),f=el('span','sq-face');f.appendChild(secFace());h.appendChild(f);h.appendChild(el('b','sq-who','비서실장'));b.appendChild(h);w.appendChild(b);return {w:w,b:b};}
 function sqMe(t,meta){var w=el('div','sq sq-me'),h=el('div','sq-hm');h.appendChild(el('span','sq-av','대'));h.appendChild(document.createTextNode('대표님'+(meta?' · '+meta:'')));w.appendChild(h);w.appendChild(el('div','sq-b',t));return w;}
@@ -5528,9 +5555,9 @@ function scApply(d,focusId){
     if(o&&o.parentNode)o.parentNode.replaceChild(n,o);else qa.appendChild(n);
     SC_EL[x.id]=n;SC_SIG[x.id]=sig;last=n;
   });
-  /* 처음 열 때는 브리핑부터 보이되, 30분 안에 오간 대화가 있으면 마지막 대화로 내린다 */
-  var rs=d.rows||[],lt=rs.length?rs[rs.length-1]:null;
-  if(focusId&&SC_EL[focusId])sqScroll(SC_EL[focusId]);else if(last&&SC_SEEN)sqScroll(last);else if(!SC_SEEN&&lt&&SC_EL[lt.id]&&Date.now()-lt.ts<30*60000)sqScroll(SC_EL[lt.id]);
+  /* [181] 새 글이 붙거나 답이 채워지면(줄이 바뀌면) 늘 맨 아래로. 대표님이 보낸 글(focusId)도 맨 아래로.
+     바뀐 줄이 없는 2초 읽기는 스크롤을 건드리지 않는다(위로 올려 읽는 중이면 그대로). 처음 그릴 때는 부드럽게 말고 바로 */
+  if(last||(focusId&&SC_EL[focusId]))secBottom(SC_SEEN);
   SC_SEEN=true;
 }
 var SC_SEEN=false;
