@@ -160,6 +160,7 @@ const INBOX_MAX_TEXT = 500, INBOX_MAX_OPEN = 20;
 const KEEP_ROWS = 3000;
 const BUSY_MS = 3 * 60 * 1000; // 도구 신호가 3분 안에 있었으면 '일하는 중'
 const ONLINE_MS = 60 * 1000; // 채널 세션이 1분 안에 왔으면 '켜짐'
+const ANS_HANDOFF_MS = 10 * 60 * 1000; // [208] 결정 답을 맡은 컴퓨터가 이만큼 꺼져 있으면 켜진 같은 팀이 이어받음
 /* [165] 팀별 사용량: 컴퓨터마다 sites-tools/agentlog/usage-push.mjs 가 30분마다 ev 'usage' 로 최근 8일(한국 날짜)의 팀별 [토큰, 환산 달러]를 올린다.
    agent_tasks 에 컴퓨터별 최신 1행(k 'usage-<pc>')만 둔다. 화면에는 두 컴퓨터를 더해 오늘·최근 7일(오늘 포함)로 보여 준다.
    달러는 ccusage 가격표로 환산한 값(구독이라 실제 청구가 아님). 'etc' = 팀으로 나누지 못한 기록(전체 - 팀 합) */
@@ -499,10 +500,20 @@ async function handleLog(request, env) {
   }
   /* 결정 답 가져가기 — 이 컴퓨터가 맡았던 지시의 답 중 아직 안 넘긴 것 1건 */
   /* [128] 컴퓨터와 팀이 모두 맞는 것만(다른 팀 결정 답이 섞이지 않게) */
+  /* 2026-12-22 [208] 답을 맡은 컴퓨터가 꺼져 있으면(hb-<pc> 가 10분 넘게 없음) 켜진 같은 팀이 이어받는다(pc 를 이 컴퓨터로 옮김).
+     사무실 컴 본부2팀이 맡은 [205] 의 답이 사무실 컴이 꺼져 1시간 넘게 아무에게도 안 넘어간 일 */
   if (b.ev === 'answers-claim') {
     await ordEnsure(env);
-    const r = await env.DB.prepare("UPDATE agent_inbox SET answer_sent = 1 WHERE id = (SELECT id FROM agent_inbox WHERE pc = ?1 AND COALESCE(team, 'bonbu1') = ?2 AND status = 'answered' AND answer_sent = 0 ORDER BY answer_ts LIMIT 1) AND answer_sent = 0 RETURNING id, text, decide_json, answer, answer_note, result, test")
-      .bind(pc, teamOf(b)).first();
+    const team = teamOf(b);
+    const c = await env.DB.prepare("SELECT id, pc FROM agent_inbox WHERE COALESCE(team, 'bonbu1') = ?2 AND status = 'answered' AND answer_sent = 0 AND (pc = ?1 OR (COALESCE(pc_only, '') IN ('', ?1) AND NOT EXISTS (SELECT 1 FROM agent_tasks h WHERE h.k = 'hb-' || agent_inbox.pc AND h.ts >= ?3))) ORDER BY (pc = ?1) DESC, answer_ts LIMIT 1")
+      .bind(pc, team, now - ANS_HANDOFF_MS).first();
+    if (!c) return J({ ok: true, item: null, pc: pc });
+    const r = await env.DB.prepare('UPDATE agent_inbox SET answer_sent = 1, pc = ?2, steps = CASE WHEN pc = ?2 THEN steps ELSE NULL END WHERE id = ?1 AND answer_sent = 0 AND status = ?3 RETURNING id, text, decide_json, answer, answer_note, result, test')
+      .bind(c.id, pc, 'answered').first();
+    if (r && c.pc && c.pc !== pc) {
+      try { await chatAdd(env, cardOf(team), c.id, (PC_LABEL[c.pc] || c.pc) + '이 꺼져 있어 ' + (PC_LABEL[pc] || pc) + ' ' + teamLabel(team) + '이 대표님 답을 이어받았어요.', pc, r.test ? 1 : 0); } catch (e) {}
+      try { await lvBump(env); } catch (e) {}
+    }
     return J({ ok: true, item: r || null, pc: pc });
   }
   /* 본부팀 보고 한 줄(채널 도구 inbox_say) */
@@ -2573,7 +2584,7 @@ async function hbPut(env, k, pc, now) {
 /* [154] 팀 주인 컴퓨터(한 번에 한 곳만). thb-팀 의 pc 가 주인이다.
    - 주인이 나면 10초 간격으로 시각만 새로(hbPut 과 같음). 주인이 없거나 다른 컴퓨터 신호가 3분(OWNER_MS) 넘게 끊겼으면 내가 주인이 된다.
    - 한 문장 UPSERT 의 WHERE 로 정하므로 두 컴퓨터가 동시에 와도 한쪽만 주인. 대기 컴퓨터는 thb 를 덮지 않고 tsb-팀-pc 에만 남긴다.
-   - 이미 진행 중인 지시는 그 지시의 pc 가 그대로 맡는다(가져가기만 막고, 넘겨주지 않음). 결정 답도 지시를 맡은 컴퓨터로만 간다(answers-claim 이 pc 로 거름). */
+   - 이미 진행 중인 지시는 그 지시의 pc 가 그대로 맡는다(가져가기만 막고, 넘겨주지 않음). 결정 답도 지시를 맡은 컴퓨터로 간다(answers-claim 이 pc 로 거름, [208] 그 컴퓨터가 10분 넘게 꺼져 있으면 켜진 같은 팀이 이어받음). */
 const OWNER_MS = 3 * 60 * 1000;
 /* 주인 컴퓨터 규칙을 쓰는 팀(대표님 A안: 본부2팀만). 본부1팀은 예전처럼 두 컴퓨터가 함께 가져간다 */
 const SINGLE_PC_TEAMS = ['bonbu2'];
