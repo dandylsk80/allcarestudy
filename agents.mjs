@@ -3258,6 +3258,127 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   if (cache) await cache.put(ck, new Response(buf, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=2592000' } })).catch(function () {});
   return new Response(buf, { headers: Object.assign({ 'X-Tts': 'azure' }, hd) });
 }
+/* ===================== [225] claude.ai 채팅 연결 입구 도우미 ===================== */
+const LINK_TAG = '[채팅에서 넣음] ';
+const LINK_PW_MAX = 5, LINK_PW_WIN = 15 * 60000, LINK_PW_LOCK = 30 * 60000;
+/* 전화번호·메일 가리기: 010-1234-5678 → 010-****-5678, 01012345678 → 010****5678, 메일 → a***@도메인 */
+function linkMask(s) {
+  return String(s)
+    .replace(/(^|[^0-9])(0\d{1,3})([-.\s]?)(\d{3,4})([-.\s]?)(\d{4})(?![0-9])/g, function (m, a, p1, d1, mid, d2, last) { return a + p1 + d1 + '*'.repeat(mid.length) + d2 + last; })
+    .replace(/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, '$1***@$2');
+}
+function linkMaskDeep(v) {
+  if (typeof v === 'string') return linkMask(v);
+  if (Array.isArray(v)) return v.map(linkMaskDeep);
+  if (v && typeof v === 'object') { const o = {}; Object.keys(v).forEach(function (k) { o[k] = linkMaskDeep(v[k]); }); return o; }
+  return v;
+}
+async function linkPwCheck(env, pw) {
+  const now = Date.now();
+  const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'link-pw'").first();
+  let st = { n: 0, since: 0, lock: 0 }; if (r && r.v) { try { st = Object.assign(st, JSON.parse(r.v)); } catch (e) {} }
+  const put = function (o) { return env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('link-pw', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(JSON.stringify(o), now).run(); };
+  if (st.lock && now < st.lock) return { ok: false, locked: true, error: '비밀번호를 여러 번 틀려 ' + Math.ceil((st.lock - now) / 60000) + '분 동안 잠겼어요' };
+  const pwd = (env && env.DASH_PW) || '';
+  if (pwd && typeof pw === 'string' && pw && same(pw, pwd)) { await put({ n: 0, since: 0, lock: 0 }); return { ok: true }; }
+  if (!st.since || now - st.since > LINK_PW_WIN) st = { n: 0, since: now, lock: 0 };
+  st.n++;
+  if (st.n >= LINK_PW_MAX) { st.lock = now + LINK_PW_LOCK; try { await tgText(env, '⚠️ claude.ai 채팅 연결: 비밀번호가 ' + st.n + '번 틀려 30분 잠갔어요. 대표님이 아니라면 대시보드 비밀번호를 바꿔 주세요.'); } catch (e) {} }
+  await put(st);
+  return { ok: false, error: '비밀번호가 맞지 않아요' };
+}
+async function linkOp(env, b) {
+  b = b || {};
+  if (!env.DB) return { ok: false, error: 'no DB' };
+  const op = String(b.op || ''), now = Date.now();
+  if (op === 'pw') return await linkPwCheck(env, b.pw);
+  if (op === 'notify') { /* 새 연결이 끝났을 때 텔레그램 한 줄(글은 서버가 정함) */ try { await tgText(env, '🔗 claude.ai 채팅이 나의 회사에 새로 연결됐어요(' + kstDay(now) + ' ' + new Date(now + 9 * 3600000).toISOString().slice(11, 16) + '). 대표님이 한 게 아니면 대시보드 비밀번호를 바꿔 주세요.'); } catch (e) {} return { ok: true }; }
+  /* ── 읽기 ── */
+  if (op === 'tasks') {
+    const d = await agentsData(env);
+    const st = String(b.status || '');
+    let list = (d.list || []).filter(function (x) { return !x.test; });
+    if (st) list = list.filter(function (x) { return x.k === st; });
+    return linkMaskDeep({ ok: true, items: list.slice(0, 120).map(function (x) { return { no: x.id, title: x.title, state: x.label, k: x.k, team: x.team_label, owner: x.owner_label, turn: x.q || null, later: !!x.later, start: x.start, result: x.result, why: x.why, steps: x.steps, body: (x.body || '').slice(0, 600), answer: x.answer || '', ts: x.ts, done_ts: x.done_ts }; }) });
+  }
+  if (op === 'teams') {
+    const d = await agentsData(env);
+    const ctl = {}; for (const t of Object.keys(TEAMS)) { try { ctl[t] = await ctlGet(env, t); } catch (e) {} }
+    return linkMaskDeep({ ok: true, cards: (d.cards || []).map(function (c) { return { team: c.label, working: !!c.working, doing: c.title, last_result: c.result, since: c.since, last_ts: c.last_ts, pc: c.pc, progress: c.prog || null }; }), online: d.online || null, ctl: ctl });
+  }
+  if (op === 'reports') {
+    const rows = (await chatRows(env, num(b.after))).filter(function (x) { return !x.test; });
+    const no = num(b.no);
+    const sel = (no ? rows.filter(function (x) { return x.inbox_id === no; }) : rows).slice(-Math.min(100, num(b.limit) || 40));
+    return linkMaskDeep({ ok: true, reports: sel.map(function (x) { return { id: x.id, ts: x.ts, who: x.who, no: x.inbox_id, text: x.text, pc: x.pc }; }) });
+  }
+  if (op === 'decisions') {
+    const list = (await decisionList(env)).filter(function (x) { return !x.test && !x.answered; });
+    const out = [];
+    for (const x of list) {
+      let what = [], opts = x.options || [];
+      if (x.kind === 'i') { const r = await env.DB.prepare('SELECT decide_json FROM agent_inbox WHERE id = ?1').bind(x.id).first(); try { const dj = JSON.parse((r && r.decide_json) || '{}'); what = dj.what || []; opts = (dj.options || []).map(function (o) { return { key: o.key, title: o.title, desc: o.desc || '', rec: !!o.rec }; }); } catch (e) {} }
+      out.push({ no: x.id || x.n, target: x.target, title: x.title, what: what, options: opts, note: '시안 사진은 나의 회사 화면에서 보세요' });
+    }
+    return linkMaskDeep({ ok: true, decisions: out });
+  }
+  if (op === 'secretary') {
+    if (!(await secEnsure(env))) return { ok: true, rows: [] };
+    const rs = await env.DB.prepare('SELECT * FROM (SELECT id, ts, src, text, status, answer, answer_ts FROM agent_sec WHERE ts > ?1 AND COALESCE(test, 0) = 0 ORDER BY id DESC LIMIT 30) ORDER BY id').bind(now - 7 * 86400000).all();
+    const hb = await secLastHb(env);
+    return linkMaskDeep({ ok: true, online: now - hb < SEC_ON_MS, rows: ((rs && rs.results) || []).map(function (x) { return { id: x.id, ts: x.ts, from: x.src === 'tg' ? '텔레그램' : x.src === 'chat' ? '채팅' : '화면', said: x.text, state: x.status, answer: x.answer || '', answer_ts: x.answer_ts }; }) });
+  }
+  if (op === 'numbers') {
+    if (!SEC_STATS) return { ok: false, error: '숫자 조회를 아직 못 합니다' };
+    return linkMaskDeep(Object.assign({ ok: true }, await SEC_STATS(env)));
+  }
+  /* ── 쓰기 ── */
+  if (op === 'add') {
+    let text = askNorm(b.text);
+    if (!text) return { ok: false, error: '지시가 비어 있습니다' };
+    text = LINK_TAG + text;
+    if (text.length > INBOX_MAX_TEXT) return { ok: false, error: '지시는 ' + (INBOX_MAX_TEXT - LINK_TAG.length) + '자까지예요' };
+    const dup = await env.DB.prepare('SELECT id FROM agent_inbox WHERE text = ?1 AND ts > ?2 LIMIT 1').bind(text, now - 600000).first();
+    if (dup) return { ok: true, id: dup.id, dup: true, note: '10분 안에 같은 지시가 이미 들어가 있어 한 번만 넣었어요' };
+    const r = await inboxInsert(env, text, 0);
+    if (r.ok && r.id) { try { await chatAdd(env, 'me', r.id, text, '', 0); } catch (e) {} }
+    return r.ok ? { ok: true, id: r.id } : r;
+  }
+  if (op === 'move') return await inboxMove(env, b.id, String(b.where || ''));
+  if (op === 'stop') {
+    const team = String(b.team || '');
+    if (team !== 'bonbu1' && team !== 'bonbu2') return { ok: false, error: '멈출 팀은 본부1팀(bonbu1)·본부2팀(bonbu2)만 됩니다' };
+    if (!TEAMS[team]) return { ok: false, error: '팀 이름이 맞지 않습니다' };
+    const r = await ctlSet(env, team, 'stop', 'me');
+    try { await chatAdd(env, 'me', null, LINK_TAG + (TEAMS[team].label || team) + ' 즉시 멈춤', '', 0); } catch (e) {}
+    return { ok: !!r.ok, team: team, stopped: r.stopped == null ? null : r.stopped, error: r.error };
+  }
+  if (op === 'answer') {
+    const id = num(b.id), note0 = cleanLines(b.note, ANS_NOTE_MAX - LINK_TAG.length, 80);
+    const cur = id ? await env.DB.prepare('SELECT status, decide_json, answer FROM agent_inbox WHERE id = ?1').bind(id).first() : null;
+    if (!cur || cur.status !== 'decide') return { ok: false, error: '결정을 기다리는 지시가 아닙니다' };
+    let keys = []; try { keys = (JSON.parse(cur.decide_json || '{}').options || []).map(function (o) { return o.key; }); } catch (e) {}
+    let choice = String(b.choice || '');
+    if (choice === '의견') choice = '';
+    if (!choice && !note0) return { ok: false, error: '의견을 적어 주세요' };
+    if (choice && choice !== '보류' && keys.indexOf(choice) < 0) return { ok: false, error: '선택지가 맞지 않습니다(있는 선택지: ' + keys.join('·') + ')' };
+    if (!choice) choice = '의견';
+    const note = LINK_TAG + note0;
+    const r = (await itemSet(env, id, 'answered', 'web', { from: ['decide'], set: { answer: choice, answer_note: note, answer_ts: now, answer_sent: 0 } })).row;
+    if (!r) return { ok: false, error: '이미 답했습니다' };
+    await chatAdd(env, 'me', id, LINK_TAG + '결정: ' + ansSaid(choice) + (note0 ? ' — ' + (note0.length > 400 ? note0.slice(0, 399) + '…' : note0) : ''), '', 0);
+    return { ok: true, id: id, choice: choice };
+  }
+  if (op === 'sec') {
+    const text = askNorm(b.text);
+    if (!text) return { ok: false, error: '할 말을 적어 주세요' };
+    if (text.length > SEC_MAX_TEXT) return { ok: false, error: SEC_MAX_TEXT + '자까지 보낼 수 있습니다' };
+    /* 출처 'chat' — 비서실장은 대답만 하고, 버튼을 대신 누르는 권한(secAuth: web·tg 만)은 없다 */
+    const r = await secAdd(env, 'chat', text, null, 0);
+    return r.ok ? { ok: true, id: r.id, online: !!r.online } : r;
+  }
+  return { ok: false, error: '허용되지 않은 동작입니다' };
+}
 export async function agentsRoute(request, env, path) {
   if (path === '/api/agentlog' && request.method === 'POST') {
     try { return await handleLog(request, env); } catch (e) { return J({ ok: false, error: 'server' }, 500); }
@@ -3278,6 +3399,14 @@ export async function agentsRoute(request, env, path) {
       await secAdd(env, 'tg', text, num(u.update_id), 0);
       return J({ ok: true });
     } catch (e) { return J({ ok: true }); }
+  }
+  /* [225] claude.ai 채팅 연결(커넥터) 전용 입구 — 새 워커(allcare-mcp)가 서비스 바인딩으로만 부른다.
+     잠금: ① 밖(인터넷)에서 온 요청은 거절(서비스 바인딩 요청에는 CF-Connecting-IP 가 없음) ② 전용 열쇠 LINK_KEY ③ 허용 동작만.
+     읽기 6(목록·팀·보고·결정·비서실장 대화·요약 숫자, 전화번호·메일 가림) + 쓰기 5(지시 넣기·순서·멈춤·결정 답·비서실장에게 말) + 로그인 확인(pw).
+     그 밖의 동작(빼기·날짜·재시작·파일·코드·배포·DB)은 없다. 채팅에서 넣은 것은 "[채팅에서 넣음]" 표시 */
+  if (path === '/dashboard/company/link') {
+    if (request.method !== 'POST' || request.headers.get('CF-Connecting-IP') || !env.LINK_KEY || !same(request.headers.get('X-Link-Key') || '', env.LINK_KEY)) return new Response('Not found', { status: 404 });
+    try { return J(await linkOp(env, await request.json())); } catch (e) { return J({ ok: false, error: 'server' }, 500); }
   }
   if (path === '/api/agents' && request.method === 'POST') {
     try {
