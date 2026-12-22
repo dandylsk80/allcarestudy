@@ -3273,11 +3273,12 @@ const LINK_TAG = '[채팅에서 넣음] ';
 const LINK_PW_MAX = 5, LINK_PW_WIN = 15 * 60000, LINK_PW_LOCK = 30 * 60000;
 /* 전화번호·메일 가리기: 010-1234-5678 → 010-****-5678, 01012345678 → 010****5678, 메일 → a***@도메인 */
 function linkMask(s) {
-  /* 0 또는 +82 로 시작하고 숫자 9~13개인 묶음(띄어쓰기·줄표·점·괄호 섞여도)은 앞 3자리·끝 4자리만 남기고 가린다 */
+  /* ① 모양이 바른 번호를 하나씩 먼저(가운데 자리 가림) ② 남은 0·+82 로 시작하는 숫자 묶음(9자리 넘으면)은 앞 3·끝 4자리만 남김 */
   return String(s)
-    .replace(/(?<![\d])(?:\+\s*82|\(?0)[\d\s().\-]{6,24}\d(?![\d])/g, function (m) {
+    .replace(/(?<!\d)((?:\+\s*82[-.\s]*\(?0?\)?[-.\s]*|\(?0)\d{1,3}?\)?[-.\s]*)(\d{3,4})([-.\s]*)(\d{4})(?!\d)/g, function (m, p, mid, sep, last) { return p + '*'.repeat(mid.length) + sep + last; })
+    .replace(/(?<!\d)(?:\+\s*82|\(?0)[\d\s().\-]{6,24}\d(?!\d)/g, function (m) {
       const d = m.replace(/\D/g, '').length;
-      if (d < 9 || d > 13) return m;
+      if (d < 9) return m;
       let seen = 0;
       return m.replace(/\d/g, function (c) { seen++; return seen <= 3 || seen > d - 4 ? c : '*'; });
     })
