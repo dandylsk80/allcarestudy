@@ -3279,7 +3279,7 @@ function linkMask(s) {
      구분은 -·–·—·.·띄어쓰기·가운뎃점·빗금·물결, 시각(01:05) 바로 뒤 숫자·날짜(2026-12-23)가 든 묶음은 건드리지 않는다 */
   return String(s)
     .replace(/(?<!\d)(?<!\d:)((?:(?:\+|00)?\s*82[-–—.\s·/~]*\(?0?\)?[-–—.\s·/~]*|\(?0)\d{1,3}?\)?[-–—.\s·/~]*)(\d{3,4})([-–—.\s·/~]*)(\d{4})(?!\d)/g, function (m, p, mid, sep, last) { return p + '*'.repeat(mid.length) + sep + last; })
-    .replace(/(?<!\d)(?<!\d:)(?:(?:\+|00)?\s*82|\(?0)[\d\s().\-–—·/~]{6,24}\d(?!\d)/g, function (m) {
+    .replace(/(?<!\d)(?<!\d:)(?:(?:\+|00)?\s*82|\(?0)[\d\s().\-–—]{6,24}\d(?!\d)/g, function (m) {
       if (/\d{4}-\d{2}-\d{2}/.test(m)) return m;
       const d = m.replace(/\D/g, '').length;
       if (d < 9) return m;
