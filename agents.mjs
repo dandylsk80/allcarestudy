@@ -3261,22 +3261,25 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   return new Response(buf, { headers: Object.assign({ 'X-Tts': 'azure' }, hd) });
 }
 /* ===================== [225] claude.ai 채팅 연결 입구 도우미 ===================== */
-/* 비서실장이 가져간(답 전) 말 가운데 15분 안 것이 채팅 출처뿐인지 */
+/* 비서실장이 바꾸는 일을 하려는 때, 15분 안에 대표님 쪽에서 마지막으로 들어온 말이 claude.ai 채팅 출처면 막는다
+   (답했는지·기본 답이 나갔는지와 상관없이 — 검수 [225] 재검수: 답하면 status 가 done 으로 바뀌어 taken 만 보면 풀렸음) */
 async function secChatOnly(env, now) {
   try {
     if (!(await secEnsure(env))) return false;
-    const r = await env.DB.prepare("SELECT SUM(CASE WHEN src = 'chat' THEN 1 ELSE 0 END) c, SUM(CASE WHEN src != 'chat' THEN 1 ELSE 0 END) o FROM agent_sec WHERE status = 'taken' AND COALESCE(taken_ts, ts) > ?1").bind(now - 15 * 60000).first();
-    return !!(r && r.c > 0 && !(r.o > 0));
+    const r = await env.DB.prepare('SELECT src FROM agent_sec WHERE ts > ?1 ORDER BY id DESC LIMIT 1').bind(now - 15 * 60000).first();
+    return !!(r && r.src === 'chat');
   } catch (e) { return false; }
 }
 const LINK_TAG = '[채팅에서 넣음] ';
 const LINK_PW_MAX = 5, LINK_PW_WIN = 15 * 60000, LINK_PW_LOCK = 30 * 60000;
 /* 전화번호·메일 가리기: 010-1234-5678 → 010-****-5678, 01012345678 → 010****5678, 메일 → a***@도메인 */
 function linkMask(s) {
-  /* ① 모양이 바른 번호를 하나씩 먼저(가운데 자리 가림) ② 남은 0·+82 로 시작하는 숫자 묶음(9자리 넘으면)은 앞 3·끝 4자리만 남김 */
+  /* ① 모양이 바른 번호를 하나씩 먼저(가운데 자리 가림) ② 남은 0·+82 로 시작하는 숫자 묶음(9자리 넘으면)은 앞 3·끝 4자리만 남김.
+     줄표는 -·–·— 모두, 시각(01:05) 뒤 숫자·날짜(2026-12-23)가 든 묶음은 건드리지 않는다 */
   return String(s)
-    .replace(/(?<!\d)((?:\+\s*82[-.\s]*\(?0?\)?[-.\s]*|\(?0)\d{1,3}?\)?[-.\s]*)(\d{3,4})([-.\s]*)(\d{4})(?!\d)/g, function (m, p, mid, sep, last) { return p + '*'.repeat(mid.length) + sep + last; })
-    .replace(/(?<!\d)(?:\+\s*82|\(?0)[\d\s().\-]{6,24}\d(?!\d)/g, function (m) {
+    .replace(/(?<![\d:])((?:\+?\s*82[-–—.\s]*\(?0?\)?[-–—.\s]*|\(?0)\d{1,3}?\)?[-–—.\s]*)(\d{3,4})([-–—.\s]*)(\d{4})(?!\d)/g, function (m, p, mid, sep, last) { return p + '*'.repeat(mid.length) + sep + last; })
+    .replace(/(?<![\d:])(?:\+?\s*82|\(?0)[\d\s().\-–—]{6,24}\d(?!\d)/g, function (m) {
+      if (/\d{4}-\d{2}-\d{2}/.test(m)) return m;
       const d = m.replace(/\D/g, '').length;
       if (d < 9) return m;
       let seen = 0;
