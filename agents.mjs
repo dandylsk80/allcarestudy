@@ -404,7 +404,7 @@ async function handleLog(request, env) {
   }
   if (b.ev === 'sec-state') return J(await secState(env, now));
   /* [225] 비서실장이 지금 들고 있는 말이 claude.ai 채팅에서 온 것뿐이면 바꾸는 일(멈춤·순서·다시 시작)은 막는다(채팅은 대답만) */
-  if ((b.ev === 'ctl-set' || b.ev === 'move' || b.ev === 'restart') && (await secChatOnly(env, now))) return J({ ok: false, error: '채팅 연결로 온 말로는 바꿀 수 없어요. 나의 회사 화면이나 텔레그램으로 말씀해 주세요' });
+  if ((b.ev === 'ctl-set' || b.ev === 'move' || b.ev === 'restart') && (await secChatOnly(env, now))) return J({ ok: false, error: 'claude.ai 채팅으로 온 말이 있어 15분 동안 비서실장은 멈춤·순서·다시 시작을 못 해요. 급하면 나의 회사 화면 버튼을 눌러 주세요' });
   if (b.ev === 'ctl-set') {
     const team = teamOf(b);
     return J(await ctlSet(env, team, String(b.action || ''), 'secretary'));
@@ -3275,11 +3275,11 @@ const LINK_TAG = '[채팅에서 넣음] ';
 const LINK_PW_MAX = 5, LINK_PW_WIN = 15 * 60000, LINK_PW_LOCK = 30 * 60000;
 /* 전화번호·메일 가리기: 010-1234-5678 → 010-****-5678, 01012345678 → 010****5678, 메일 → a***@도메인 */
 function linkMask(s) {
-  /* ① 모양이 바른 번호를 하나씩 먼저(가운데 자리 가림) ② 남은 0·+82 로 시작하는 숫자 묶음(9자리 넘으면)은 앞 3·끝 4자리만 남김.
-     줄표는 -·–·— 모두, 시각(01:05) 뒤 숫자·날짜(2026-12-23)가 든 묶음은 건드리지 않는다 */
+  /* ① 모양이 바른 번호를 하나씩 먼저(가운데 자리 가림) ② 남은 0·+82·0082 로 시작하는 숫자 묶음(9자리 넘으면)은 앞 3·끝 4자리만 남김.
+     구분은 -·–·—·.·띄어쓰기·가운뎃점·빗금·물결, 시각(01:05) 바로 뒤 숫자·날짜(2026-12-23)가 든 묶음은 건드리지 않는다 */
   return String(s)
-    .replace(/(?<![\d:])((?:\+?\s*82[-–—.\s]*\(?0?\)?[-–—.\s]*|\(?0)\d{1,3}?\)?[-–—.\s]*)(\d{3,4})([-–—.\s]*)(\d{4})(?!\d)/g, function (m, p, mid, sep, last) { return p + '*'.repeat(mid.length) + sep + last; })
-    .replace(/(?<![\d:])(?:\+?\s*82|\(?0)[\d\s().\-–—]{6,24}\d(?!\d)/g, function (m) {
+    .replace(/(?<!\d)(?<!\d:)((?:(?:\+|00)?\s*82[-–—.\s·/~]*\(?0?\)?[-–—.\s·/~]*|\(?0)\d{1,3}?\)?[-–—.\s·/~]*)(\d{3,4})([-–—.\s·/~]*)(\d{4})(?!\d)/g, function (m, p, mid, sep, last) { return p + '*'.repeat(mid.length) + sep + last; })
+    .replace(/(?<!\d)(?<!\d:)(?:(?:\+|00)?\s*82|\(?0)[\d\s().\-–—·/~]{6,24}\d(?!\d)/g, function (m) {
       if (/\d{4}-\d{2}-\d{2}/.test(m)) return m;
       const d = m.replace(/\D/g, '').length;
       if (d < 9) return m;
