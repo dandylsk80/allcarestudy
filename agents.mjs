@@ -68,8 +68,8 @@ const ML_AVA = 'en-US-AvaMultilingualNeural', ML_EMMA = 'en-US-EmmaMultilingualN
   ML_ISI = 'es-ES-IsidoraMultilingualNeural', ML_XIM = 'es-ES-XimenaMultilingualNeural', ML_DAL = 'es-MX-DaliaMultilingualNeural',
   ML_THA = 'pt-BR-ThalitaMultilingualNeural', ML_XY = 'zh-CN-XiaoyuMultilingualNeural';
 /* 서버 값 검사(ttsVoOk)는 이 목록에 있는 목소리만 통과 — 목소리를 새로 쓰면 여기·이름·높이 표에 같이 넣는다 */
-export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON, ML_AVA, ML_EMMA, ML_JENNY, ML_EVE, ML_PHO, ML_SER, ML_CORA, ML_LOLA, ML_AMA, ML_SERA, ML_VIV, ML_ISA, ML_XX, ML_XC,
-  ML_ADA, ML_NAN, ML_ARA, ML_ISI, ML_XIM, ML_DAL, ML_THA, ML_XY];
+/* [209] 외국 목소리는 더 이상 받지 않음(옛 화면에서 눌러도 한국어 목소리만) */
+export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON];
 export const TTS_VOICE_NAME = { [TV_SUN]: '선히', [TV_JI]: '지민', [TV_SEO]: '서현', [TV_YU]: '유진', [TV_SOON]: '순복',
   [ML_AVA]: '에바', [ML_EMMA]: '엠마', [ML_JENNY]: '제니', [ML_EVE]: '에블린', [ML_PHO]: '피비', [ML_SER]: '세레나', [ML_CORA]: '코라',
   [ML_LOLA]: '롤라', [ML_AMA]: '아만다', [ML_SERA]: '세라피나', [ML_VIV]: '비비안', [ML_ISA]: '이사벨라', [ML_XX]: '샤오샤오', [ML_XC]: '샤오천',
@@ -87,16 +87,19 @@ function tvo(v, r, p) { return { v: v, r: r, p: p }; }
    본부2팀 첫째 선히 +0%, 마케팅팀 첫째 순복은 대표님이 고른 목소리라 기본값으로 둠.
    빠르기는 팀 값(후보 셋 같은 빠르기, 대표님이 고른 목소리도 빠르기는 이 값). ttsResp 가 이 값으로 덮어쓴다 */
 export const TTS_RATE = { main: '+8%', bonbu2: '+5%', planner: '+10%', analyst: '+5%', design: '+8%', marketing: '+12%', scout: '+10%', qa: '+8%', secretary: '+5%' };
+/* 2026-12-22 [209] 대표님 "외국인이 한국말 하는 것처럼 들린다, 외국인을 왜 넣어" → 다국어(외국) 목소리 전부 뺌, 한국어 원어민 여자 목소리 5개만.
+   선히·지민·유진은 원래 높이가 비슷하고 서현은 어리고 높게, 순복은 나이 있게 들린다. 9팀 기본값은 5개를 돌려 쓰고, 같은 목소리를 쓰는 팀끼리는 높낮이를 반대로(±6~8%).
+   팀 안 후보 3개는 서로 다른 목소리. 높낮이는 ±8% 안(크게 바꾸면 기계 같음, [182]) */
 export const TTS_CANDS = {
-  main:      [tvo(ML_NAN, TTS_RATE.main, '-7%'), tvo(TV_JI, TTS_RATE.main, '+4%'), tvo(ML_XY, TTS_RATE.main, '+7%')],
-  bonbu2:    [tvo(TV_SUN, TTS_RATE.bonbu2, '+0%'), tvo(ML_LOLA, TTS_RATE.bonbu2, '-2%'), tvo(ML_XC, TTS_RATE.bonbu2, '+7%')],
-  planner:   [tvo(ML_PHO, TTS_RATE.planner, '+8%'), tvo(TV_YU, TTS_RATE.planner, '+7%'), tvo(ML_ISI, TTS_RATE.planner, '-7%')],
-  analyst:   [tvo(ML_SER, TTS_RATE.analyst, '+8%'), tvo(ML_ADA, TTS_RATE.analyst, '+4%'), tvo(ML_EMMA, TTS_RATE.analyst, '-8%')],
-  design:    [tvo(ML_SERA, TTS_RATE.design, '-8%'), tvo(ML_DAL, TTS_RATE.design, '-7%'), tvo(ML_XIM, TTS_RATE.design, '+4%')],
-  marketing: [tvo(TV_SOON, TTS_RATE.marketing, '-8%'), tvo(ML_ISA, TTS_RATE.marketing, '+0%'), tvo(TV_SEO, TTS_RATE.marketing, '+6%')],
-  scout:     [tvo(ML_THA, TTS_RATE.scout, '-8%'), tvo(ML_VIV, TTS_RATE.scout, '-6%'), tvo(ML_AVA, TTS_RATE.scout, '+0%')],
-  qa:        [tvo(ML_EVE, TTS_RATE.qa, '+8%'), tvo(ML_AMA, TTS_RATE.qa, '+0%'), tvo(ML_JENNY, TTS_RATE.qa, '-8%')],
-  secretary: [tvo(ML_XX, TTS_RATE.secretary, '+7%'), tvo(ML_CORA, TTS_RATE.secretary, '-5%'), tvo(ML_ARA, TTS_RATE.secretary, '-8%')]
+  main:      [tvo(TV_JI, TTS_RATE.main, '-6%'),        tvo(TV_SUN, TTS_RATE.main, '+5%'),       tvo(TV_SEO, TTS_RATE.main, '+0%')],
+  bonbu2:    [tvo(TV_SUN, TTS_RATE.bonbu2, '+0%'),     tvo(TV_YU, TTS_RATE.bonbu2, '-8%'),      tvo(TV_SEO, TTS_RATE.bonbu2, '+4%')],
+  planner:   [tvo(TV_YU, TTS_RATE.planner, '-8%'),     tvo(TV_JI, TTS_RATE.planner, '+6%'),     tvo(TV_SEO, TTS_RATE.planner, '+0%')],
+  analyst:   [tvo(TV_JI, TTS_RATE.analyst, '+7%'),     tvo(TV_YU, TTS_RATE.analyst, '-8%'),     tvo(TV_SEO, TTS_RATE.analyst, '+6%')],
+  design:    [tvo(TV_SOON, TTS_RATE.design, '+8%'),    tvo(TV_JI, TTS_RATE.design, '-8%'),      tvo(TV_SEO, TTS_RATE.design, '-4%')],
+  marketing: [tvo(TV_SOON, TTS_RATE.marketing, '-8%'), tvo(TV_YU, TTS_RATE.marketing, '+6%'),   tvo(TV_SEO, TTS_RATE.marketing, '+0%')],
+  scout:     [tvo(TV_SEO, TTS_RATE.scout, '+4%'),      tvo(TV_YU, TTS_RATE.scout, '-6%'),       tvo(TV_SUN, TTS_RATE.scout, '+6%')],
+  qa:        [tvo(TV_SEO, TTS_RATE.qa, '-6%'),         tvo(TV_SOON, TTS_RATE.qa, '-6%'),        tvo(TV_JI, TTS_RATE.qa, '+4%')],
+  secretary: [tvo(TV_YU, TTS_RATE.secretary, '+7%'),   tvo(TV_JI, TTS_RATE.secretary, '-8%'),   tvo(TV_SEO, TTS_RATE.secretary, '+0%')]
 };
 export const TTS_VOICES = {};
 Object.keys(TTS_CANDS).forEach(function (k) { TTS_VOICES[k] = TTS_CANDS[k][0]; });
@@ -116,7 +119,7 @@ async function ttsPickRaw(env) {
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   } catch (e) { return {}; }
 }
-/* 2026-12-22 [206] 그 팀 후보 셋 중 같은 목소리(없으면 null). 후보가 팀끼리 하나도 안 겹치므로, 이것만 쓰면 두 팀이 같은 목소리가 될 수 없다 */
+/* 2026-12-22 [206] 그 팀 후보 셋 중 같은 목소리(없으면 null). [209] 한국어 5개만 쓰게 되어 팀끼리 목소리가 겹칠 수 있음(같은 목소리는 높낮이로 가름) */
 export function ttsCandOf(a, o) {
   if (!o || !Object.prototype.hasOwnProperty.call(TTS_CANDS, a)) return null;
   return TTS_CANDS[a].filter(function (c) { return c.v === o.v; })[0] || null;
@@ -4718,7 +4721,7 @@ function voCur(a){var cs=TTS_C[a]||[],pk=TTS_PICK[a];if(!pk)return 0;for(var i=0
 var VO_HZ=${JSON.stringify(TTS_VOICE_HZ)};  /* [182] 서버 표(TTS_VOICE_HZ) 그대로 — 다국어 목소리 포함 */
 function voHz(o){return (VO_HZ[o.v]||215)*(1+(parseInt(o.p,10)||0)/100);}
 function voDesc(o,a){var r=parseInt(o.r,10)||0,cs=TTS_C[a]||[o],me=voHz(o),n=0;for(var i=0;i<cs.length;i++)if(voHz(cs[i])<me)n++;
-  var h=cs.length<2?'보통 높이 목소리':n===0?'낮고 차분한 목소리':n>=cs.length-1?'높고 밝은 목소리':'중간 높이 목소리';return h+(/^ko-KR-/.test(o.v)?' · 한국어 목소리':'')+' · '+r+'% 빠르게';}  /* [182] 외국 목소리 발음이 어색할 때 바로 찾게 */
+  var h=cs.length<2?'보통 높이 목소리':n===0?'낮고 차분한 목소리':n>=cs.length-1?'높고 밝은 목소리':'중간 높이 목소리';return h+' · '+r+'% 빠르게';}  /* [209] 이제 모두 한국어 목소리라 '한국어 목소리' 표시 뺌 */
 function voMsg(s){VO_MSG=s||'';var m=document.getElementById('voMsg');if(m){m.textContent=VO_MSG;m.hidden=!VO_MSG;}}
 /* 버튼 글·막힘만 바꾼다(다시 그리지 않음) */
 function voMark(){
