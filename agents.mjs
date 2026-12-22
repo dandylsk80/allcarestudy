@@ -56,39 +56,47 @@ const TTS_MAX = 200, TTS_RL_N = 15, TTS_RL_MS = 60000;
 const TV_SUN = 'ko-KR-SunHiNeural', TV_JI = 'ko-KR-JiMinNeural', TV_SEO = 'ko-KR-SeoHyeonNeural', TV_YU = 'ko-KR-YuJinNeural', TV_SOON = 'ko-KR-SoonBokNeural';
 /* 2026-12-21 [182] 대표님 "목소리가 너무 기계 같아, 대화하듯 자연스럽게". 기계 같은 원인은 한국어 목소리가 문장마다 0.9초 넘게 쉬는 것(+예전 강제 0.25초),
    높낮이 ±20% 크게 바꾼 것, 빠른 속도. → 다국어(Multilingual) 목소리(같은 일반 요금, 한국어로 말하고 문장 사이 쉼 0.4~0.5초, 원래 높이가 서로 달라 팀이 갈림)를 쓰고,
-   팀마다 후보 3개 중 1개(둘째)는 한국어 목소리(외국 목소리 발음이 어색하면 바로 고르게, 높낮이 ±6% 안, 쉼 0.35초 고정 — ttsSsml).
+   한국어 목소리 5개도 후보에 섞어 둠([206] 부터는 5팀에 1개씩, 외국 목소리 발음이 어색하면 바로 고르게, 쉼 0.35초 고정 — ttsSsml).
    높낮이는 모두 ±8% 안, 빠르기 +5~+12%. 팀 안 후보끼리 반음 2.5개 이상, 첫 후보(기본값) 9개는 서로 다른 목소리. HD 목소리는 요금이 더 들어 안 씀 */
 const ML_AVA = 'en-US-AvaMultilingualNeural', ML_EMMA = 'en-US-EmmaMultilingualNeural', ML_JENNY = 'en-US-JennyMultilingualNeural',
   ML_EVE = 'en-US-EvelynMultilingualNeural', ML_PHO = 'en-US-PhoebeMultilingualNeural', ML_SER = 'en-US-SerenaMultilingualNeural',
   ML_CORA = 'en-US-CoraMultilingualNeural', ML_LOLA = 'en-US-LolaMultilingualNeural', ML_AMA = 'en-US-AmandaMultilingualNeural',
   ML_SERA = 'de-DE-SeraphinaMultilingualNeural', ML_VIV = 'fr-FR-VivienneMultilingualNeural', ML_ISA = 'it-IT-IsabellaMultilingualNeural',
-  ML_XX = 'zh-CN-XiaoxiaoMultilingualNeural', ML_XC = 'zh-CN-XiaochenMultilingualNeural';
+  ML_XX = 'zh-CN-XiaoxiaoMultilingualNeural', ML_XC = 'zh-CN-XiaochenMultilingualNeural',
+  /* 2026-12-22 [206] 같은 요금의 어른 여자 목소리를 모두(27개) 쓰려고 8개 추가. 샤오솽·샤오유는 아이 목소리, Turbo 둘은 요금을 확인 못 해 뺌 */
+  ML_ADA = 'en-GB-AdaMultilingualNeural', ML_NAN = 'en-US-NancyMultilingualNeural', ML_ARA = 'es-ES-ArabellaMultilingualNeural',
+  ML_ISI = 'es-ES-IsidoraMultilingualNeural', ML_XIM = 'es-ES-XimenaMultilingualNeural', ML_DAL = 'es-MX-DaliaMultilingualNeural',
+  ML_THA = 'pt-BR-ThalitaMultilingualNeural', ML_XY = 'zh-CN-XiaoyuMultilingualNeural';
 /* 서버 값 검사(ttsVoOk)는 이 목록에 있는 목소리만 통과 — 목소리를 새로 쓰면 여기·이름·높이 표에 같이 넣는다 */
-export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON, ML_AVA, ML_EMMA, ML_JENNY, ML_EVE, ML_PHO, ML_SER, ML_CORA, ML_LOLA, ML_AMA, ML_SERA, ML_VIV, ML_ISA, ML_XX, ML_XC];
+export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON, ML_AVA, ML_EMMA, ML_JENNY, ML_EVE, ML_PHO, ML_SER, ML_CORA, ML_LOLA, ML_AMA, ML_SERA, ML_VIV, ML_ISA, ML_XX, ML_XC,
+  ML_ADA, ML_NAN, ML_ARA, ML_ISI, ML_XIM, ML_DAL, ML_THA, ML_XY];
 export const TTS_VOICE_NAME = { [TV_SUN]: '선히', [TV_JI]: '지민', [TV_SEO]: '서현', [TV_YU]: '유진', [TV_SOON]: '순복',
   [ML_AVA]: '에바', [ML_EMMA]: '엠마', [ML_JENNY]: '제니', [ML_EVE]: '에블린', [ML_PHO]: '피비', [ML_SER]: '세레나', [ML_CORA]: '코라',
-  [ML_LOLA]: '롤라', [ML_AMA]: '아만다', [ML_SERA]: '세라피나', [ML_VIV]: '비비안', [ML_ISA]: '이사벨라', [ML_XX]: '샤오샤오', [ML_XC]: '샤오천' };
-/* 목소리 원래 높이(Hz, Azure 로 합성해 자기상관 F0 중앙값을 높낮이 0% 로 환산, 글 2~5개 평균). 같은 목소리도 글에 따라 ±5% 흔들린다.
-   화면 설명(낮고 차분한/중간/높고 밝은)은 이 값×(1+높낮이) 순위로 붙는다 */
-export const TTS_VOICE_HZ = { [TV_SUN]: 228, [TV_JI]: 219, [TV_SEO]: 275, [TV_YU]: 219, [TV_SOON]: 224,
-  [ML_AVA]: 240, [ML_EMMA]: 206, [ML_JENNY]: 207, [ML_EVE]: 253, [ML_PHO]: 277, [ML_SER]: 238, [ML_CORA]: 212,
-  [ML_LOLA]: 184, [ML_AMA]: 218, [ML_SERA]: 178, [ML_VIV]: 183, [ML_ISA]: 218, [ML_XX]: 218, [ML_XC]: 253 };
+  [ML_LOLA]: '롤라', [ML_AMA]: '아만다', [ML_SERA]: '세라피나', [ML_VIV]: '비비안', [ML_ISA]: '이사벨라', [ML_XX]: '샤오샤오', [ML_XC]: '샤오천',
+  [ML_ADA]: '에이다', [ML_NAN]: '낸시', [ML_ARA]: '아라벨라', [ML_ISI]: '이시도라', [ML_XIM]: '히메나', [ML_DAL]: '달리아', [ML_THA]: '탈리타', [ML_XY]: '샤오위' };
+/* 목소리 원래 높이(Hz, Azure 로 합성해 자기상관 F0 중앙값, 높낮이 0%·빠르기 +8%). 2026-12-22 [206] 27개를 같은 팀 인사말 5개로 다시 재서 평균
+   (일반 문장으로 재면 한국어 목소리가 실제 인사보다 10% 안팎 높게 나와 표와 어긋났다). 화면 설명(낮고 차분한/중간/높고 밝은)은 이 값×(1+높낮이) 순위로 붙는다 */
+export const TTS_VOICE_HZ = { [ML_SERA]: 178, [ML_ARA]: 183, [ML_LOLA]: 184, [ML_VIV]: 185, [ML_NAN]: 193, [ML_EMMA]: 209, [ML_JENNY]: 212, [ML_ISI]: 213, [TV_SOON]: 213,
+  [ML_DAL]: 215, [ML_CORA]: 216, [ML_ADA]: 217, [TV_JI]: 218, [ML_THA]: 218, [TV_YU]: 222, [ML_XX]: 224, [ML_AMA]: 225, [ML_XIM]: 228,
+  [TV_SUN]: 231, [ML_ISA]: 234, [ML_AVA]: 247, [ML_SER]: 247, [ML_XY]: 250, [ML_EVE]: 256, [ML_XC]: 258, [TV_SEO]: 272, [ML_PHO]: 277 };
 /* 고른 목소리 판 번호: [182] 전에 고른 값(판 표시 없음)은 높낮이 ±20% 라 기계 같게 들려 무시하고 새 기본값을 쓴다(D1 값은 지우지 않음) */
 export const TTS_GEN = 2;
 function tvo(v, r, p) { return { v: v, r: r, p: p }; }
-/* 팀 안 간격은 같은 글로 합성해 잰 높이로 반음 2.5개 이상(글마다 흔들려 표 기준 2.9개 이상으로 둠).
+/* 2026-12-22 [206] 대표님 "목소리가 다 똑같다" → 27칸(9팀×3)을 전부 다른 목소리로. 한 목소리는 한 팀에만 있다(아래 표를 바꿀 때 겹치지 않게).
+   팀 안 후보 셋은 실제 인사말로 재서 반음 2.5개 이상, 높낮이 ±8% 안. 기본값(첫째) 9개는 168~299Hz 로 퍼뜨리고, 본부2팀(선히)과 기획팀은 5.6반음 벌림.
+   본부2팀 첫째 선히 +0%, 마케팅팀 첫째 순복은 대표님이 고른 목소리라 기본값으로 둠.
    빠르기는 팀 값(후보 셋 같은 빠르기, 대표님이 고른 목소리도 빠르기는 이 값). ttsResp 가 이 값으로 덮어쓴다 */
 export const TTS_RATE = { main: '+8%', bonbu2: '+5%', planner: '+10%', analyst: '+5%', design: '+8%', marketing: '+12%', scout: '+10%', qa: '+8%', secretary: '+5%' };
 export const TTS_CANDS = {
-  main:      [tvo(ML_AVA, TTS_RATE.main, '+0%'),         tvo(TV_JI, TTS_RATE.main, '-6%'),          tvo(ML_LOLA, TTS_RATE.main, '-7%')],
-  bonbu2:    [tvo(ML_LOLA, TTS_RATE.bonbu2, '-3%'),      tvo(TV_SUN, TTS_RATE.bonbu2, '+0%'),       tvo(ML_PHO, TTS_RATE.bonbu2, '+0%')],
-  planner:   [tvo(ML_VIV, TTS_RATE.planner, '+0%'),      tvo(TV_SUN, TTS_RATE.planner, '-5%'),      tvo(ML_XC, TTS_RATE.planner, '+6%')],
-  analyst:   [tvo(ML_SERA, TTS_RATE.analyst, '+0%'),     tvo(TV_YU, TTS_RATE.analyst, '-5%'),       tvo(ML_EVE, TTS_RATE.analyst, '+4%')],
-  design:    [tvo(ML_EVE, TTS_RATE.design, '+0%'),       tvo(TV_JI, TTS_RATE.design, '-4%'),        tvo(ML_LOLA, TTS_RATE.design, '-7%')],
-  marketing: [tvo(ML_EMMA, TTS_RATE.marketing, '-6%'),   tvo(TV_SUN, TTS_RATE.marketing, '+6%'),    tvo(ML_SERA, TTS_RATE.marketing, '-6%')],
-  scout:     [tvo(ML_XC, TTS_RATE.scout, '+5%'),         tvo(TV_SUN, TTS_RATE.scout, '-6%'),        tvo(ML_SERA, TTS_RATE.scout, '+0%')],
-  qa:        [tvo(ML_SER, TTS_RATE.qa, '+0%'),           tvo(TV_JI, TTS_RATE.qa, '-6%'),            tvo(ML_LOLA, TTS_RATE.qa, '-8%')],
-  secretary: [tvo(ML_PHO, TTS_RATE.secretary, '+0%'),    tvo(TV_YU, TTS_RATE.secretary, '+0%'),     tvo(ML_SERA, TTS_RATE.secretary, '-6%')]
+  main:      [tvo(ML_NAN, TTS_RATE.main, '-7%'), tvo(TV_JI, TTS_RATE.main, '+4%'), tvo(ML_XY, TTS_RATE.main, '+7%')],
+  bonbu2:    [tvo(TV_SUN, TTS_RATE.bonbu2, '+0%'), tvo(ML_LOLA, TTS_RATE.bonbu2, '-2%'), tvo(ML_XC, TTS_RATE.bonbu2, '+7%')],
+  planner:   [tvo(ML_PHO, TTS_RATE.planner, '+8%'), tvo(TV_YU, TTS_RATE.planner, '+7%'), tvo(ML_ISI, TTS_RATE.planner, '-7%')],
+  analyst:   [tvo(ML_SER, TTS_RATE.analyst, '+8%'), tvo(ML_ADA, TTS_RATE.analyst, '+4%'), tvo(ML_EMMA, TTS_RATE.analyst, '-8%')],
+  design:    [tvo(ML_SERA, TTS_RATE.design, '-8%'), tvo(ML_DAL, TTS_RATE.design, '-7%'), tvo(ML_XIM, TTS_RATE.design, '+4%')],
+  marketing: [tvo(TV_SOON, TTS_RATE.marketing, '-8%'), tvo(ML_ISA, TTS_RATE.marketing, '+0%'), tvo(TV_SEO, TTS_RATE.marketing, '+6%')],
+  scout:     [tvo(ML_THA, TTS_RATE.scout, '-8%'), tvo(ML_VIV, TTS_RATE.scout, '-6%'), tvo(ML_AVA, TTS_RATE.scout, '+0%')],
+  qa:        [tvo(ML_EVE, TTS_RATE.qa, '+8%'), tvo(ML_AMA, TTS_RATE.qa, '+0%'), tvo(ML_JENNY, TTS_RATE.qa, '-8%')],
+  secretary: [tvo(ML_XX, TTS_RATE.secretary, '+7%'), tvo(ML_CORA, TTS_RATE.secretary, '-5%'), tvo(ML_ARA, TTS_RATE.secretary, '-8%')]
 };
 export const TTS_VOICES = {};
 Object.keys(TTS_CANDS).forEach(function (k) { TTS_VOICES[k] = TTS_CANDS[k][0]; });
@@ -108,13 +116,19 @@ async function ttsPickRaw(env) {
     return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   } catch (e) { return {}; }
 }
-/* 고른 목소리 표 → 쓸 값만. 표에 없는 팀·잘못된 값·[182] 전에 고른 값(판 표시 g 가 TTS_GEN 이 아님)은 버린다 */
+/* 2026-12-22 [206] 그 팀 후보 셋 중 같은 목소리(없으면 null). 후보가 팀끼리 하나도 안 겹치므로, 이것만 쓰면 두 팀이 같은 목소리가 될 수 없다 */
+export function ttsCandOf(a, o) {
+  if (!o || !Object.prototype.hasOwnProperty.call(TTS_CANDS, a)) return null;
+  return TTS_CANDS[a].filter(function (c) { return c.v === o.v; })[0] || null;
+}
+/* 고른 목소리 표 → 쓸 값만. 표에 없는 팀·잘못된 값·[182] 전에 고른 값(판 표시 g 가 TTS_GEN 이 아님)은 버린다.
+   [206] 그 팀 후보에 없는 목소리도 버린다(팀 기본값으로). 높낮이·빠르기는 지금 후보 값으로 맞춘다(예전 화면에서 고른 -15% 같은 값이 남지 않게) */
 export function ttsPickUse(raw) {
   const out = {};
   Object.keys(raw || {}).forEach(function (k) {
     const x = raw[k];
-    const o = Object.prototype.hasOwnProperty.call(TTS_CANDS, k) && x && x.g === TTS_GEN ? ttsVoOk(x) : null;
-    if (o) out[k] = o;
+    const o = Object.prototype.hasOwnProperty.call(TTS_CANDS, k) && x && x.g === TTS_GEN && ttsVoOk(x) ? ttsCandOf(k, x) : null;
+    if (o) out[k] = tvo(o.v, o.r, o.p);
   });
   return out;
 }
@@ -3193,8 +3207,9 @@ export async function agentsRoute(request, env, path) {
       if (b.op === 'tts-pick') {
         const a = String(b.a || '');
         if (!Object.prototype.hasOwnProperty.call(TTS_CANDS, a)) return J({ ok: false, error: '팀이 맞지 않습니다' });
-        const vo = b.vo == null ? null : ttsVoOk(b.vo);
-        if (b.vo != null && !vo) return J({ ok: false, error: '목소리 값이 맞지 않습니다' });
+        /* [206] 그 팀 후보에 있는 목소리만 저장(후보가 바뀌기 전 화면에서 누른 값은 거절) */
+        const vo = b.vo == null ? null : ttsVoOk(b.vo) && ttsCandOf(a, b.vo);
+        if (b.vo != null && !vo) return J({ ok: false, error: '후보가 바뀌었어요. 화면을 새로 열고 다시 골라 주세요' });
         /* [182] 고른 값에 판 표시(g)를 같이 저장. 다른 팀의 옛 값은 지우지 않고 그대로 둔다(읽을 때 ttsPickUse 가 무시) */
         const raw = await ttsPickRaw(env);
         if (vo) raw[a] = { v: vo.v, r: vo.r, p: vo.p, g: TTS_GEN }; else delete raw[a];
