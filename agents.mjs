@@ -69,7 +69,7 @@ const ML_AVA = 'en-US-AvaMultilingualNeural', ML_EMMA = 'en-US-EmmaMultilingualN
   ML_THA = 'pt-BR-ThalitaMultilingualNeural', ML_XY = 'zh-CN-XiaoyuMultilingualNeural';
 /* 서버 값 검사(ttsVoOk)는 이 목록에 있는 목소리만 통과 — 목소리를 새로 쓰면 여기·이름·높이 표에 같이 넣는다 */
 /* [209] 외국 목소리는 더 이상 받지 않음(옛 화면에서 눌러도 한국어 목소리만) */
-export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON];
+export const TTS_VOICE_OK = [TV_SUN, TV_JI, TV_SEO, TV_YU, TV_SOON];  /* [209] 아래 구글 14개는 TTS_G_VOICES 정의 뒤에 더한다 */
 export const TTS_VOICE_NAME = { [TV_SUN]: '선히', [TV_JI]: '지민', [TV_SEO]: '서현', [TV_YU]: '유진', [TV_SOON]: '순복',
   [ML_AVA]: '에바', [ML_EMMA]: '엠마', [ML_JENNY]: '제니', [ML_EVE]: '에블린', [ML_PHO]: '피비', [ML_SER]: '세레나', [ML_CORA]: '코라',
   [ML_LOLA]: '롤라', [ML_AMA]: '아만다', [ML_SERA]: '세라피나', [ML_VIV]: '비비안', [ML_ISA]: '이사벨라', [ML_XX]: '샤오샤오', [ML_XC]: '샤오천',
@@ -90,7 +90,7 @@ export const TTS_RATE = { main: '+8%', bonbu2: '+5%', planner: '+10%', analyst: 
 /* 2026-12-22 [209] 대표님 "외국인이 한국말 하는 것처럼 들린다, 외국인을 왜 넣어" → 다국어(외국) 목소리 전부 뺌, 한국어 원어민 여자 목소리 5개만.
    선히·지민·유진은 원래 높이가 비슷하고 서현은 어리고 높게, 순복은 나이 있게 들린다. 9팀 기본값은 5개를 돌려 쓰고, 같은 목소리를 쓰는 팀끼리는 높낮이를 반대로(±6~8%).
    팀 안 후보 3개는 서로 다른 목소리. 높낮이는 ±8% 안(크게 바꾸면 기계 같음, [182]) */
-export const TTS_CANDS = {
+export const TTS_CANDS_AZ = {
   main:      [tvo(TV_JI, TTS_RATE.main, '-6%'),        tvo(TV_SUN, TTS_RATE.main, '+5%'),       tvo(TV_SEO, TTS_RATE.main, '+0%')],
   bonbu2:    [tvo(TV_SUN, TTS_RATE.bonbu2, '+0%'),     tvo(TV_YU, TTS_RATE.bonbu2, '-8%'),      tvo(TV_SEO, TTS_RATE.bonbu2, '+4%')],
   planner:   [tvo(TV_YU, TTS_RATE.planner, '-8%'),     tvo(TV_JI, TTS_RATE.planner, '+6%'),     tvo(TV_SEO, TTS_RATE.planner, '+0%')],
@@ -101,6 +101,33 @@ export const TTS_CANDS = {
   qa:        [tvo(TV_SEO, TTS_RATE.qa, '-6%'),         tvo(TV_SOON, TTS_RATE.qa, '-6%'),        tvo(TV_JI, TTS_RATE.qa, '+4%')],
   secretary: [tvo(TV_YU, TTS_RATE.secretary, '+7%'),   tvo(TV_JI, TTS_RATE.secretary, '-8%'),   tvo(TV_SEO, TTS_RATE.secretary, '+0%')]
 };
+/* 2026-12-23 [209] 대표님 A안: 구글 Chirp 3 HD 한국어 여자 목소리 14개(9팀 기본값이 모두 다른 사람 목소리). 키는 워커 비밀 GOOGLE_TTS_KEY.
+   키가 없거나 이번 달 구글 글자 수가 GTTS_MONTH_MAX 를 넘거나 구글이 실패하면 위 마이크로소프트 한국어 표(TTS_CANDS_AZ)의 그 팀 첫 후보로 돌아간다.
+   구글 Chirp 3 HD 는 높낮이 조절을 안 받으므로 p 는 모두 +0%, 빠르기만 팀 값(speakingRate). 이름은 화면용 한국 이름(목소리 실제 이름은 영문 별 이름) */
+const GV = function (n) { return 'ko-KR-Chirp3-HD-' + n; };
+const G_KORE = GV('Kore'), G_ERI = GV('Erinome'), G_PUL = GV('Pulcherrima'), G_GAC = GV('Gacrux'), G_LAO = GV('Laomedeia'), G_ZEP = GV('Zephyr'),
+  G_LEDA = GV('Leda'), G_DES = GV('Despina'), G_SUL = GV('Sulafat'), G_AOE = GV('Aoede'), G_AUT = GV('Autonoe'), G_CAL = GV('Callirrhoe'),
+  G_VIN = GV('Vindemiatrix'), G_ACH = GV('Achernar');
+export const TTS_G_VOICES = [G_KORE, G_ERI, G_PUL, G_GAC, G_LAO, G_ZEP, G_LEDA, G_DES, G_SUL, G_AOE, G_AUT, G_CAL, G_VIN, G_ACH];
+const G_NAME = { [G_KORE]: '하린', [G_ERI]: '서연', [G_PUL]: '지우', [G_GAC]: '은서', [G_LAO]: '다은', [G_ZEP]: '수아', [G_LEDA]: '예린',
+  [G_DES]: '소윤', [G_SUL]: '채원', [G_AOE]: '유나', [G_AUT]: '나연', [G_CAL]: '가은', [G_VIN]: '민지', [G_ACH]: '하늘' };
+/* 팀 첫 후보(기본값) 9개는 서로 다르고, 나머지 후보는 기본값으로 안 쓰는 5개(유나·나연·가은·민지·하늘) 중 2개 */
+export const TTS_CANDS = {
+  main:      [tvo(G_KORE, TTS_RATE.main, '+0%'),      tvo(G_AOE, TTS_RATE.main, '+0%'),      tvo(G_AUT, TTS_RATE.main, '+0%')],
+  bonbu2:    [tvo(G_ERI, TTS_RATE.bonbu2, '+0%'),     tvo(G_CAL, TTS_RATE.bonbu2, '+0%'),    tvo(G_VIN, TTS_RATE.bonbu2, '+0%')],
+  planner:   [tvo(G_PUL, TTS_RATE.planner, '+0%'),    tvo(G_ACH, TTS_RATE.planner, '+0%'),   tvo(G_AOE, TTS_RATE.planner, '+0%')],
+  analyst:   [tvo(G_GAC, TTS_RATE.analyst, '+0%'),    tvo(G_AUT, TTS_RATE.analyst, '+0%'),   tvo(G_CAL, TTS_RATE.analyst, '+0%')],
+  design:    [tvo(G_LAO, TTS_RATE.design, '+0%'),     tvo(G_VIN, TTS_RATE.design, '+0%'),    tvo(G_ACH, TTS_RATE.design, '+0%')],
+  marketing: [tvo(G_ZEP, TTS_RATE.marketing, '+0%'),  tvo(G_AOE, TTS_RATE.marketing, '+0%'), tvo(G_CAL, TTS_RATE.marketing, '+0%')],
+  scout:     [tvo(G_LEDA, TTS_RATE.scout, '+0%'),     tvo(G_AUT, TTS_RATE.scout, '+0%'),     tvo(G_VIN, TTS_RATE.scout, '+0%')],
+  qa:        [tvo(G_DES, TTS_RATE.qa, '+0%'),         tvo(G_ACH, TTS_RATE.qa, '+0%'),        tvo(G_AOE, TTS_RATE.qa, '+0%')],
+  secretary: [tvo(G_SUL, TTS_RATE.secretary, '+0%'),  tvo(G_CAL, TTS_RATE.secretary, '+0%'), tvo(G_AUT, TTS_RATE.secretary, '+0%')]
+};
+/* 이번 달 구글 글자 수 상한(무료 100만 자 아래로 여유). 넘으면 마이크로소프트 목소리로 */
+const GTTS_MONTH_MAX = 900000;
+const TTS_TEAM_KO = { main: '본부1팀', bonbu2: '본부2팀', planner: '기획팀', analyst: '분석팀', design: '디자인팀', marketing: '마케팅팀', scout: '스킬팀', qa: '검수팀', secretary: '비서실장' };
+
+TTS_G_VOICES.forEach(function (v) { TTS_VOICE_OK.push(v); TTS_VOICE_NAME[v] = G_NAME[v]; });  /* [209] 높이(TTS_VOICE_HZ)는 구글 키가 들어온 뒤 실제로 재서 넣는다 — 없으면 화면 설명에 높이를 안 붙임 */
 export const TTS_VOICES = {};
 Object.keys(TTS_CANDS).forEach(function (k) { TTS_VOICES[k] = TTS_CANDS[k][0]; });
 function ttsVoice(a) { return Object.prototype.hasOwnProperty.call(TTS_VOICES, a) ? TTS_VOICES[a] : TTS_VOICES.main; }
@@ -3049,6 +3076,32 @@ export function ttsSsml(text, vo) {
 }
 function ttsNo(why) { return J({ ok: false, fallback: true, error: why }); }
 /* 화면 글 → mp3 응답. 같은 글은 서버 캐시(30일)로 다시 부르지 않는다. 키(AZURE_TTS_KEY)는 본부팀이 시크릿으로 등록 */
+/* [209] 구글 Chirp 3 HD 합성 → mp3 바이트(실패면 null). 높낮이는 안 보냄(이 목소리는 높낮이 조절을 안 받음), 빠르기만 */
+async function gttsCall(env, text, vo) {
+  const m = String(vo.r || '+0%').match(/^([+-]?)(\d+)%$/), rate = m ? 1 + (m[1] === '-' ? -1 : 1) * Number(m[2]) / 100 : 1;
+  const ac = new AbortController(), tm = setTimeout(function () { ac.abort(); }, 6000);  /* 늦으면 6초에 끊고 마이크로소프트로 */
+  try {
+    const r = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', { method: 'POST', signal: ac.signal,
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': env.GOOGLE_TTS_KEY },
+      body: JSON.stringify({ input: { text: text }, voice: { languageCode: 'ko-KR', name: vo.v }, audioConfig: { audioEncoding: 'MP3', speakingRate: rate } }) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const s = atob(String((j && j.audioContent) || ''));
+    if (s.length < 1000) return null;
+    const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out.buffer;
+  } catch (e) { return null; } finally { clearTimeout(tm); }
+}
+/* [209] 구글 실패 때 쓰는 마이크로소프트 합성(연타 막기·캐시 없이 한 번) */
+async function ttsAzure(env, text, vo) {
+  const region = String(env.AZURE_TTS_REGION || 'koreacentral').replace(/[^a-z0-9]/g, '');
+  try {
+    const r = await fetch('https://' + region + '.tts.speech.microsoft.com/cognitiveservices/v1', { method: 'POST', headers: { 'Ocp-Apim-Subscription-Key': env.AZURE_TTS_KEY, 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'audio-24khz-48kbitrate-mono-mp3', 'User-Agent': 'company-tts' }, body: ttsSsml(text, vo) });
+    if (!r.ok) return null;
+    const buf = await r.arrayBuffer();
+    return buf.byteLength < 1000 ? null : buf;
+  } catch (e) { return null; }
+}
 export async function ttsResp(env, text0, origin, who, vo0) {
   /* 2026-12-20 [169] 목소리 순서: 시험 듣기(vo0, 값 검사 통과한 것) → 대표님이 고른 값(tts-pick) → 기본값 */
   const wk = String(who || '');
@@ -3059,10 +3112,22 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   const text = String(text0 == null ? '' : text0).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!text) return J({ ok: false, error: '읽을 글이 없습니다' });
   if (text.length > TTS_MAX) return J({ ok: false, error: TTS_MAX + '자까지 읽을 수 있습니다' });
-  if (!env.AZURE_TTS_KEY) return ttsNo('nokey');
+  /* [209] 구글 목소리: 키가 있고 이번 달 상한 아래면 구글, 아니면(또는 구글 실패 시) 그 팀 마이크로소프트 첫 후보로 */
+  const isG = TTS_G_VOICES.indexOf(vo.v) >= 0;
+  const azFb = function () { const t = Object.prototype.hasOwnProperty.call(TTS_CANDS_AZ, wk) ? wk : 'main', c = TTS_CANDS_AZ[t][0]; return { v: c.v, r: vo.r, p: c.p }; };
+  let useG = false, gMonth = '';
+  if (isG) {
+    gMonth = 'gtts-' + new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 7);
+    if (env.GOOGLE_TTS_KEY && env.DB) {
+      const u = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind(gMonth).first().catch(function () { return null; });
+      useG = (Number(u && u.v) || 0) + text.length <= GTTS_MONTH_MAX;
+    }
+    if (!useG) vo = azFb();
+  }
+  if (!useG && !env.AZURE_TTS_KEY) return ttsNo('nokey');
   const hd = { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' };
   /* [182] 열쇠 앞 'tts2|' = 읽기 방식 판 번호(쉼·lang 이 바뀌어 같은 목소리도 옛 캐시 30일을 안 쓰게). 읽기 방식을 또 바꾸면 올린다 */
-  const ck = new Request(origin + '/__tts-cache/' + hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tts2|' + vo.v + '|' + vo.r + '|' + vo.p + '|' + text))));
+  const ck = new Request(origin + '/__tts-cache/' + hexOf(await crypto.subtle.digest('SHA-256', new TextEncoder().encode((useG ? 'gtts1|' : 'tts2|') + vo.v + '|' + vo.r + '|' + vo.p + '|' + text))));
   const cache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
   if (cache) { const hit = await cache.match(ck).catch(function () { return null; }); if (hit) return new Response(hit.body, { headers: Object.assign({ 'X-Tts': 'cache' }, hd) }); }
   /* 연타 막기: 최근 60초 부른 시각을 D1 한 칸에 둔다 */
@@ -3072,6 +3137,19 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   if (ts.length >= TTS_RL_N) return ttsNo('busy');
   ts.push(now);
   await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('tts-rl', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(JSON.stringify(ts), now).run();
+  if (useG) {
+    const gb = await gttsCall(env, text, vo);
+    if (gb) {
+      try { await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, '', 0) ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(agent_tasks.v AS INTEGER) + ?4 AS TEXT), ts = excluded.ts").bind(gMonth, String(text.length), now, text.length).run(); } catch (e) {}
+      if (cache) await cache.put(ck, new Response(gb, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=2592000' } })).catch(function () {});
+      return new Response(gb, { headers: Object.assign({ 'X-Tts': 'google' }, hd) });
+    }
+    /* 구글 실패 → 마이크로소프트로(캐시 열쇠는 구글 것이라 이 응답은 캐시에 안 넣음) */
+    if (!env.AZURE_TTS_KEY) return ttsNo('google');
+    vo = azFb();
+    const az = await ttsAzure(env, text, vo);
+    return az ? new Response(az, { headers: Object.assign({ 'X-Tts': 'azure-fallback' }, hd) }) : ttsNo('google');
+  }
   const region = String(env.AZURE_TTS_REGION || 'koreacentral').replace(/[^a-z0-9]/g, '');
   let r = null;
   try {
@@ -3226,6 +3304,12 @@ export async function agentsRoute(request, env, path) {
         if (b.vo != null && !vo) return J({ ok: false, error: '후보가 바뀌었어요. 화면을 새로 열고 다시 골라 주세요' });
         /* [182] 고른 값에 판 표시(g)를 같이 저장. 다른 팀의 옛 값은 지우지 않고 그대로 둔다(읽을 때 ttsPickUse 가 무시) */
         const raw = await ttsPickRaw(env);
+        /* [209] 다른 팀이 지금 쓰는 목소리(고른 값 또는 기본값)는 못 고르게 — 대표님 "다 똑같다" */
+        if (vo) {
+          const pk = ttsPickUse(raw);
+          const who = Object.keys(TTS_CANDS).filter(function (t) { return t !== a && ((pk[t] || TTS_CANDS[t][0]).v === vo.v); })[0];
+          if (who) return J({ ok: false, error: (TTS_TEAM_KO[who] || '다른 팀') + '이 쓰는 목소리예요. 다른 후보를 골라 주세요' });
+        }
         if (vo) raw[a] = { v: vo.v, r: vo.r, p: vo.p, g: TTS_GEN }; else delete raw[a];
         await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('tts-pick', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(JSON.stringify(raw), Date.now()).run();
         return J({ ok: true, pick: ttsPickUse(raw) });
@@ -4720,7 +4804,8 @@ function voCur(a){var cs=TTS_C[a]||[],pk=TTS_PICK[a];if(!pk)return 0;for(var i=0
 /* 2026-12-21 [172] 설명은 팀 안에서 실제로 낮은 순서로(목소리마다 원래 높이가 달라 조절 값만 보면 반대로 붙음). 원래 높이는 Azure 합성으로 잰 값(Hz) */
 var VO_HZ=${JSON.stringify(TTS_VOICE_HZ)};  /* [182] 서버 표(TTS_VOICE_HZ) 그대로 — 다국어 목소리 포함 */
 function voHz(o){return (VO_HZ[o.v]||215)*(1+(parseInt(o.p,10)||0)/100);}
-function voDesc(o,a){var r=parseInt(o.r,10)||0,cs=TTS_C[a]||[o],me=voHz(o),n=0;for(var i=0;i<cs.length;i++)if(voHz(cs[i])<me)n++;
+function voDesc(o,a){if(!VO_HZ[o.v])return '한국어 목소리 · '+(parseInt(o.r,10)||0)+'% 빠르게';  /* [209] 아직 높이를 안 잰 목소리 */
+  var r=parseInt(o.r,10)||0,cs=TTS_C[a]||[o],me=voHz(o),n=0;for(var i=0;i<cs.length;i++)if(voHz(cs[i])<me)n++;
   var h=cs.length<2?'보통 높이 목소리':n===0?'낮고 차분한 목소리':n>=cs.length-1?'높고 밝은 목소리':'중간 높이 목소리';return h+' · '+r+'% 빠르게';}  /* [209] 이제 모두 한국어 목소리라 '한국어 목소리' 표시 뺌 */
 function voMsg(s){VO_MSG=s||'';var m=document.getElementById('voMsg');if(m){m.textContent=VO_MSG;m.hidden=!VO_MSG;}}
 /* 버튼 글·막힘만 바꾼다(다시 그리지 않음) */
