@@ -3840,7 +3840,7 @@ textarea.dc-free-in{flex:0 0 auto;display:block;width:100%;min-height:96px;line-
 .it-grp{--c:#475569;background:#fff;border:2px solid var(--c);border-radius:12px;overflow:hidden;margin-bottom:12px}
 .it-gh{display:flex;align-items:center;flex-wrap:wrap;gap:2px 10px;width:100%;background:var(--c);color:#fff;border:0;padding:11px 14px;font-size:17px;font-weight:900;text-align:left}
 button.it-gh{min-height:52px;cursor:pointer}
-button.it-gh:focus-visible{outline:3px solid #fff;outline-offset:-6px}
+button.it-gh:focus-visible{outline:3px solid #fff;outline-offset:-3px} /* [207] 가장자리 쪽에 그려 설명 글씨와 안 겹치게 */
 .it-ga{margin-left:auto;font-size:15px;font-weight:800;white-space:nowrap}
 .it-gw{font-size:15px;font-weight:900;border-radius:999px;padding:0 10px;line-height:24px;background:#dc2626;color:#fff;box-shadow:0 0 0 2px #fff;white-space:nowrap}
 .it-gn{font-size:15px;font-weight:800;border-radius:999px;padding:0 10px;line-height:26px;background:#fff;color:var(--c);white-space:nowrap}
@@ -3868,6 +3868,7 @@ button.it-gh:focus-visible{outline:3px solid #fff;outline-offset:-6px}
 .it-pair{display:flex;flex-direction:column;gap:12px;margin-bottom:12px}
 .it-pair .it-grp{margin-bottom:0}
 .it-half{display:flex;flex-direction:column;min-width:0}
+.it-half>.it-gh{flex-shrink:0} /* [207] PC 칸 높이 제한(78vh) 때 머리줄이 눌려 설명 줄이 밖으로 넘치지 않게 — 줄어드는 건 목록(.it-gb)만 */
 .it-gb{flex:1 1 auto;min-height:0}
 .it-gb:focus-visible{outline:3px solid #4338ca;outline-offset:-3px}
 @media(min-width:901px){
