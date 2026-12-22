@@ -3261,14 +3261,15 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   return new Response(buf, { headers: Object.assign({ 'X-Tts': 'azure' }, hd) });
 }
 /* ===================== [225] claude.ai 채팅 연결 입구 도우미 ===================== */
-/* 비서실장이 바꾸는 일을 하려는 때, 15분 안에 대표님 쪽에서 마지막으로 들어온 말이 claude.ai 채팅 출처면 막는다
-   (답했는지·기본 답이 나갔는지와 상관없이 — 검수 [225] 재검수: 답하면 status 가 done 으로 바뀌어 taken 만 보면 풀렸음) */
+/* 비서실장이 바꾸는 일(멈춤·순서·다시 시작)을 하려는 때, claude.ai 채팅에서 온 말을 처리 중이거나 막 처리했으면 막는다
+   (답해서 done 이 돼도 유지 — 검수 [225] 재검수. 그동안 화면·텔레그램 말로 시킨 바꾸는 일도 15분 막힘: 화면 버튼은 그대로 됨) */
 async function secChatOnly(env, now) {
   try {
     if (!(await secEnsure(env))) return false;
-    const r = await env.DB.prepare('SELECT src FROM agent_sec WHERE ts > ?1 ORDER BY id DESC LIMIT 1').bind(now - 15 * 60000).first();
-    return !!(r && r.src === 'chat');
-  } catch (e) { return false; }
+    /* 채팅 말을 처리 중(taken)이거나 가져간 지 15분 안이면 막는다(늦게 가져가도 가져간 때부터 셈). 오류면 막는 쪽으로 */
+    const r = await env.DB.prepare("SELECT 1 AS hit FROM agent_sec WHERE src = 'chat' AND (status = 'taken' OR COALESCE(taken_ts, ts) > ?1) LIMIT 1").bind(now - 15 * 60000).first();
+    return !!r;
+  } catch (e) { return true; }
 }
 const LINK_TAG = '[채팅에서 넣음] ';
 const LINK_PW_MAX = 5, LINK_PW_WIN = 15 * 60000, LINK_PW_LOCK = 30 * 60000;
