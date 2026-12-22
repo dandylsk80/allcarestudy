@@ -403,6 +403,8 @@ async function handleLog(request, env) {
     return J({ ok: true });
   }
   if (b.ev === 'sec-state') return J(await secState(env, now));
+  /* [225] 비서실장이 지금 들고 있는 말이 claude.ai 채팅에서 온 것뿐이면 바꾸는 일(멈춤·순서·다시 시작)은 막는다(채팅은 대답만) */
+  if ((b.ev === 'ctl-set' || b.ev === 'move' || b.ev === 'restart') && (await secChatOnly(env, now))) return J({ ok: false, error: '채팅 연결로 온 말로는 바꿀 수 없어요. 나의 회사 화면이나 텔레그램으로 말씀해 주세요' });
   if (b.ev === 'ctl-set') {
     const team = teamOf(b);
     return J(await ctlSet(env, team, String(b.action || ''), 'secretary'));
@@ -3259,12 +3261,26 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   return new Response(buf, { headers: Object.assign({ 'X-Tts': 'azure' }, hd) });
 }
 /* ===================== [225] claude.ai 채팅 연결 입구 도우미 ===================== */
+/* 비서실장이 가져간(답 전) 말 가운데 15분 안 것이 채팅 출처뿐인지 */
+async function secChatOnly(env, now) {
+  try {
+    if (!(await secEnsure(env))) return false;
+    const r = await env.DB.prepare("SELECT SUM(CASE WHEN src = 'chat' THEN 1 ELSE 0 END) c, SUM(CASE WHEN src != 'chat' THEN 1 ELSE 0 END) o FROM agent_sec WHERE status = 'taken' AND COALESCE(taken_ts, ts) > ?1").bind(now - 15 * 60000).first();
+    return !!(r && r.c > 0 && !(r.o > 0));
+  } catch (e) { return false; }
+}
 const LINK_TAG = '[채팅에서 넣음] ';
 const LINK_PW_MAX = 5, LINK_PW_WIN = 15 * 60000, LINK_PW_LOCK = 30 * 60000;
 /* 전화번호·메일 가리기: 010-1234-5678 → 010-****-5678, 01012345678 → 010****5678, 메일 → a***@도메인 */
 function linkMask(s) {
+  /* 0 또는 +82 로 시작하고 숫자 9~13개인 묶음(띄어쓰기·줄표·점·괄호 섞여도)은 앞 3자리·끝 4자리만 남기고 가린다 */
   return String(s)
-    .replace(/(^|[^0-9])(0\d{1,3})([-.\s]?)(\d{3,4})([-.\s]?)(\d{4})(?![0-9])/g, function (m, a, p1, d1, mid, d2, last) { return a + p1 + d1 + '*'.repeat(mid.length) + d2 + last; })
+    .replace(/(?<![\d])(?:\+\s*82|\(?0)[\d\s().\-]{6,24}\d(?![\d])/g, function (m) {
+      const d = m.replace(/\D/g, '').length;
+      if (d < 9 || d > 13) return m;
+      let seen = 0;
+      return m.replace(/\d/g, function (c) { seen++; return seen <= 3 || seen > d - 4 ? c : '*'; });
+    })
     .replace(/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, '$1***@$2');
 }
 function linkMaskDeep(v) {
@@ -3275,16 +3291,25 @@ function linkMaskDeep(v) {
 }
 async function linkPwCheck(env, pw) {
   const now = Date.now();
-  const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'link-pw'").first();
-  let st = { n: 0, since: 0, lock: 0 }; if (r && r.v) { try { st = Object.assign(st, JSON.parse(r.v)); } catch (e) {} }
-  const put = function (o) { return env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('link-pw', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(JSON.stringify(o), now).run(); };
-  if (st.lock && now < st.lock) return { ok: false, locked: true, error: '비밀번호를 여러 번 틀려 ' + Math.ceil((st.lock - now) / 60000) + '분 동안 잠겼어요' };
+  const r0 = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'link-pw'").first();
+  let lock = 0; if (r0 && r0.v) { try { lock = Number(JSON.parse(r0.v).lock) || 0; } catch (e) {} }
+  if (lock && now < lock) return { ok: false, locked: true, error: '비밀번호를 여러 번 틀려 ' + Math.ceil((lock - now) / 60000) + '분 동안 잠겼어요' };
+  /* 비교하기 전에 횟수부터 한 문장으로 올린다(동시에 여러 번 보내도 창 안에서 LINK_PW_MAX 번까지만 비교) */
+  const r = await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('link-pw', json_object('n', 1, 'since', ?1, 'lock', 0), ?1, '', 0) " +
+    "ON CONFLICT(k) DO UPDATE SET v = CASE WHEN ?1 - COALESCE(json_extract(agent_tasks.v, '$.since'), 0) > ?2 THEN json_object('n', 1, 'since', ?1, 'lock', 0) " +
+    "ELSE json_set(agent_tasks.v, '$.n', COALESCE(json_extract(agent_tasks.v, '$.n'), 0) + 1) END, ts = ?1 RETURNING json_extract(v, '$.n') AS n").bind(now, LINK_PW_WIN).first();
+  const n = Number(r && r.n) || 1;
+  const setLock = async function () {
+    await env.DB.prepare("UPDATE agent_tasks SET v = json_set(v, '$.lock', ?1) WHERE k = 'link-pw'").bind(now + LINK_PW_LOCK).run();
+    if (n === LINK_PW_MAX) { try { await tgText(env, '⚠️ claude.ai 채팅 연결: 비밀번호가 ' + n + '번 틀려 30분 잠갔어요. 대표님이 아니라면 대시보드 비밀번호를 바꿔 주세요.'); } catch (e) {} }
+  };
+  if (n > LINK_PW_MAX) { await setLock(); return { ok: false, locked: true, error: '비밀번호를 여러 번 틀려 30분 동안 잠겼어요' }; }
   const pwd = (env && env.DASH_PW) || '';
-  if (pwd && typeof pw === 'string' && pw && same(pw, pwd)) { await put({ n: 0, since: 0, lock: 0 }); return { ok: true }; }
-  if (!st.since || now - st.since > LINK_PW_WIN) st = { n: 0, since: now, lock: 0 };
-  st.n++;
-  if (st.n >= LINK_PW_MAX) { st.lock = now + LINK_PW_LOCK; try { await tgText(env, '⚠️ claude.ai 채팅 연결: 비밀번호가 ' + st.n + '번 틀려 30분 잠갔어요. 대표님이 아니라면 대시보드 비밀번호를 바꿔 주세요.'); } catch (e) {} }
-  await put(st);
+  if (pwd && typeof pw === 'string' && pw && same(pw, pwd)) {
+    await env.DB.prepare("UPDATE agent_tasks SET v = json_object('n', 0, 'since', 0, 'lock', 0), ts = ?1 WHERE k = 'link-pw'").bind(now).run();
+    return { ok: true };
+  }
+  if (n >= LINK_PW_MAX) await setLock();
   return { ok: false, error: '비밀번호가 맞지 않아요' };
 }
 async function linkOp(env, b) {
@@ -3344,7 +3369,11 @@ async function linkOp(env, b) {
     if (r.ok && r.id) { try { await chatAdd(env, 'me', r.id, text, '', 0); } catch (e) {} }
     return r.ok ? { ok: true, id: r.id } : r;
   }
-  if (op === 'move') return await inboxMove(env, b.id, String(b.where || ''));
+  if (op === 'move') {
+    const r = await inboxMove(env, b.id, String(b.where || ''));
+    if (r && r.ok && r.moved) { try { await chatAdd(env, 'me', num(b.id), LINK_TAG + '순서 바꿈: ' + ({ top: '맨 위로', up: '한 칸 위로', down: '한 칸 아래로' }[String(b.where)] || '') + ' (지금 ' + r.pos + '번째)', '', 0); } catch (e) {} }
+    return r;
+  }
   if (op === 'stop') {
     const team = String(b.team || '');
     if (team !== 'bonbu1' && team !== 'bonbu2') return { ok: false, error: '멈출 팀은 본부1팀(bonbu1)·본부2팀(bonbu2)만 됩니다' };
