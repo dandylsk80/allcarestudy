@@ -726,8 +726,8 @@ export async function buildBrief(env, now, max) {
   /* [222]·[224] 대표님이 직접 하실 일: 중요한 것은 한 줄씩(기한 빠른 순), 나머지는 "외 n건"으로 — 끝낸 것은 빠지고 남은 것만 매일 */
   try {
     const co = ceoOpen((await ceoGet(env)).rows);
-    co.filter(function (x) { return x.imp; }).forEach(function (x) { add(S.ceo, { text: cut(x.t, 70), sub: (x.due ? '기한 ' + mdKo(x.due) : '') + (x.no ? (x.due ? ', ' : '') + '[' + x.no + ']' : '') }); });
-    S.ceo.more += co.filter(function (x) { return !x.imp; }).length;
+    co.filter(function (x) { return x.imp; }).forEach(function (x) { add(S.ceo, { text: cut(x.t, 110), sub: (x.due ? '기한 ' + mdKo(x.due) : '') + (x.no ? (x.due ? ', ' : '') + '[' + x.no + ']' : '') }); });
+    const moreImp = S.ceo.more; S.ceo.more += co.filter(function (x) { return !x.imp; }).length; if (moreImp) S.ceo.more_imp = moreImp;  /* 다섯 줄 넘은 중요한 일 수(외 n건(중요 m건)) */
   } catch (e) {}
   /* ② 오늘 일정: 한국 날짜가 [시작, 끝] 안. 여러 날짜면 며칠째인지 */
   (tasks.sched || []).filter(function (x) { return x.from <= today && today <= x.to; })
@@ -960,7 +960,7 @@ export async function askAnswer(env, q, now) {
   const br = await buildBrief(env, now, ASK_LIST);
   const S = {}; br.sections.forEach(function (s) { S[s.key] = s; });
   const cnt = function (s) { return s.items.length + s.more; };
-  const g = function (s, title) { return { key: s.key, title: title || '', items: s.items, more: s.more }; };
+  const g = function (s, title) { return { key: s.key, title: title || '', items: s.items, more: s.more, more_imp: s.more_imp || 0 }; };
   const yday = dayKo(kstDay(Number(now) - 86400000));
   let head = '', groups = [];
   if (it.k === 'decide') { head = cnt(S.decide) ? '정하실 것이 ' + cnt(S.decide) + '건 있습니다.' : '지금 정하실 것은 없습니다.'; if (cnt(S.decide)) groups = [g(S.decide)]; }
@@ -988,7 +988,7 @@ export function briefText(br) {
     if (!s.items.length && !s.more) return;
     L.push('', s.title + ' ' + (s.items.length + s.more) + '건');
     s.items.forEach(function (it) { L.push('- ' + it.text + (it.sub ? ' (' + it.sub + ')' : '')); });
-    if (s.more) L.push('- 외 ' + s.more + '건');
+    if (s.more) L.push('- 외 ' + s.more + '건' + (s.more_imp ? '(중요 ' + s.more_imp + '건)' : ''));
   });
   return L.join('\n').slice(0, 2000);
 }
@@ -2028,7 +2028,20 @@ export async function ceoEv(env, b, by, now) {
     await ceoPut(env, o, now);
     return { ok: true, id: id, row: x };
   }
-  return { ok: false, error: 'act 는 add·done·undo·list 중 하나' };
+  /* 글 고치기(edit: 같은 번호로 글·중요·기한·관련 번호를 바꿈)·빼기(del: 잘못 넣은 줄을 끝냄 표시 없이 지움) — 팀 도구만 */
+  if (act === 'edit' || act === 'del') {
+    const id = num(b.id), i = o.rows.findIndex(function (r) { return r.id === id; });
+    if (i < 0) return { ok: false, error: '그 번호가 없습니다' };
+    if (act === 'del') { o.rows.splice(i, 1); await ceoPut(env, o, now); return { ok: true, id: id, del: 1 }; }
+    const x = o.rows[i];
+    if (b.text != null) { const t0 = String(b.text).replace(/\s+/g, ' ').trim(); if (!t0 || t0.length > 160) return { ok: false, error: '할 일 글은 1~160자' }; x.t = clean(t0, 160); }
+    if (b.imp != null && b.imp !== '') x.imp = Number(b.imp) ? 1 : 0;
+    if (b.due != null) { if (b.due === '') x.due = ''; else { const d = ceoDay(b.due); if (!d) return { ok: false, error: '기한은 2027-01-05 처럼 있는 날짜로' }; x.due = d; } }
+    if (b.no != null) { const n0 = String(b.no).trim().replace(/^\[|\]$/g, ''); if (n0 && !/^\d{1,6}$/.test(n0)) return { ok: false, error: '관련 번호는 숫자만' }; x.no = n0; }
+    await ceoPut(env, o, now);
+    return { ok: true, id: id, row: x };
+  }
+  return { ok: false, error: 'act 는 add·done·undo·edit·del·list 중 하나' };
 }
 /* 일정 칸 줄(앞 "- " 없이). agent_tasks 'sched' 가 없으면 옛 작업목록(훅이 보낸 'list')의 일정 칸 */
 async function schedLines(env) {
@@ -5941,7 +5954,7 @@ function secRender(br){
       ul.appendChild(li);
     });
     w.appendChild(ul);
-    if(s.more)w.appendChild(el('div','sec-more','외 '+s.more+'건'));
+    if(s.more)w.appendChild(el('div','sec-more','외 '+s.more+'건'+(s.more_imp?'(중요 '+s.more_imp+'건)':'')));
     box.appendChild(w);
   });
   document.getElementById('secFt').textContent='만든 시각 '+kst(br.at)+', 버튼을 누를 때마다 새로 만듭니다';
@@ -6007,7 +6020,7 @@ function sqItems(b,g){
     ul.appendChild(li);
   });
   b.appendChild(ul);
-  if(g.more)b.appendChild(el('div','sec-more','외 '+g.more+'건'));
+  if(g.more)b.appendChild(el('div','sec-more','외 '+g.more+'건'+(g.more_imp?'(중요 '+g.more_imp+'건)':'')));
 }
 function sqFill(s,a){
   s.b.appendChild(el('p','sq-h',a.head||''));
