@@ -3313,7 +3313,7 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   if (isG) {
     gMonth = gttsKey(Date.now());
     if (env.GOOGLE_TTS_KEY && env.DB) {
-      const u = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind(gMonth).first().catch(function () { return null; });
+      const u = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind(gMonth).first().catch(function () { return { v: GTTS_MONTH_MAX }; });  /* [229] 못 읽으면 다 쓴 것으로 보고 예전 목소리로(요금이 나가지 않는 쪽) */
       useG = (Number(u && u.v) || 0) + text.length <= GTTS_MONTH_MAX;
     }
     if (!useG) vo = azFb();
@@ -5187,8 +5187,8 @@ function voCur(a){var cs=TTS_C[a]||[],pk=TTS_PICK[a];if(!pk)return 0;for(var i=0
 var VO_HZ=${JSON.stringify(TTS_VOICE_HZ)};  /* [182] 서버 표(TTS_VOICE_HZ) 그대로 — 다국어 목소리 포함 */
 function voHz(o){return (VO_HZ[o.v]||215)*(1+(parseInt(o.p,10)||0)/100);}
 function voDesc(o,a){if(!VO_HZ[o.v])return '한국어 목소리 · '+(parseInt(o.r,10)||0)+'% 빠르게';  /* [209] 아직 높이를 안 잰 목소리 */
-  var r=parseInt(o.r,10)||0,cs=TTS_C[a]||[o],me=voHz(o),n=0;for(var i=0;i<cs.length;i++)if(voHz(cs[i])<me)n++;
-  var h=cs.length<2?'보통 높이 목소리':n===0?'낮고 차분한 목소리':n>=cs.length-1?'높고 밝은 목소리':'중간 높이 목소리';return h+' · '+r+'% 빠르게';}  /* [209] 이제 모두 한국어 목소리라 '한국어 목소리' 표시 뺌 */
+  /* [229] 팀 안 순서가 아니라 높이(Hz) 구간으로 — 같은 목소리는 어느 팀에서나 같은 설명 */
+  var h=voHz(o);return (h<195?'낮고 차분한 목소리':h<220?'중간 높이 목소리':'높고 밝은 목소리')+' · '+(parseInt(o.r,10)||0)+'% 빠르게';}
 function voMsg(s){VO_MSG=s||'';var m=document.getElementById('voMsg');if(m){m.textContent=VO_MSG;m.hidden=!VO_MSG;}}
 /* 버튼 글·막힘만 바꾼다(다시 그리지 않음) */
 function voMark(){
