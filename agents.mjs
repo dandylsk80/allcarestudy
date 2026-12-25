@@ -179,12 +179,15 @@ function cleanDecide(d) {
   const options = (Array.isArray(d.options) ? d.options : []).slice(0, 6).map(function (o) {
     const key = clean(o && o.key, 8).toUpperCase().replace(/[^A-Z0-9가-힣]/g, '');
     if (!key || seen[key] || key === '보류') return null; seen[key] = 1;
-    return { key: key, title: clean(o.title, 80), desc: clean(o.desc, 600), rec: !!o.rec,
+    return { key: key, title: clean(o.title, 80), desc: clean(o.desc, 600), good: clean(o.good, 70), risk: clean(o.risk, 70), rec: !!o.rec, /* [232] good·risk: 접지 않고 늘 보이는 좋은 점·아쉬운 점 */
       files: (Array.isArray(o.files) ? o.files : []).map(num).filter(Boolean).slice(0, 4) };
   }).filter(Boolean);
   if (!what.length || !options.length) return null;
   const task = clean(d.task, 12).replace(/[^0-9A-Za-z-]/g, '');
-  return task ? { what: what, options: options, task: task } : { what: what, options: options };
+  const out = { what: what, options: options }; if (task) out.task = task;
+  /* [232] 할 일 칸과 같은 네 가지: 왜 / 안 정하면 / 걸리는 시간 / 추천 이유 */
+  [['why', 120], ['miss', 120], ['mins', 30], ['rec_why', 120]].forEach(function (f) { const v = clean(d[f[0]], f[1]); if (v) out[f[0]] = v; });
+  return out;
 }
 /* 본부팀 보고(채팅) 한 줄 — agent_chat 표가 없으면 조용히 넘어간다(지시·기록 처리는 막지 않음) */
 async function chatAdd(env, who, inboxId, text, pc, test) {
@@ -413,7 +416,7 @@ async function handleLog(request, env) {
   /* [226] 대표님이 "했어/연결했어"라고 말한 할 일을 비서실장이 대신 [했어요] */
   if (b.ev === 'sec-ceo') {
     if (!(await secAuth(env, b.sec_id, now))) return J({ ok: false, error: '대표님이 직접 한 말(1시간 안)에만 할 수 있습니다' });
-    return J(await ceoPress(env, b.id, !!b.undo));
+    return J(await ceoPress(env, b.id, b.undo ? 'undo' : ['done', 'later', 'skip', 'undo'].indexOf(b.act) >= 0 ? b.act : 'done'));
   }
   if (b.ev === 'sec-reply') {
     if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
@@ -613,6 +616,8 @@ async function handleLog(request, env) {
     return J(await itemsMd(env, now));
   }
   /* [222] 대표님이 직접 할 일 넣기·끝내기(명령줄 list.mjs ceo …) */
+  /* [231] 저절로 확인(ceo-check.mjs): 이미 끝난 일을 끝냄으로 — note 는 근거 한 줄 */
+  if (b.ev === 'ceo' && b.act === 'auto') { if (!clean(b.note, 100)) return J({ ok: false, error: '확인한 근거(note)가 필요합니다' }); return J(await ceoPress(env, b.id, 'done', clean(b.note, 100))); }
   if (b.ev === 'ceo') return J(await ceoEv(env, b, teamLabel(teamOf(b)) + '·' + (PC_LABEL[pc] || pc), now));
   /* [132-3] 컴퓨터 도구(채널 list_add·list_note·list_sched, 명령줄 list.mjs)·작업목록 사본 커밋 임대 — 스위치가 켜진 뒤에만 */
   if (b.ev === 'item-add' || b.ev === 'item-note' || b.ev === 'sched' || b.ev === 'md-writer') {
@@ -989,6 +994,15 @@ async function askInbox(env, id) {
   return { head: head, groups: [{ key: x.status === 'decide' ? 'decide' : x.status === 'done' ? 'done' : 'doing', title: '', items: items, more: 0 }], notes: notes };
 }
 export async function askAnswer(env, q, now) {
+  /* [232] '할일8 …무슨 말' — 비서실장이 꺼져 있어도 적어 둔 설명으로 답 */
+  const cq = String(q || '').match(/^할일(\d{1,5})(?!\d)/);
+  if (cq) { const x = (await ceoGet(env)).rows.find(function (r) { return r.id === num(cq[1]); }); if (x && x.why) return ceoPlain(x); }
+  const dq = String(q || '').match(/^결정 (\S+) .*무슨 말인지/);
+  if (dq) {
+    const x = (await decisionList(env)).find(function (r) { return r.target === dq[1]; }), f = (x && x.info) || null;
+    if (x) return { head: '‘' + x.title + '’ 이건 이런 거예요.', groups: [{ key: 'decide', title: '', more: 0, items: (f ? [['왜 정하나요', f.why || f.what.join(' ')], ['안 정하면', f.miss], ['걸리는 시간', f.mins]] : []).filter(function (p) { return p[1]; }).map(function (p) { return { text: p[0] + ': ' + p[1], sub: '' }; })
+      .concat(x.options.map(function (o) { return { text: o.key + '안 ' + o.title + (o.rec ? ' (추천)' : ''), sub: o.desc || '' }; })).concat(f && f.rec_why ? [{ text: '추천 이유: ' + f.rec_why, sub: '' }] : []) }], notes: [] };
+  }
   const it = askIntent(q);
   if (it.k === 'task') return await askTask(env, it.n);
   if (it.k === 'inbox') return await askInbox(env, it.id);
@@ -1365,7 +1379,8 @@ export async function itemsMd(env, now) {
   { const co = ceoOpen((await ceoGet(env)).rows), ni = co.filter(function (x) { return x.imp; }).length;
     L.push('', '## 대표님이 직접 할 일 — 남은 ' + co.length + '건(중요 ' + ni + '건). 끝내면 화면 [했어요] 또는 list.mjs ceo done <번호>');
     if (!co.length) L.push('없음');
-    co.forEach(function (x) { L.push('- 할일' + x.id + ' ' + ceoLine(x)); }); }
+    co.forEach(function (x) { L.push('- 할일' + x.id + ' ' + ceoLine(x)); if (x.miss) L.push('  안 하면: ' + x.miss + (x.rec ? ' / 추천: ' + CEO_REC[x.rec] : '')); });
+    const la = ceoParts((await ceoGet(env)).rows).later; if (la.length) L.push('(나중에로 미루신 일 ' + la.length + '건 — 재촉하지 않음: ' + la.map(function (x) { return '할일' + x.id + ' ' + x.t; }).join(' · ') + ')'); }
   const head = function (x) {
     const s = x._s, title = mdLine(itemTitle(x)).replace(/\n/g, ' ');
     const refs = String(x.old_refs || '').split(',').map(function (r) { return r.trim(); }).filter(Boolean);
@@ -1393,7 +1408,8 @@ export async function itemsMd(env, now) {
       if (dj) {
         if (Array.isArray(dj.what) && dj.what.length) out.push('무엇을 정하나: ' + dj.what.join(' '));
         (dj.options || []).forEach(function (o) { out.push(o.key + ' ' + o.title + (o.desc ? ' — ' + o.desc : '')); });
-        const r = (dj.options || []).find(function (o) { return o.rec; }); if (r) out.push('추천: ' + r.key + ' ' + r.title);
+        [['왜', dj.why], ['안 정하면', dj.miss]].forEach(function (f) { if (f[1]) out.push(f[0] + ': ' + f[1]); });
+        const r = (dj.options || []).find(function (o) { return o.rec; }); if (r) out.push('추천: ' + r.key + ' ' + r.title + (dj.rec_why ? ' — ' + dj.rec_why : ''));
       }
     }
     if ((s.k === 'done' || s.k === 'decide') && x.result) out.push('결과: ' + mdLine(x.result));
@@ -2002,82 +2018,166 @@ async function itemFind(env, q) {
    팀이 대신 못 하는 대표님 손일(사이트맵 제출·열쇠 넣기·스크립트 붙여넣기·서치콘솔 확인 등)을 한 칸에 모은다.
    agent_tasks 'ceo-todo' = { n: 다음 번호, rows: [{ id, t(할 일 글), no(관련 목록 번호), imp(1=중요), due(YYYY-MM-DD), ts, done_ts, by }] }
    - 넣기·끝내기: 팀 도구 ev 'ceo'({act:'add', text, no, imp, due} / {act:'done', id} / {act:'list'}) — 명령줄 list.mjs ceo …
-   - 화면 [했어요]: op 'ceo-done' {id} → 끝냄 + 보고 채팅 한 줄(관련 번호가 있으면 그 번호로) → 팀이 이어서 함
+   - 화면 버튼: op 'ceo-act' {id, act:'done'|'later'|'skip'|'undo'}(옛 op 'ceo-done'·'ceo-undo' 도 받음). [했어요] → 끝냄 + 보고 채팅 한 줄(관련 번호가 있으면 그 번호로) → 팀이 이어서 함
    - 작업목록 사본 맨 위(일정 다음) '## 대표님이 직접 할 일' 칸 → 비서실장 아침 브리핑이 중요한 것부터 남은 것만 매일 알림
-   - 끝낸 것은 3일 동안만 화면에 '끝냄'으로 보이고 그 뒤 지움. 같은 글이 남아 있으면 새로 안 넣고 중요·기한만 고침 */
-const CEO_MAX = 60, CEO_DONE_KEEP = 3 * 86400000;
+   - 끝낸 것은 3일 동안만 화면에 '끝냄'으로 보이고 그 뒤 지움. 같은 제목이 남아 있으면 새로 안 넣고 그 줄을 고침 */
+/* 2026-12-26 [231]·[232] 버튼 3개(했어요·나중에·안 할래요)와 쉬운 설명 칸
+   행에 더해진 칸: why(왜) miss(안 하면) mins(걸리는 시간) rec('must'|'good'|'skip') rec_why(추천 이유) steps([{s, copy, url}]) chk(저절로 확인할 조건)
+     later_ts(나중에로 미룸) skip_ts(안 할래요) done_by('대표님'|'자동 확인'|팀) done_note(확인한 근거) fu(이 버튼으로 만든 지시 번호)
+   o.skips = [{ id, t, no, chk, ts }] — 안 하겠다고 하신 일. 화면에서 사라진 뒤에도 남겨 같은 일을 다시 올리지 못하게 한다(300개)
+   한 줄(JSON)을 통째로 읽고 쓰므로, 읽은 뒤 다른 곳이 먼저 썼으면(값이 달라졌으면) 다시 읽어 되풀이한다 — 버튼을 잇달아 눌러도 앞의 것이 안 지워진다 */
+const CEO_DONE_KEEP = 3 * 86400000, CEO_SKIP_KEEP = 30 * 86400000, CEO_SKIPS = 300;
 /* 읽기 실패·값 깨짐이면 err:1 — 넣기·끝내기는 이때 저장하지 않는다(빈 목록으로 덮어써 통째로 지워지지 않게). 보기·브리핑은 빈 목록으로 */
 async function ceoGet(env) {
   let r = null;
-  try { r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'ceo-todo'").first(); } catch (e) { return { n: 1, rows: [], err: 1 }; }
-  if (!r || r.v == null || r.v === '') return { n: 1, rows: [] };
+  try { r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'ceo-todo'").first(); } catch (e) { return { n: 1, rows: [], skips: [], err: 1 }; }
+  if (!r) return { n: 1, rows: [], skips: [], raw: null };
+  if (r.v == null || r.v === '') return { n: 1, rows: [], skips: [], raw: '' };
   try {
     const o = JSON.parse(r.v);
-    if (!o || typeof o !== 'object' || !Array.isArray(o.rows)) return { n: 1, rows: [], err: 1 };
-    return { n: num(o.n) || 1, rows: o.rows };
-  } catch (e) { return { n: 1, rows: [], err: 1 }; }
+    if (!o || typeof o !== 'object' || !Array.isArray(o.rows)) return { n: 1, rows: [], skips: [], err: 1 };
+    return { n: num(o.n) || 1, rows: o.rows, skips: Array.isArray(o.skips) ? o.skips : [], raw: r.v };
+  } catch (e) { return { n: 1, rows: [], skips: [], err: 1 }; }
 }
 /* 진짜 있는 날짜만(2027-13-45 거절) */
 function ceoDay(d) { d = String(d || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null; const t = Date.parse(d + 'T00:00:00Z'); return !isNaN(t) && new Date(t).toISOString().slice(0, 10) === d ? d : null; }
+const CEO_AGAIN = 'ceo-again';
 async function ceoPut(env, o, now) {
-  o.rows = o.rows.filter(function (x) { return !x.done_ts || now - x.done_ts < CEO_DONE_KEEP; });
-  await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('ceo-todo', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts").bind(JSON.stringify(o), now).run();
+  const rows = o.rows.filter(function (x) { return x.done_ts ? now - x.done_ts < CEO_DONE_KEEP : x.skip_ts ? now - x.skip_ts < CEO_SKIP_KEEP : true; });
+  const v = JSON.stringify({ n: o.n, rows: rows, skips: (o.skips || []).slice(-CEO_SKIPS) });
+  const r = o.raw == null
+    ? await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('ceo-todo', ?1, ?2, '', 0) ON CONFLICT(k) DO NOTHING RETURNING k").bind(v, now).first()
+    : await env.DB.prepare("UPDATE agent_tasks SET v = ?1, ts = ?2 WHERE k = 'ceo-todo' AND COALESCE(v, '') = ?3 RETURNING k").bind(v, now, o.raw).first();
+  if (!r) throw new Error(CEO_AGAIN);
+  o.raw = v;
   await lvBump(env);
 }
-/* 남은 일: 중요 먼저 → 기한 빠른 순(기한 없음 뒤) → 넣은 순 */
+async function ceoTry(fn) {
+  for (let i = 0; ; i++) {
+    try { return await fn(); }
+    catch (e) { if (!e || e.message !== CEO_AGAIN) throw e; if (i >= 5) return { ok: false, error: '다른 곳에서 같은 목록을 고치는 중입니다 — 한 번 더 눌러 주세요' }; }
+  }
+}
+/* 남은 일: 중요 먼저 → 기한 빠른 순(기한 없음 뒤) → 넣은 순. '나중에'·'안 할래요'는 빠진다(브리핑·알림·기한 지남도 여기만 봄) */
 export function ceoOpen(rows) {
-  return (rows || []).filter(function (x) { return !x.done_ts; }).sort(function (a, b) {
+  return (rows || []).filter(function (x) { return !x.done_ts && !x.later_ts && !x.skip_ts; }).sort(function (a, b) {
     return (b.imp ? 1 : 0) - (a.imp ? 1 : 0) || String(a.due || '9999').localeCompare(String(b.due || '9999')) || a.id - b.id;
   });
 }
+/* 화면·비서실장이 쓰는 네 묶음 */
+export function ceoParts(rows) {
+  const by = function (k) { return (rows || []).filter(function (x) { return x[k] && (k === 'done_ts' || !x.done_ts); }).sort(function (a, b) { return b[k] - a[k]; }); };
+  return { open: ceoOpen(rows), later: by('later_ts').filter(function (x) { return !x.skip_ts; }), done: by('done_ts'), skipped: by('skip_ts') };
+}
+const CEO_REC = { must: '꼭 하세요', good: '하면 좋아요', skip: '안 해도 돼요' };
 function ceoLine(x) { return (x.imp ? '(중요) ' : '') + x.t + (x.due ? ' — 기한 ' + x.due : '') + (x.no ? ' [' + x.no + ']' : ''); }
-export async function ceoEv(env, b, by, now) {
+/* 같은 일인지: 글자만 남겨 견줌 */
+function ceoNorm(t) { return String(t || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, ''); }
+function ceoLike(a, b) {
+  a = ceoNorm(a); b = ceoNorm(b); if (!a || !b) return 0; if (a === b) return 1;
+  const g = function (s) { const m = {}; for (let i = 0; i < s.length - 1; i++) { const k = s.substr(i, 2); m[k] = (m[k] || 0) + 1; } return m; };
+  const A = g(a), B = g(b); let hit = 0; for (const k in A) if (B[k]) hit += Math.min(A[k], B[k]);
+  return 2 * hit / Math.max(1, a.length + b.length - 2);
+}
+/* 여러 줄 붙여넣기 글은 줄바꿈·들여쓰기를 그대로 둔다 */
+function ceoCopy(s) { return String(s == null ? '' : s).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').trim(); }
+/* 저절로 확인할 조건 — 정해진 모양만(sites-tools/agentlog/ceo-check.mjs 가 읽는다) */
+function ceoChk(c) {
+  if (c == null || c === '') return { v: null };
+  if (typeof c !== 'object') return { err: 'chk 모양이 맞지 않습니다' };
+  const k = String(c.k || ''), host = String(c.host || ''), path = String(c.path || '');
+  if (k === 'secret') { const d = String(c.dir || ''), n = String(c.name || ''); if (!/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+){0,4}$/.test(d) || !/^[A-Z0-9_]{2,40}$/.test(n)) return { err: 'chk secret 은 dir(폴더)·name(비밀값 이름)' }; return { v: { k: k, dir: d, name: n } }; }
+  if (k === 'crawl') { const ua = String(c.ua || ''); if (!/^[a-z0-9.-]{4,80}$/.test(host) || !/^\/[A-Za-z0-9_./-]{0,120}$/.test(path) || !/^[A-Za-z0-9./]{3,30}$/.test(ua)) return { err: 'chk crawl 은 host·path·ua(로봇 이름)' }; return { v: { k: k, host: host, path: path, ua: ua, since: num(c.since) || Date.now() } }; }
+  return { err: 'chk 종류는 secret·crawl' };
+}
+/* 제목·설명 칸을 검사해 x 에 담는다. need=1 이면 새 규격 칸이 다 있어야 한다. 틀리면 이유 글 */
+function ceoFill(x, b, need) {
+  const one = function (v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); };
+  if (need || b.text != null) {
+    const t = one(b.text); if (!t) return '제목(text)이 필요합니다';
+    if (t.length > 40) return '제목은 쉬운 말 한 줄 40자 안으로(지금 ' + t.length + '자) — 누르는 순서·주소는 steps 로';
+    if (/https?:|www\.|\.(com|kr|net|xml)\b|→/i.test(t)) return '제목에 주소나 누르는 순서(→)를 넣지 않습니다 — steps 로';
+    const en = (t.match(/[A-Za-z]{2,}/g) || []).filter(function (w) { return !/^(PC|CCTV|TV|QR|AI)$/.test(w); });
+    if (en.length) return '제목에 영어를 넣지 않습니다(' + en.slice(0, 3).join(', ') + ') — 쉬운 우리말로';
+    x.t = clean(t, 40);
+  }
+  const F = [['why', '왜 하는지', 90], ['miss', '안 하면 어떻게 되는지', 90], ['mins', '걸리는 시간', 20], ['rec_why', '추천 이유', 90]];
+  for (const f of F) {
+    if (!need && b[f[0]] == null) continue;
+    const v = one(b[f[0]]); if (!v) return f[1] + '(' + f[0] + ')가 필요합니다';
+    if (v.length > f[2]) return f[1] + '(' + f[0] + ')는 ' + f[2] + '자 안으로(지금 ' + v.length + '자)';
+    x[f[0]] = clean(v, f[2]);
+  }
+  if (need || b.rec != null) { if (!Object.prototype.hasOwnProperty.call(CEO_REC, String(b.rec))) return '추천(rec)은 must(꼭 하세요)·good(하면 좋아요)·skip(안 해도 돼요) 중 하나'; x.rec = String(b.rec); }
+  if (need || b.steps != null) {
+    if (!Array.isArray(b.steps) || !b.steps.length || b.steps.length > 12) return '하는 법(steps)은 1~12단계';
+    const st = [];
+    for (const q of b.steps) {
+      const s = one(q && q.s); if (!s || s.length > 140) return '하는 법 한 단계는 1~140자';
+      const y = { s: clean(s, 140) }, c = ceoCopy(q.copy), u = one(q.url);
+      if (c) { if (c.length > 600) return '복사할 글은 600자 안으로'; y.copy = c; }
+      if (u) { if (!/^https:\/\/[^\s"'<>]{4,300}$/.test(u)) return '열 주소(url)는 https:// 로'; y.url = u; }
+      st.push(y);
+    }
+    x.steps = st;
+  }
+  if (b.imp != null && b.imp !== '') x.imp = Number(b.imp) ? 1 : 0;
+  if (b.due != null) { if (b.due === '') x.due = ''; else { const d = ceoDay(b.due); if (!d) return '기한은 2027-01-05 처럼 있는 날짜로 — 지금 "' + clean(b.due, 20) + '"'; x.due = d; } }
+  /* 관련 번호는 목록 번호 숫자만(예 214, [214]) — 132-D1 같은 글은 거절(엉뚱한 번호로 지시가 가지 않게) */
+  if (b.no != null) { const n0 = String(b.no).trim().replace(/^\[|\]$/g, ''); if (n0 && !/^\d{1,6}$/.test(n0)) return '관련 번호는 숫자만(예 214) — 지금 "' + clean(n0, 20) + '"'; x.no = n0; }
+  if (b.chk !== undefined) { const c = ceoChk(b.chk); if (c.err) return c.err; if (c.v) x.chk = c.v; else delete x.chk; }
+  return '';
+}
+export async function ceoEv(env, b, by, now) { return await ceoTry(function () { return ceoEv1(env, b, by, now); }); }
+async function ceoEv1(env, b, by, now) {
   const act = String(b.act || '');
   const o = await ceoGet(env);
   if (o.err && act !== 'list') return { ok: false, error: '대표님 할 일 목록을 읽지 못했습니다 — 잠시 뒤 다시(지금 목록은 그대로 둠)' };
-  if (act === 'list') return { ok: true, open: ceoOpen(o.rows), done: o.rows.filter(function (x) { return x.done_ts; }) };
+  if (act === 'list' && o.err) return { ok: false, error: '대표님 할 일 목록을 읽지 못했습니다 — 잠시 뒤 다시' };
+  if (act === 'list') return Object.assign({ ok: true, skips: o.skips }, ceoParts(o.rows));
   if (act === 'add') {
-    const t0 = String(b.text == null ? '' : b.text).replace(/\s+/g, ' ').trim();
-    if (!t0) return { ok: false, error: 'text(대표님이 하실 일 글)가 필요합니다' };
-    if (t0.length > 160) return { ok: false, error: '할 일 글은 160자 안으로(지금 ' + t0.length + '자)' };
-    const t = clean(t0, 160);
-    /* 관련 번호는 목록 번호 숫자만(예 214, [214]) — 132-D1 같은 글은 거절(엉뚱한 번호로 지시가 가지 않게) */
-    const no0 = String(b.no == null ? '' : b.no).trim().replace(/^\[|\]$/g, '');
-    if (no0 && !/^\d{1,6}$/.test(no0)) return { ok: false, error: '관련 번호는 숫자만(예 214) — 지금 "' + clean(no0, 20) + '"' };
-    const no = no0;
-    const due = b.due ? ceoDay(b.due) : '';
-    if (b.due && !due) return { ok: false, error: '기한은 2027-01-05 처럼 있는 날짜로 — 지금 "' + clean(b.due, 20) + '"' };
-    const imp = b.imp ? 1 : 0;
-    const same = o.rows.find(function (x) { return !x.done_ts && x.t === t; });
-    if (same) { same.imp = imp || same.imp; if (due) same.due = due; if (no) same.no = no; await ceoPut(env, o, now); return { ok: true, id: same.id, same: 1 }; }
-    if (ceoOpen(o.rows).length >= CEO_MAX) return { ok: false, error: '남은 일이 ' + CEO_MAX + '개를 넘습니다 — 끝낸 것부터 정리' };
-    const x = { id: o.n++, t: t, no: no, imp: imp, due: due, ts: now, by: clean(by, 20) };
-    o.rows.push(x);
+    const x = { id: 0, t: '', no: '', imp: 0, due: '', ts: now, by: clean(by, 20) };
+    const bad = ceoFill(x, b, 1); if (bad) return { ok: false, error: bad };
+    /* 안 하겠다고 하신 일은 다시 올리지 않는다. 비슷하기만 한 다른 일이면 force:'이유' 로 */
+    if (!b.force) {
+      const ck = x.chk ? JSON.stringify(Object.assign({}, x.chk, { since: 0 })) : '';
+      const sk = o.skips.find(function (s) { return ceoLike(s.t, x.t) >= 0.6 || (ck && s.chk && JSON.stringify(Object.assign({}, s.chk, { since: 0 })) === ck); });
+      const sn = !sk && x.no && o.skips.find(function (s) { return s.no === x.no; });
+      if (sn) return { ok: false, skipped: sn.id, error: '같은 일 [' + x.no + '] 에서 대표님이 안 하겠다고 하신 것이 있습니다(할일' + sn.id + ' "' + sn.t + '") — 말만 바꾼 같은 일이면 올리지 마세요. 정말 다른 일이면 --force "이유"' };
+      if (sk) return { ok: false, skipped: sk.id, error: '대표님이 안 하겠다고 하신 일과 같거나 비슷합니다(할일' + sk.id + ' "' + sk.t + '") — 올리지 말고 그 부분을 빼고 마무리하세요. 정말 다른 일이거나 대표님이 다시 시키셨을 때만 --force "이유"' };
+    }
+    const same = o.rows.find(function (q) { return !q.done_ts && !q.skip_ts && ceoNorm(q.t) === ceoNorm(x.t); });
+    if (same) { const bad2 = ceoFill(same, Object.assign({}, b, { imp: x.imp || same.imp, due: x.due || same.due || '', no: x.no || same.no || '' }), 0); if (bad2) return { ok: false, error: bad2 }; await ceoPut(env, o, now); return { ok: true, id: same.id, same: 1 }; }
+    x.id = o.n++; o.rows.push(x);
     await ceoPut(env, o, now);
     return { ok: true, id: x.id };
   }
-  if (act === 'done' || act === 'undo') {
-    const id = num(b.id), x = o.rows.find(function (r) { return r.id === id; });
-    if (!x) return { ok: false, error: '그 번호가 없습니다' };
-    if (act === 'done') { if (x.done_ts) return { ok: true, id: id, already: 1 }; x.done_ts = now; x.done_by = clean(by, 20); }
-    else { delete x.done_ts; delete x.done_by; }  /* fu(만든 지시 번호)는 화면 처리 쪽이 취소에 쓰고 나서 남아도 무해 */
+  const id = num(b.id), i = o.rows.findIndex(function (r) { return r.id === id; });
+  if (['done', 'undo', 'later', 'skip', 'edit', 'del'].indexOf(act) < 0) return { ok: false, error: 'act 는 add·done·later·skip·undo·edit·del·list 중 하나' };
+  if (i < 0) return { ok: false, error: '그 번호가 없습니다' };
+  const x = o.rows[i], was = x.done_ts ? 'done' : x.skip_ts ? 'skip' : x.later_ts ? 'later' : 'open';
+  if (act === 'del') { o.rows.splice(i, 1); await ceoPut(env, o, now); return { ok: true, id: id, del: 1 }; }
+  if (act === 'edit') {
+    const bad = ceoFill(x, b, 0); if (bad) return { ok: false, error: bad };
     await ceoPut(env, o, now);
     return { ok: true, id: id, row: x };
   }
-  /* 글 고치기(edit: 같은 번호로 글·중요·기한·관련 번호를 바꿈)·빼기(del: 잘못 넣은 줄을 끝냄 표시 없이 지움) — 팀 도구만 */
-  if (act === 'edit' || act === 'del') {
-    const id = num(b.id), i = o.rows.findIndex(function (r) { return r.id === id; });
-    if (i < 0) return { ok: false, error: '그 번호가 없습니다' };
-    if (act === 'del') { o.rows.splice(i, 1); await ceoPut(env, o, now); return { ok: true, id: id, del: 1 }; }
-    const x = o.rows[i];
-    if (b.text != null) { const t0 = String(b.text).replace(/\s+/g, ' ').trim(); if (!t0 || t0.length > 160) return { ok: false, error: '할 일 글은 1~160자' }; x.t = clean(t0, 160); }
-    if (b.imp != null && b.imp !== '') x.imp = Number(b.imp) ? 1 : 0;
-    if (b.due != null) { if (b.due === '') x.due = ''; else { const d = ceoDay(b.due); if (!d) return { ok: false, error: '기한은 2027-01-05 처럼 있는 날짜로' }; x.due = d; } }
-    if (b.no != null) { const n0 = String(b.no).trim().replace(/^\[|\]$/g, ''); if (n0 && !/^\d{1,6}$/.test(n0)) return { ok: false, error: '관련 번호는 숫자만' }; x.no = n0; }
-    await ceoPut(env, o, now);
-    return { ok: true, id: id, row: x };
-  }
-  return { ok: false, error: 'act 는 add·done·undo·edit·del·list 중 하나' };
+  if ((act === 'undo' && was === 'open') || act === was) return { ok: true, id: id, already: 1, row: x };
+  if (act !== 'undo' && (was === 'done' || was === 'skip')) return { ok: false, error: was === 'done' ? '이미 끝낸 일입니다 — 먼저 되돌리기를 눌러 주세요' : '안 하기로 하신 일입니다 — 먼저 되돌리기를 눌러 주세요' };
+  if (was === 'skip') o.skips = o.skips.filter(function (s) { return s.id !== id; });
+  const fu0 = num(x.fu);
+  if (act === 'undo' && x.done_by === '자동 확인') delete x.chk; /* 저절로 끝냄을 대표님이 되돌리셨으면 다시 저절로 끝내지 않는다 */
+  delete x.done_ts; delete x.done_by; delete x.done_note; delete x.skip_ts; delete x.later_ts; delete x.fu;
+  if (act === 'done') { x.done_ts = now; x.done_by = clean(by, 20); if (b.note) x.done_note = clean(b.note, 160); }
+  if (act === 'later') x.later_ts = now;
+  if (act === 'skip') { x.skip_ts = now; o.skips.push(Object.assign({ id: id, t: x.t, no: x.no || '', ts: now }, x.chk ? { chk: x.chk } : {})); }
+  await ceoPut(env, o, now);
+  return { ok: true, id: id, row: x, was: was, fu0: fu0 };
+}
+/* 한 건을 쉬운 글로(비서실장이 꺼져 있을 때 [무슨 말이에요?] 기본 답) */
+export function ceoPlain(x) {
+  return { head: '‘' + x.t + '’ 이 일은 이런 거예요.', groups: [{ key: 'ceo', title: '', more: 0, items: [['왜 하나요', x.why], ['안 하면', x.miss], ['걸리는 시간', x.mins], ['팀 추천', x.rec ? CEO_REC[x.rec] + (x.rec_why ? ' — ' + x.rec_why : '') : '']]
+    .filter(function (p) { return p[1]; }).map(function (p) { return { text: p[0] + ': ' + p[1], sub: '' }; }) }], notes: [] };
 }
 /* 일정 칸 줄(앞 "- " 없이). agent_tasks 'sched' 가 없으면 옛 작업목록(훅이 보낸 'list')의 일정 칸 */
 async function schedLines(env) {
@@ -2858,11 +2958,11 @@ async function secState(env, now) {
       return o;
     }),
     /* [133] 답을 기다리는 결정(지시함 #번호·작업목록 번호) — decide_answer 의 target 은 여기 target 그대로 */
-    decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: ion ? '결정 필요' : x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : ''); }), answered: x.answered ? '답함: ' + (x.kind === 'i' && x.answer ? ansSaid(x.answer) : (x.answer || '')) : '' }; }),
+    decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: ion ? '결정 필요' : x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, info: x.info || undefined, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : '') + (o.desc ? ' — ' + o.desc : ''); }), answered: x.answered ? '답함: ' + (x.kind === 'i' && x.answer ? ansSaid(x.answer) : (x.answer || '')) : '' }; }),
     teams: teams,
     brief: brief,
     /* [226] 할 일을 말하기 전에 보는 칸: 남은 것(todo)·이미 하신 것(done_recent). claude.ai 채팅 연결은 실제로 쓴 마지막 시각 */
-    ceo_todo: await (async function () { const o = await ceoGet(env); if (o.err) return '확인 못 함'; return { todo: ceoOpen(o.rows).map(function (x) { return { id: x.id, t: x.t, no: x.no || '', imp: !!x.imp, due: x.due || '' }; }), done_recent: o.rows.filter(function (x) { return x.done_ts; }).map(function (x) { return { id: x.id, t: x.t, done_kst: kstDay(x.done_ts) + ' ' + kstHm(x.done_ts) }; }) }; })(),
+    ceo_todo: await (async function () { const o = await ceoGet(env); if (o.err) return '확인 못 함'; const P = ceoParts(o.rows), sh = function (x) { return { id: x.id, t: x.t, no: x.no || '', imp: !!x.imp, due: x.due || '', why: x.why || '', miss: x.miss || '', mins: x.mins || '', rec: x.rec ? CEO_REC[x.rec] + (x.rec_why ? ' — ' + x.rec_why : '') : '', steps: (x.steps || []).map(function (q) { return q.s; }) }; }; return { todo: P.open.map(sh), later: P.later.map(sh), skipped: P.skipped.map(function (x) { return { id: x.id, t: x.t }; }), done_recent: P.done.map(function (x) { return { id: x.id, t: x.t, done_kst: kstDay(x.done_ts) + ' ' + kstHm(x.done_ts) }; }) }; })(),
     chat_connector: await (async function () { try { const r = await env.DB.prepare("SELECT MAX(ts) ts FROM (SELECT ts FROM agent_tasks WHERE k = 'link-seen' UNION ALL SELECT ts FROM agent_inbox WHERE text LIKE ?1)").bind(LINK_TAG + '%').first(); return r && r.ts ? '연결돼 있음(마지막 사용 ' + kstDay(r.ts) + ' ' + kstHm(r.ts) + ')' : '아직 쓴 기록 없음'; } catch (e) { return '확인 못 함'; } })(),
     items_on: ion ? 1 : 0
   };
@@ -2920,9 +3020,9 @@ async function decisionList(env) {
     let dj = null; if (x.decide_json) { try { dj = JSON.parse(x.decide_json); } catch (e) {} }
     if (dj && dj.task) linked[nUp(dj.task)] = 1;
     if (x.status !== 'decide' && !x.answer) continue;
-    const opts = dj ? (dj.options || []).map(function (o) { return { key: o.key, title: cut(o.title, 40), rec: !!o.rec }; }) : on ? taskOpts(itemBody(x)).opts : [];
+    const opts = dj ? (dj.options || []).map(function (o) { return { key: o.key, title: cut(o.title, 40), rec: !!o.rec, desc: cut([o.desc, o.good && '좋은 점: ' + o.good, o.risk && '아쉬운 점: ' + o.risk].filter(Boolean).join(' / '), 300) }; }) : on ? taskOpts(itemBody(x)).opts : [];
     out.push({ kind: 'i', target: on ? refNo(x.id) : '#' + x.id, id: x.id, title: cut(first(x.result) || (on ? itemTitle(x) : first(x.text)), 80), test: !!x.test,
-      options: opts, answered: x.status !== 'decide' || !!x.answer, answer: x.answer || '' });
+      info: dj ? { what: dj.what || [], why: dj.why || '', miss: dj.miss || '', mins: dj.mins || '', rec_why: dj.rec_why || '' } : null, options: opts, answered: x.status !== 'decide' || !!x.answer, answer: x.answer || '' });
   }
   const ta = await taskAnswers(env, tasksTs);
   (tasks.decide || []).forEach(function (x) {
@@ -2932,22 +3032,46 @@ async function decisionList(env) {
   });
   return out;
 }
-/* [했어요]·[되돌리기] — 화면 버튼과 비서실장(ev 'sec-ceo') 공용 */
-async function ceoPress(env, id, undo) {
-  const r = await ceoEv(env, { act: undo ? 'undo' : 'done', id: id }, '대표님', Date.now());
-  if (r.ok && r.row && !r.already) {
-    try { await chatAdd(env, 'me', num(r.row.no) || null, (undo ? '대표님이 되돌렸어요(아직 안 함): ' : '대표님이 했어요: ') + r.row.t, '', 0); } catch (e) {}
-    /* 관련 번호가 있으면 팀이 이어서 하도록 새 지시 한 줄(예: 열쇠를 넣었으면 그 일을 이어서) */
-    if (!undo && num(r.row.no)) {
-      try {
-        const ins = await inboxInsert(env, '[대표님 했어요] [' + num(r.row.no) + '] ' + r.row.t + ' — 이 일 뒤에 팀이 할 것이 있으면 [' + num(r.row.no) + '] 을 이어서, 없으면 확인만 하고 끝', 0);
-        if (ins && ins.ok && ins.id) { const o = await ceoGet(env), x = o.rows.find(function (q) { return q.id === r.row.id; }); if (x) { x.fu = ins.id; await ceoPut(env, o, Date.now()); } }
-      } catch (e) {}
-    }
-    /* 되돌리면 [했어요] 때 만든 지시가 아직 아무도 안 가져갔을 때만 취소(잘못 눌러 팀이 시작하지 않게) */
-    if (undo && num(r.row.fu)) { try { await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel' WHERE id = ?1 AND status = 'sent'").bind(num(r.row.fu)).run(); await lvBump(env); } catch (e) {} }
+/* [했어요]·[나중에]·[안 할래요]·[되돌리기] — 화면 버튼과 비서실장(ev 'sec-ceo') 공용. 저절로 확인(ev 'ceo' act 'auto')도 여기로 */
+async function ceoPress(env, id, act, auto) {
+  const r = await ceoEv(env, { act: act, id: id, note: auto || '' }, auto ? '자동 확인' : '대표님', Date.now());
+  if (!r.ok || !r.row || r.already) return r;
+  const x = r.row, n = num(x.no), tag = n ? '[' + n + '] ' : '';
+  const say = auto ? '확인해 보니 이미 끝나 있어서 할 일에서 뺐어요: ' : act === 'undo' ? '대표님이 되돌렸어요(다시 남은 일로): ' : act === 'later' ? '대표님이 나중에 하시기로 했어요: ' : act === 'skip' ? '대표님이 안 하시기로 했어요: ' : '대표님이 했어요: ';
+  try { await chatAdd(env, auto ? 'main' : 'me', n || null, say + x.t + (auto ? ' (' + auto + ')' : ''), '', 0); } catch (e) {}
+  const send = async function (text) {
+    let ins = null; try { ins = await inboxInsert(env, text, 0); } catch (e) {}
+    if (ins && ins.ok && ins.id) return ins.id;
+    r.warn = '눌러 주신 건 저장했는데, 팀에 이어서 하라는 지시는 못 넣었어요' + (ins && ins.error ? '(' + ins.error + ')' : '') + '. 지시 보내기에 한 줄 적어 주세요.';
+    return 0;
+  };
+  let fu = 0;
+  /* 관련 번호가 있으면 팀이 이어서 하도록 새 지시 한 줄(예: 열쇠를 넣었으면 그 일을 이어서) */
+  if (n && act === 'done') fu = await send('[대표님 했어요] ' + tag + x.t + (auto ? ' (저절로 확인: ' + auto + ')' : '') + ' — 이 일 뒤에 팀이 할 것이 있으면 ' + tag + '을 이어서, 없으면 확인만 하고 끝');
+  if (n && act === 'skip') fu = await send('[대표님 안 할래요] ' + tag + x.t + ' — 대표님이 이 일은 안 하기로 하셨어요. ' + tag + '에서 이 일을 기다리던 부분은 빼고 마무리하고, 같은 일을 할 일 칸에 다시 올리지 않기. 뺄 것이 없으면 확인만 하고 끝');
+  /* 되돌리면 앞 버튼이 만든 지시를 취소. 팀이 벌써 가져갔으면 되돌리라는 지시를 새로(잘못 누른 걸로 팀 일이 닫히지 않게) */
+  if (act === 'undo' && r.fu0) {
+    let c = null, st = null;
+    try { c = await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel' WHERE id = ?1 AND status = 'sent' RETURNING id").bind(r.fu0).first(); if (c) await lvBump(env); else st = await env.DB.prepare('SELECT status FROM agent_inbox WHERE id = ?1').bind(r.fu0).first(); } catch (e) {}
+    if (!c && st && st.status !== 'cancel') await send('[대표님 되돌리기] ' + tag + x.t + ' — 앞에서 ' + (r.was === 'skip' ? '[안 할래요]' : '[했어요]') + '를 잘못 누르셨어요. 지시 [' + r.fu0 + '] 때문에 바꾼 것이 있으면 되돌리고, 없으면 확인만 하고 끝');
   }
+  if (fu) await ceoTry(async function () { const o = await ceoGet(env), y = o.err ? null : o.rows.find(function (q) { return q.id === x.id; }); if (y) { y.fu = fu; await ceoPut(env, o, Date.now()); } return { ok: true }; });
   return r;
+}
+/* [무슨 말이에요?] — 비서실장에게 그 일(또는 결정 카드)을 더 쉽게 풀어 달라고 묻는다. 대화칸에서 이어서 물을 수 있다 */
+async function ceoAsk(env, b) {
+  let q = '';
+  if (b.target != null && b.target !== '') {
+    const n = nUp(String(b.target).replace(/^#/, '')), d = (await decisionList(env)).find(function (x) { return !x.answered && (nUp(String(x.target).replace(/^#/, '')) === n || String(x.id || '') === n); });
+    if (!d) return { ok: false, error: '그 결정을 찾지 못했습니다(이미 답하셨을 수 있어요)' };
+    q = '결정 ' + d.target + ' ‘' + d.title + '’ 이게 무슨 말인지 모르겠어요. 무엇을 왜 정하는 건지, 고르면 각각 어떻게 되는지 더 쉽게 풀어서 설명해 주세요.';
+  } else {
+    const o = await ceoGet(env), id = num(b.id), x = o.rows.find(function (r) { return r.id === id; });
+    if (!x) return { ok: false, error: '그 할 일을 찾지 못했습니다' };
+    q = '할일' + x.id + ' ‘' + x.t + '’ 이 일이 무슨 말인지 모르겠어요. 무엇을 하는 일이고 제가 꼭 해야 하는지 더 쉽게 풀어서 설명해 주세요.';
+  }
+  const r = await secAdd(env, 'web', q, null, 0);
+  return Object.assign(r, r.ok ? await secChat(env, Date.now()) : {});
 }
 /* 대표님이 한 말인지: 비서실장 대화 줄(화면·텔레그램)이 있고 1시간 안 */
 async function secAuth(env, secId, now) {
@@ -3199,7 +3323,7 @@ export async function agentsData(env) {
   let itemsFlag = 0, lv = 0; try { itemsFlag = (await itemsOn(env)) ? 1 : 0; lv = await lvGet(env); } catch (e) {}
   const out = { ok: true, ver: PAGE_VER, tp: tp, tv: tv, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
   /* [222] 대표님이 직접 할 일: 남은 것(중요 먼저) + 최근 3일 끝낸 것 */
-  try { const co = await ceoGet(env); out.ceo = { open: ceoOpen(co.rows), done: co.rows.filter(function (x) { return x.done_ts; }).sort(function (a, b) { return b.done_ts - a.done_ts; }) }; } catch (e) { out.ceo = { open: [], done: [] }; }
+  try { const co = await ceoGet(env); out.ceo = ceoParts(co.rows); } catch (e) { out.ceo = { open: [], later: [], done: [], skipped: [] }; }
   /* 2026-12-20 [169] 대표님이 고른 팀 목소리(화면 카드·시험 칸이 쓴다) */
   out.tts_pick = await ttsPickGet(env);
   out.gtts = await gttsUse(env, now); /* [229] 이번 달 구글 목소리로 읽은 글자 수 */
@@ -3655,7 +3779,10 @@ export async function agentsRoute(request, env, path) {
       if (b.op === 'tts') return await ttsResp(env, b.text, new URL(request.url).origin, b.a, b.vo);
       /* 2026-12-20 [169] 팀 목소리 고르기: a(팀) + vo{v,r,p} → 'tts-pick' 에 저장. vo 가 null 이면 그 팀은 기본값으로 되돌림 */
       /* [222] 대표님이 직접 할 일 [했어요]·[되돌리기]: 끝내면 보고 채팅에 한 줄(관련 번호로) → 팀이 보고 이어서 함 */
-      if (b.op === 'ceo-done' || b.op === 'ceo-undo') return J(await ceoPress(env, b.id, b.op === 'ceo-undo'));
+      if (b.op === 'ceo-done' || b.op === 'ceo-undo') return J(await ceoPress(env, b.id, b.op === 'ceo-undo' ? 'undo' : 'done'));
+      /* [231] 버튼 3개 + 되돌리기, [232] 무슨 말이에요? */
+      if (b.op === 'ceo-act') { if (['done', 'later', 'skip', 'undo'].indexOf(b.act) < 0) return J({ ok: false, error: '버튼이 맞지 않습니다' }); return J(await ceoPress(env, b.id, b.act)); }
+      if (b.op === 'ceo-ask') return J(await ceoAsk(env, b));
       if (b.op === 'tts-pick') {
         const a = String(b.a || '');
         if (!Object.prototype.hasOwnProperty.call(TTS_CANDS, a)) return J({ ok: false, error: '팀이 맞지 않습니다' });
@@ -3814,26 +3941,73 @@ textarea.dc-free-in{flex:0 0 auto;display:block;width:100%;min-height:96px;line-
 .dc-said{background:#eef2ff;border:2px solid #4338ca;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
 .dc-said b{font-size:14px;font-weight:900;color:#3730a3}
 .dc-said-t{font-size:16px;line-height:1.6;color:#0f172a;white-space:pre-line;overflow-wrap:anywhere}
-/* [222]·[224] 대표님이 직접 할 일: 결정 카드 칸(.todo)과 같은 틀, 한 줄에 하나 */
+/* [222]·[231]·[232] 대표님이 직접 할 일. 네 줄 설명(.cx-dl)·보조 버튼(.cx-aux)은 결정 카드와 같이 쓴다 */
 .ceo{margin-top:14px}
-.ceo .td-item{flex-direction:row;align-items:center;justify-content:space-between;gap:10px 16px}
-.ceo-m{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:4px}
-.ceo-imp,.ceo-ok{display:inline-block;margin-right:8px;font-size:15px;font-weight:900;line-height:24px;color:#fff;background:#b91c1c;border-radius:6px;padding:0 9px}
+.ceo-m{min-width:0;display:flex;flex-direction:column;gap:8px}
+.ceo .td-t{font-size:18px;line-height:1.45}
+.ceo-imp,.ceo-ok,.ceo-no{display:inline-block;margin-right:8px;font-size:15px;font-weight:900;line-height:24px;color:#fff;background:#b91c1c;border-radius:6px;padding:0 9px}
 .ceo-ok{background:#15803d}
-.ceo-s{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:14px;color:#475569}
+.ceo-no{background:#475569}
+.ceo-s{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:15px;color:#475569}
 .ceo-due{font-size:16px;font-weight:800;color:#9a3412}
 .ceo-due.late{color:#b91c1c}
-.ceo .dt-btn{flex:0 0 auto}
-.ceo .off .td-t{color:#475569;font-weight:700}
-.ceo-un{flex:0 0 auto;min-height:44px;padding:8px 12px;background:#fff;border:2px solid #64748b;border-radius:10px;color:#334155;font-size:14px;font-weight:800;white-space:nowrap;cursor:pointer}
+.cx-dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;font-size:16px;line-height:1.5;color:#0f172a}
+.cx-dl dt{font-size:15px;line-height:24px;font-weight:800;color:#9a3412;white-space:nowrap}
+.cx-dl dd,.ceo .td-t,.ceo-st,.dc-pk p{min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+.cx-rec{display:inline-block;margin-right:8px;font-size:15px;font-weight:900;line-height:24px;color:#fff;background:#475569;border-radius:6px;padding:0 9px}
+.cx-rec.must{background:#c2410c}
+.cx-rec.good{background:#15803d}
+.ceo-side{display:flex;flex-direction:column;gap:8px;min-width:0}
+.ceo-acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.cx-aux{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.cx-b{min-width:0;min-height:48px;padding:8px 4px;border:2px solid #64748b;border-radius:10px;background:#fff;color:#0f172a;font-size:16px;font-weight:800;line-height:1.3;text-align:center;text-decoration:none;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.cx-b:hover{border-color:#334155;background:#f8fafc}
+.cx-b.go{background:#c2410c;border-color:#c2410c;color:#fff}
+.cx-b.go:hover{background:#9a3412;border-color:#9a3412}
+.cx-b.sub{border-color:#c2410c;color:#9a3412}
+.cx-b.sub:hover{background:#fff7ed}
+.cx-b.act{border-color:#4338ca;color:#4338ca}
+.cx-b.nx{background:#334155;border-color:#334155;color:#fff}
+.cx-b.ok{background:#dcfce7;border-color:#15803d;color:#14532d}
+.cx-b:disabled{opacity:.5;cursor:default}
+/* 하는 법: 한 단계씩 */
+.ceo-how{border:2px solid #334155;border-radius:12px;background:#f8fafc;padding:12px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.ceo-n{font-size:15px;font-weight:900;color:#334155}
+.ceo-st{font-size:17px;line-height:1.6;min-height:54px;color:#0f172a;overflow-wrap:anywhere}
+.ceo-cp{padding:10px 12px;border:1px dashed #64748b;border-radius:8px;background:#fff;font:inherit;font-size:16px;line-height:1.55;color:#0f172a;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.ceo-hb{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+/* 누른 자리에 남는 한 줄 */
+.ceo .ceo-note{flex-direction:row;align-items:center;justify-content:space-between;gap:12px;background:#f1f5f9}
+.ceo-note .ceo-m,.ceo-old .off .ceo-m{flex:1 1 auto;gap:2px}
+.ceo-note b{font-size:16px;font-weight:900}
+.ceo-note span{font-size:15px;color:#475569;overflow-wrap:anywhere}
+.ceo-un{flex:0 0 auto;min-height:48px;padding:8px 12px;background:#fff;border:2px solid #64748b;border-radius:10px;color:#334155;font-size:15px;font-weight:800;white-space:nowrap;cursor:pointer}
 .ceo-un:disabled{opacity:.5;cursor:default}
-.ceo-f{display:block;width:100%;min-height:44px;padding:8px 16px;background:#f8fafc;border:0;border-top:2px solid #cbd5e1;color:#334155;font-size:15px;font-weight:800;text-align:left;cursor:pointer}
+/* 아래 접힌 묶음: 나중에 · 끝낸 일 · 안 하기로 한 일 */
+.ceo-f{display:flex;justify-content:space-between;align-items:center;width:100%;min-height:48px;padding:8px 16px;background:#f8fafc;border:0;border-top:2px solid #cbd5e1;color:#334155;font-size:16px;font-weight:800;text-align:left;cursor:pointer}
 .ceo-f:focus-visible{outline-offset:-3px}
-.todo-h .ceo-f{width:auto;padding:0 4px;margin:-9px 0;background:none;border:0;color:#fff}
-.todo-h .ceo-f:focus-visible{outline-color:#fff}
 .ceo-old{border-top:2px solid #cbd5e1}
-.ceo-old .td-item{padding-top:10px;padding-bottom:10px;border-top-width:1px}
-.ceo-old .td-t{font-size:15px}
+.ceo-old .td-item{border-top-width:1px}
+.ceo .ceo-old .td-t{font-size:16px}
+.ceo-old .off{flex-direction:row;align-items:center;justify-content:space-between;gap:10px 16px;padding-top:10px;padding-bottom:10px}
+.ceo .off .td-t{color:#475569;font-weight:700}
+@media(min-width:901px){
+.ceo .td-item.ceo-i{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px 28px;align-items:start}
+.ceo-i .ceo-how{grid-column:1/-1}
+.ceo-how .ceo-hb{max-width:380px}
+.ceo-old .ceo-acts{max-width:460px}
+.ceo-st{min-height:0}
+}
+/* 결정 카드 새 모양: 선택 버튼 바로 밑에 좋은 점·아쉬운 점 */
+.dc-pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px 14px;align-items:start}
+.dc-pk{display:flex;flex-direction:column;gap:6px;min-width:0}
+.dc-pk .dc-btn{width:100%}
+.dc-pk p{font-size:16px;line-height:1.5;color:#334155;padding:0 2px;overflow-wrap:anywhere}
+.dc-pk .dc-full{white-space:pre-line}
+.dc-gr{font-size:16px;line-height:1.5;color:#334155;word-break:keep-all;overflow-wrap:anywhere}
+.dc-gr b{font-weight:800;color:#166534}
+.dc-gr.r b{color:#b91c1c}
+.cx-aux.dc-aux{max-width:460px}
 /* 결정 펼침(지시 결정) */
 .dc-tg{display:inline-flex;align-items:center;gap:6px;background:#c2410c;color:#fff;border:0;border-radius:10px;padding:10px 16px;min-height:48px;font-size:16px;font-weight:800;cursor:pointer}
 .dc-tg.done{background:#4338ca}
@@ -4405,8 +4579,8 @@ body{padding:10px}
 .pc-row{flex-basis:100%;padding:12px 14px}
 .todo-h{font-size:18px;padding:13px 14px}
 .td-item{padding:14px 12px}
-.ceo .td-item:not(.off){flex-direction:column;align-items:stretch}
 .ceo-f{padding:8px 12px}
+.cx-aux.dc-aux{max-width:none}
 .dt-btns,.dc-btns,.tk-btns,.tk-memo{flex-direction:column;align-items:stretch}
 .dt-btn,.dc-btn,.tk-btn,.dt-more,.dc-tg,.rp-tg{width:100%;justify-content:center}
 .dt-note,.dc-note,.tk-note{flex:0 0 auto}
@@ -5325,6 +5499,7 @@ function dcTaskItem(x){
   var ns=el('button','dt-btn','메모로 보내기');ns.type='button';ns.onclick=function(){if(nt.value.trim())dcSend(x,'메모대로',nt.value.trim(),li);else nt.focus();};
   var r2=el('div','dt-btns');r2.appendChild(nt);r2.appendChild(ns);li.appendChild(r2);
   li.appendChild(el('div','dt-help','고르면 본부팀에 지시로 가고, 이 목록에서 사라집니다. 메모는 위 버튼을 누를 때 같이 갑니다.'));
+  var ax=el('div','cx-aux dc-aux');ax.appendChild(cxAskBtn({target:n},x.title));li.appendChild(ax);
   return li;
 }
 /* 작업목록 결정 본문의 선택지: "A 제목: 설명" 줄과 "추천: A" (서버 taskOpts 와 같은 규칙) */
@@ -5722,11 +5897,53 @@ function dcAnswer(x,choice,note,wrap){
     delete DC_NOTE[x.id];load();
   }).catch(function(){alert('서버에 연결하지 못했습니다');on(true);});
 }
+/* [232] 새 모양 결정 카드: 네 줄(왜·안 정하면·걸리는 시간·추천) → 선택 버튼+좋은 점·아쉬운 점(없으면 설명 전부) → [자세히 보기]·[무슨 말이에요?] → 의견. 네 칸이 하나도 없으면 옛 모양 그대로 */
+function dcNew(D){return !!(D.why||D.miss||D.mins||D.rec_why);}
+function dcLines(D){var r=(D.options||[]).filter(function(o){return o.rec;})[0];return cxDl([['왜 정하나요',D.why],['안 정하면',D.miss],['걸리는 시간',D.mins],['팀 추천',D.rec_why||(r&&r.title)||'',r?r.key+'안':'','good']]);}
+/* 좋은 점·아쉬운 점 두 줄(없는 줄은 안 그림). 둘 다 있을 때만 긴 설명을 [자세히 보기]로 접는다 — 단점이 접힌 채 고르지 않게 */
+function dcGr(o,to){[['좋은 점: ',o.good,'g'],['아쉬운 점: ',o.risk,'r']].forEach(function(r){if(!r[1])return;var p=el('p','dc-gr '+r[2]);p.appendChild(el('b',null,r[0]));p.appendChild(document.createTextNode(r[1]));to.appendChild(p);});}
+function dcFold(o){return !!(o.good&&o.risk);}
+function dcWhat(D){var ul=el('ul','dc-what');(D.what||[]).forEach(function(t){ul.appendChild(el('li',null,t));});return ul;}
+/* 선택지 카드(제목·설명·시안). more=1(새 카드의 [자세히 보기])이면 위에 이미 다 보인 글은 빼고, 더 볼 것이 없는 선택지는 안 그림. 시안이 없으면 사진 칸도 없음 */
+function dcMore(o){return !!((o.files||[]).length||(dcFold(o)&&o.desc));}
+function dcOpts(D,ans,more){
+  var g=el('div','dc-opts');
+  (D.options||[]).forEach(function(o){
+    if(more&&!dcMore(o))return;
+    var c=el('div','dc-op'+(o.rec?' rec':'')+(ans===o.key?' pick':''));
+    var h=el('div','dc-oh');h.appendChild(el('span','dc-k',o.key));h.appendChild(el('span','dc-t',o.title||''));if(o.rec)h.appendChild(el('span','dc-rec','추천'));c.appendChild(h);
+    if(!more)dcGr(o,c);
+    if(o.desc&&(!more||dcFold(o)))c.appendChild(el('div','dc-d',o.desc));
+    var fs=o.files||[];if(fs.length){var iw=el('div','dc-imgs');fs.forEach(function(f){dcImg(f,iw);});c.appendChild(iw);}
+    g.appendChild(c);
+  });
+  return g;
+}
+function dcFresh(x,D,q,open){
+  q.appendChild(dcLines(D));
+  if(!D.why)q.appendChild(dcWhat(D));
+  var s0=el('div','dc-ans');s0.appendChild(el('h4',null,'선택하기'));
+  var fr=dcFree(x,itNo(x)),note=fr.ta,pk=el('div','dc-pick');
+  (D.options||[]).concat([{key:'보류'}]).forEach(function(o){
+    var hold=o.key==='보류',w=el('div','dc-pk'),b=el('button','dc-btn'+(o.rec?' rec':'')+(hold?' hold':''));b.type='button';
+    if(hold)b.textContent='보류';else{b.appendChild(el('b',null,o.key+'안'));if(o.title)b.appendChild(el('span','dc-bt',o.title));if(o.rec)b.appendChild(el('span','dc-br','추천'));}
+    b.onclick=function(){if(!confirm((hold?'보류':o.key+'안')+'(으)로 보낼까요?'+(note.value.trim()?' 적은 의견도 메모로 같이 갑니다.':'')+' 바로 본부팀에 전달됩니다.'))return;dcAnswer(x,o.key,note.value.trim(),s0);};
+    w.appendChild(b);if(hold)w.appendChild(el('p',null,'지금 정하지 않고 그대로 둬요.'));else{dcGr(o,w);if(o.desc&&!dcFold(o))w.appendChild(el('p','dc-full',o.desc));}pk.appendChild(w);
+  });
+  fr.go.onclick=function(){var v=note.value.trim();if(!v){note.focus();return;}if(!confirm('이 의견으로 보낼까요? 바로 본부팀에 전달됩니다.'))return;dcAnswer(x,'',v,s0);};
+  s0.appendChild(pk);
+  var ax=el('div','cx-aux dc-aux'),tg=cxBtn('sub',open?'자세히 접기':'자세히 보기','',function(){DC_OPEN[x.id]=!open;redrawDc();});tg.setAttribute('aria-expanded',open?'true':'false');
+  var hasW=!!(D.why&&(D.what||[]).length),hasO=(D.options||[]).some(dcMore);
+  if(hasW||hasO)ax.appendChild(tg);ax.appendChild(cxAskBtn({target:x.id},x.title||x.text));s0.appendChild(ax);
+  if(open){if(hasW){var w1=el('div');w1.appendChild(el('h4',null,'무엇을 정하나요'));w1.appendChild(dcWhat(D));s0.appendChild(w1);}if(hasO)s0.appendChild(dcOpts(D,'',1));}
+  s0.appendChild(fr.box);q.appendChild(s0);
+}
 function dcBlock(x){
-  var D=x.decide,box=el('div');var ans=x.answer;var open=(x.id in DC_OPEN)?!!DC_OPEN[x.id]:!ans;
+  var D=x.decide,box=el('div');var ans=x.answer;var open=(x.id in DC_OPEN)?!!DC_OPEN[x.id]:!ans&&!dcNew(D);
   /* [133] 답 안 한 결정: 정할 것 + 선택 버튼을 펼치지 않아도 늘 보여 준다. 접고 펼치는 건 선택지 설명·시안 사진만 */
   if(!ans){
     var q=el('div','dc dq');
+    if(dcNew(D)){dcFresh(x,D,q,open);box.appendChild(q);return box;}
     var wl=el('ul','dc-what');(D.what||[]).forEach(function(t){wl.appendChild(el('li',null,t));});q.appendChild(wl);
     var s0=el('div','dc-ans');s0.appendChild(el('h4',null,'선택하기'));
     /* [197] 의견 칸 하나: 선택 버튼을 누르면 이 글이 메모로 같이 가고, [의견으로 보내기]는 선택지 없이 글만 보낸다 */
@@ -5745,17 +5962,12 @@ function dcBlock(x){
   }
   var tg=el('button','dc-tg'+(ans?' done':' sub'),ans?((ansOp(ans)?'대표님 의견으로 답함':ansLb(ans)+' 선택함')+' '+(open?'▲ 접기':'▼ 내용 보기')):(open?'▲ 선택지 설명 접기':'▼ 선택지 설명·시안 보기'));tg.type='button';tg.setAttribute('aria-expanded',open?'true':'false');
   tg.onclick=function(){DC_OPEN[x.id]=!open;redrawDc();};box.appendChild(tg);
+  /* [232] 옛 모양 카드에도 [무슨 말이에요?] */
+  if(!ans){var ax=el('div','cx-aux dc-aux');box.removeChild(tg);tg.className='cx-b sub';tg.textContent=open?'설명 접기':'설명·시안 보기';ax.appendChild(tg);ax.appendChild(cxAskBtn({target:x.id},x.title||x.text));ax.style.marginTop='10px';box.appendChild(ax);}
   if(!open)return box;
   var p=el('div','dc');
-  if(ans){var s1=el('div');s1.appendChild(el('h4',null,'무엇을 정해야 하나요'));var ul=el('ul','dc-what');(D.what||[]).forEach(function(t){ul.appendChild(el('li',null,t));});s1.appendChild(ul);p.appendChild(s1);}
-  var s2=el('div');s2.appendChild(el('h4',null,'선택지'));var g=el('div','dc-opts');
-  (D.options||[]).forEach(function(o){
-    var c=el('div','dc-op'+(o.rec?' rec':'')+(ans===o.key?' pick':''));
-    var h=el('div','dc-oh');h.appendChild(el('span','dc-k',o.key));h.appendChild(el('span','dc-t',o.title||''));if(o.rec)h.appendChild(el('span','dc-rec','추천'));c.appendChild(h);
-    if(o.desc)c.appendChild(el('div','dc-d',o.desc));
-    var iw=el('div','dc-imgs');if(o.files&&o.files.length)o.files.forEach(function(f){dcImg(f,iw);});else iw.appendChild(el('div','dc-noimg','시안 사진 없음'));c.appendChild(iw);
-    g.appendChild(c);
-  });
+  if(ans){var s1=el('div');s1.appendChild(el('h4',null,'무엇을 정해야 하나요'));var ul=el('ul','dc-what');(D.what||[]).forEach(function(t){ul.appendChild(el('li',null,t));});s1.appendChild(ul);var dl=dcLines(D);if(dcNew(D)&&dl){dl.style.marginTop='10px';s1.appendChild(dl);}p.appendChild(s1);}
+  var s2=el('div');s2.appendChild(el('h4',null,'선택지'));var g=dcOpts(D,ans,0);
   s2.appendChild(g);p.appendChild(s2);
   if(ans){var s3=el('div','dc-ans');s3.appendChild(el('div','dc-done','내 답: '+(ansOp(ans)?'대표님 의견':ansLb(ans))+(x.answer_ts?' ('+kst(x.answer_ts)+')':'')+', 본부팀에 보냈습니다'));
     if(x.answer_note){var nb=el('div','dc-said');nb.appendChild(el('b',null,ansOp(ans)?'보낸 의견':'같이 보낸 메모'));nb.appendChild(el('div','dc-said-t',x.answer_note));s3.appendChild(nb);}p.appendChild(s3);}
@@ -6031,6 +6243,7 @@ function todoIt(x){
   fr.go.onclick=function(){send('');};s2.onclick=function(){send('보류');};
   fr.box.querySelector('.dc-free-row').insertBefore(s2,fr.box.querySelector('.dc-free-n'));
   li.appendChild(fr.box);
+  var ax=el('div','cx-aux dc-aux');ax.appendChild(cxAskBtn({target:x.id},x.title));li.appendChild(ax);
   return li;
 }
 function renderTodoIt(d){
@@ -6044,59 +6257,159 @@ function renderTodoIt(d){
   if(!items.length)return;
   var ul=el('ul','todo-list');items.forEach(function(x){ul.appendChild(todoIt(x));});box.appendChild(ul);
 }
-/* [222]·[224] 대표님이 직접 할 일(서버 d.ceo = {open, done}). 옛 응답에 없으면 칸을 숨김.
-   방금 누른 것(CEO_JUST)은 화면을 다시 열 때까지 제자리에 '끝냄'으로 남기고, 그 밖의 끝낸 일은 아래 접힌 칸에 */
-var CEO_JUST={},CEO_BUSY={},CEO_OPEN=false;
+/* ===== [231]·[232] 할 일 칸·결정 카드가 같이 쓰는 조각 ===== */
+var CX_REC={must:'꼭 하세요',good:'하면 좋아요',skip:'안 해도 돼요'};
+/* 짧은 네 줄: rows=[[이름, 글, 배지, 배지 모양]] — 글도 배지도 없으면 그 줄은 안 그림. 다 없으면 null */
+function cxDl(rows){
+  var dl=el('dl','cx-dl');
+  rows.forEach(function(r){if(!r[1]&&!r[2])return;dl.appendChild(el('dt',null,r[0]));var dd=el('dd');if(r[2])dd.appendChild(el('span','cx-rec'+(r[3]?' '+r[3]:''),r[2]));if(r[1])dd.appendChild(document.createTextNode(r[1]));dl.appendChild(dd);});
+  return dl.firstChild?dl:null;
+}
+/* 버튼 하나. f = 다시 그린 뒤 초점을 되찾는 이름 */
+function cxBtn(c,t,f,fn){var b=el('button','cx-b'+(c?' '+c:''),t);b.type='button';if(f)b.setAttribute('data-f',f);b.onclick=function(){fn(b);};return b;}
+/* 복사: 새 방식이 안 되는 브라우저는 숨은 글칸으로, 그것도 안 되면 글 상자를 골라 두고 길게 누르라고 알림 */
+function cxCopy(t,b,box){
+  var done=function(ok){
+    b.textContent=ok?'복사됐어요':'글을 길게 눌러 복사';b.classList.toggle('ok',ok);clearTimeout(b._t);
+    b._t=setTimeout(function(){b.textContent='복사';b.classList.remove('ok');},ok?2500:6000);
+    if(!ok)try{var r=document.createRange();r.selectNodeContents(box);var g=window.getSelection();g.removeAllRanges();g.addRange(r);}catch(e){}
+  };
+  var old=function(){
+    var a=document.createElement('textarea'),ok=false;a.value=t;a.readOnly=true;a.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px';
+    document.body.appendChild(a);
+    try{a.focus({preventScroll:true});a.select();a.setSelectionRange(0,t.length);ok=document.execCommand('copy');}catch(e){}
+    document.body.removeChild(a);try{b.focus({preventScroll:true});}catch(e){}
+    done(!!ok);
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText){try{navigator.clipboard.writeText(t).then(function(){done(true);},old);return;}catch(e){}}
+  old();
+}
+/* [무슨 말이에요?]: q = {id} 또는 {target}. 창을 먼저 열고 질문을 보낸 뒤 비서실장 답을 이어서 읽는다.
+   같은 것을 1분 안에 또 누르면 질문은 다시 안 보내고 창만 연다(두 번 눌림 방지) */
+var CX_ASK={},CX_OT=0;
+function cxAsk(q,b){
+  var k=q.target!=null?'t'+q.target:'c'+q.id,now=Date.now();
+  if(!PW||CX_ASK[k]===1)return;
+  CX_OT=now;if(!SEC_OPEN)secOpen();
+  if(CX_ASK[k]&&now-CX_ASK[k]<60000)return;
+  CX_ASK[k]=1;b.disabled=true;
+  var bad=function(t){delete CX_ASK[k];b.disabled=false;var s=sqSec();s.b.appendChild(el('p','sq-h',t));document.getElementById('secQa').appendChild(s.w);sqScroll(s.w);};
+  var o={pw:PW,op:'ceo-ask'};if(q.target!=null)o.target=String(q.target);else o.id=q.id;
+  post(o).then(function(d){
+    if(!d||!d.ok){bad(d&&d.error?d.error:'질문을 보내지 못했어요. 창을 닫고 다시 눌러 주세요.');return;}
+    CX_ASK[k]=Date.now();b.disabled=false;
+    if(!SEC_OPEN)return;scApply(d,d.id);scPoll(1500);
+  }).catch(function(){bad('서버에 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.');});
+}
+function cxAskBtn(q,t){var b=cxBtn('','무슨 말이에요?','q'+(q.target!=null?q.target:q.id),function(z){cxAsk(q,z);});b.setAttribute('aria-label','무슨 말이에요? 비서실장에게 묻기: '+(t||''));return b;}
+/* ===== 대표님이 직접 할 일: 서버 d.ceo = {open, later, done, skipped}(옛 응답엔 later·skipped 없음, ceo 가 없으면 칸을 숨김) =====
+   CEO_HOW[id] = 펼친 [하는 법]의 지금 단계. CEO_JUST[id] = 방금 누른 버튼 — 다른 화면에 다녀올 때까지 그 자리에 한 줄 알림+[되돌리기].
+   CEO_ACT = 방금 저장한 것 5초 기억(누르기 전에 떠난 새로고침 답이 늦게 와서 되돌아가 보이지 않게).
+   달라진 게 없으면 다시 그리지 않는다(CEO_SIG) — 15초 새로고침에 펼침·글 선택·누르던 버튼이 그대로 */
+var CEO_JUST={},CEO_BUSY={},CEO_HOW={},CEO_ACT={},CEO_GRP={},CEO_SIG='',CEO_FK='';
+var CEO_SAY={done:'했어요로 표시했어요',later:'나중에로 옮겼어요',skip:'안 하기로 했어요'},CEO_TO={done:'done',later:'later',skip:'skipped',undo:'open'};
+document.addEventListener('visibilitychange',function(){if(document.hidden)CEO_JUST={};});
 function ceoDue(s,now){
   var m=String(s||'').match(/^([0-9]{4})-([0-9]{2})-([0-9]{2})$/);if(!m)return null;
   var dt=new Date(Date.UTC(+m[1],m[2]-1,+m[3])),td=new Date(now+9*3600000).toISOString().slice(0,10),late=s<td;
   return el('span','ceo-due'+(late?' late':''),'~'+(+m[2])+'월 '+(+m[3])+'일('+'일월화수목금토'.charAt(dt.getUTCDay())+')'+(late?' 기한 지남':s===td?' 오늘까지':''));
 }
-function ceoSend(x,undo){
-  if(CEO_BUSY[x.id])return;
-  if(!undo&&!confirm('‘'+x.t+'’ 하셨어요?'))return;
-  CEO_BUSY[x.id]=1;renderCeo(LAST_D);
-  post({pw:PW,op:undo?'ceo-undo':'ceo-done',id:x.id}).then(function(r){
-    delete CEO_BUSY[x.id];
-    if(!r||!r.ok){renderCeo(LAST_D);alert('저장하지 못했습니다'+(r&&r.error?': '+r.error:''));return;}
-    if(undo)delete CEO_JUST[x.id];else CEO_JUST[x.id]=1;
-    /* 새로 받기 전에 먼저 옮겨 그린다(누른 게 바로 보이게) */
-    var c=LAST_D&&LAST_D.ceo,no=function(z){return z.id!==x.id;};
-    if(c){var y=r.row||x;c.open=(c.open||[]).filter(no);c.done=(c.done||[]).filter(no);(undo?c.open:c.done).unshift(y);}
-    renderCeo(LAST_D);load();
-  }).catch(function(){delete CEO_BUSY[x.id];renderCeo(LAST_D);alert('서버에 연결하지 못했습니다');});
+function ceoMove(c,id,act,row){
+  ['open','later','done','skipped'].forEach(function(k){c[k]=(c[k]||[]).filter(function(z){return z.id!==id;});});
+  c[CEO_TO[act]].unshift(row);
 }
-function ceoItem(x,off,now){
-  var li=el('li','td-item'+(off?' off':'')),m=el('div','ceo-m'),t=el('div','td-t'),b;
-  if(off)t.appendChild(el('span','ceo-ok','끝냄'));else if(x.imp)t.appendChild(el('span','ceo-imp','중요'));
+function ceoSend(x,act){
+  if(CEO_BUSY[x.id])return;
+  if(act==='done'&&!confirm('‘'+x.t+'’ 다 하셨어요?'))return;
+  if(act==='skip'&&!confirm('‘'+x.t+'’ 안 하기로 할까요? 팀이 이 일을 빼고 마무리해요. 30일 안에는 되돌릴 수 있어요.'))return;
+  CEO_BUSY[x.id]=act;renderCeo(LAST_D);
+  post({pw:PW,op:'ceo-act',id:x.id,act:act}).then(function(r){
+    delete CEO_BUSY[x.id];
+    if(!r||!r.ok){renderCeo(LAST_D);alert('저장하지 못했어요'+(r&&r.error?': '+r.error:''));load();return;}
+    if(act==='undo'){delete CEO_JUST[x.id];CEO_FK='d'+x.id;}else{CEO_JUST[x.id]=act;delete CEO_HOW[x.id];CEO_FK='u'+x.id;}
+    /* 새로 받기 전에 먼저 옮겨 그린다(누른 게 바로 보이게) */
+    CEO_ACT[x.id]={act:act,row:r.row||x,ts:Date.now()};
+    renderCeo(LAST_D);if(r.warn)alert(r.warn);load();
+  }).catch(function(){delete CEO_BUSY[x.id];renderCeo(LAST_D);alert('서버에 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.');});
+}
+function ceoBtn(x,act,c,t){
+  var b=cxBtn(c,CEO_BUSY[x.id]===act?'저장 중…':t,{done:'d',later:'l',skip:'s',undo:'r'}[act]+x.id,function(){ceoSend(x,act);});
+  b.disabled=!!CEO_BUSY[x.id];b.setAttribute('aria-label',b.textContent+': '+(x.t||''));return b;
+}
+function ceoUndo(x,f){var b=el('button','ceo-un',CEO_BUSY[x.id]?'저장 중…':'되돌리기');b.type='button';b.disabled=!!CEO_BUSY[x.id];b.setAttribute('data-f',f+x.id);b.setAttribute('aria-label',b.textContent+': '+(x.t||''));b.onclick=function(){ceoSend(x,'undo');};return b;}
+/* [하는 법 보기]: 한 단계씩. 글 상자·[복사]는 copy, [열기]는 url 이 있을 때만 */
+function ceoHow(x){
+  var st=x.steps,n=st.length,i=Math.max(0,Math.min(CEO_HOW[x.id]||0,n-1)),q=st[i]||{},w=el('div','ceo-how');w.id='ceo-how-'+x.id;
+  w.appendChild(el('div','ceo-n',(i+1)+'/'+n+' 단계'));w.appendChild(el('div','ceo-st',q.s||''));
+  var hb=el('div','ceo-hb');
+  if(q.copy){var cp=el('div','ceo-cp',q.copy);w.appendChild(cp);var cb=cxBtn('act','복사','cp'+x.id,function(b){cxCopy(String(q.copy),b,cp);});cb.setAttribute('aria-live','polite');hb.appendChild(cb);}
+  if(/^https:[/][/]/.test(q.url||'')){var a=el('a','cx-b act','열기');a.href=q.url;a.target='_blank';a.rel='noopener noreferrer';a.setAttribute('aria-label','열기(새 창): '+q.url);hb.appendChild(a);}
+  if(hb.firstChild)w.appendChild(hb);
+  var go=function(j){return function(){CEO_HOW[x.id]=j;renderCeo(LAST_D);};};
+  if(n>1){
+    var nv=el('div','ceo-hb'),pv=cxBtn('','이전','pv'+x.id,go(i-1));pv.disabled=i===0;nv.appendChild(pv);
+    if(i<n-1)nv.appendChild(cxBtn('nx','다음','nx'+x.id,go(i+1)));
+    else nv.appendChild(cxBtn('','처음부터','nx'+x.id,go(0)));
+    w.appendChild(nv);
+  }
+  return w;
+}
+/* 남은 일 한 건 */
+function ceoItem(x,now){
+  var li=el('li','td-item ceo-i'),m=el('div','ceo-m'),t=el('div','td-t');li.id='ceo-i-'+x.id;
+  if(x.imp)t.appendChild(el('span','ceo-imp','중요'));
   t.appendChild(document.createTextNode(x.t||''));m.appendChild(t);
-  var s=el('div','ceo-s'),du=off?null:ceoDue(x.due,now);
-  if(du)s.appendChild(du);
-  if(x.no)s.appendChild(el('span',null,'['+nn(x.no)+']'));
-  if(s.firstChild)m.appendChild(s);
+  var s=el('div','ceo-s'),du=ceoDue(x.due,now);if(du)s.appendChild(du);if(x.no)s.appendChild(el('span',null,'['+nn(x.no)+']'));if(s.firstChild)m.appendChild(s);
+  var dl=cxDl([['왜 하나요',x.why],['안 하면',x.miss],['걸리는 시간',x.mins],['팀 추천',x.rec_why,CX_REC[x.rec],x.rec]]);if(dl)m.appendChild(dl);
   li.appendChild(m);
-  b=el('button',off?'ceo-un':'dt-btn',CEO_BUSY[x.id]?'저장 중…':off?'되돌리기':'했어요');b.type='button';b.disabled=!!CEO_BUSY[x.id];
-  b.setAttribute('aria-label',b.textContent+': '+(x.t||''));
-  b.onclick=function(){ceoSend(x,off);};li.appendChild(b);
+  var sd=el('div','ceo-side'),ac=el('div','ceo-acts');
+  ac.appendChild(ceoBtn(x,'done','go','했어요'));ac.appendChild(ceoBtn(x,'later','','나중에'));ac.appendChild(ceoBtn(x,'skip','','안 할래요'));sd.appendChild(ac);
+  var ax=el('div','cx-aux'),has=!!(x.steps&&x.steps.length),on=has&&x.id in CEO_HOW;
+  if(has){var h=cxBtn('sub',on?'하는 법 접기':'하는 법 보기','h'+x.id,function(){if(x.id in CEO_HOW)delete CEO_HOW[x.id];else CEO_HOW[x.id]=0;renderCeo(LAST_D);});h.setAttribute('aria-expanded',on?'true':'false');h.setAttribute('aria-label',h.textContent+': '+(x.t||''));ax.appendChild(h);}
+  ax.appendChild(cxAskBtn({id:x.id},x.t));sd.appendChild(ax);li.appendChild(sd);
+  if(on)li.appendChild(ceoHow(x));
   return li;
+}
+/* 방금 누른 자리에 남는 한 줄 */
+function ceoNote(x,act){
+  var li=el('li','td-item ceo-note'),m=el('div','ceo-m');m.setAttribute('role','status');
+  m.appendChild(el('b',null,CEO_SAY[act]));m.appendChild(el('span',null,x.t||''));li.appendChild(m);li.appendChild(ceoUndo(x,'u'));return li;
+}
+/* 접힌 묶음 안의 한 건 */
+function ceoOld(x,k){
+  if(k==='later'){
+    var l2=el('li','td-item');l2.appendChild(el('div','td-t',x.t||''));var ac=el('div','ceo-acts');
+    ac.appendChild(ceoBtn(x,'done','go','했어요'));ac.appendChild(ceoBtn(x,'undo','','다시 할 일로'));ac.appendChild(ceoBtn(x,'skip','','안 할래요'));l2.appendChild(ac);return l2;
+  }
+  var li=el('li','td-item off'),m=el('div','ceo-m'),t=el('div','td-t');
+  t.appendChild(k==='done'?el('span','ceo-ok','끝냄'):el('span','ceo-no','안 함'));t.appendChild(document.createTextNode(x.t||''));m.appendChild(t);
+  if(k==='done'&&x.done_note)m.appendChild(el('div','ceo-s','저절로 확인했어요: '+x.done_note));
+  li.appendChild(m);li.appendChild(ceoUndo(x,'o'));return li;
 }
 function renderCeo(d){
   var box=document.getElementById('ceo');if(!box||!d)return;
-  if(!d.ceo){box.hidden=true;return;}
-  var now=Number(d.now)||Date.now(),open=d.ceo.open||[],done=d.ceo.done||[],n=open.length;
-  var old=done.filter(function(x){return !CEO_JUST[x.id];}),rows=open.concat(done.filter(function(x){return CEO_JUST[x.id];}));
+  if(!d.ceo){box.hidden=true;CEO_SIG='';return;}
+  var c=d.ceo,now=Number(d.now)||Date.now();
+  Object.keys(CEO_ACT).forEach(function(k){var a=CEO_ACT[k];if(Date.now()-a.ts>5000){delete CEO_ACT[k];return;}ceoMove(c,Number(k),a.act,a.row);});
+  var G={later:c.later||[],done:c.done||[],skip:c.skipped||[]},open=c.open||[],n=open.length;
+  var sig=JSON.stringify([open,G,new Date(now+9*3600000).toISOString().slice(0,10),CEO_JUST,CEO_BUSY,CEO_HOW,CEO_GRP]);
+  if(sig===CEO_SIG&&!box.hidden)return;CEO_SIG=sig;
+  var ae=document.activeElement,fk=(ae&&box.contains(ae)&&ae.getAttribute('data-f'))||'';if(fk)CEO_FK=fk;else if(ae&&ae!==document.body&&!box.contains(ae))CEO_FK='';
+  var rows=open.map(function(x){return {x:x};});
+  ['later','done','skip'].forEach(function(k){G[k].forEach(function(x){if(CEO_JUST[x.id]===k)rows.push({x:x,j:k});});});
   /* 서버와 같은 차례(중요 → 기한 → 넣은 순)라 누른 줄이 제자리에 남는다 */
-  rows.sort(function(a,b){return (b.imp?1:0)-(a.imp?1:0)||String(a.due||'9999').localeCompare(String(b.due||'9999'))||a.id-b.id;});
+  rows.sort(function(p,q){var a=p.x,b=q.x;return (b.imp?1:0)-(a.imp?1:0)||String(a.due||'9999').localeCompare(String(b.due||'9999'))||a.id-b.id;});
   box.textContent='';box.hidden=false;box.className='todo ceo'+(n?'':' none');
   var h=el('div','todo-h');h.appendChild(el('span',null,n?'대표님이 직접 할 일 (남은 '+n+'건)':'대표님이 직접 할 일 없음'));box.appendChild(h);
-  var ul=el('ul','todo-list');rows.forEach(function(x){ul.appendChild(ceoItem(x,!!x.done_ts,now));});if(rows.length)box.appendChild(ul);
-  if(!old.length)return;
-  /* 남은 일이 없으면 머리줄 오른쪽에 두어 한 줄로 */
-  var f=el('button','ceo-f',(rows.length?'최근 끝낸 일 ':'끝낸 일 ')+old.length+'건 '+(CEO_OPEN?'▲':'▼'));f.type='button';f.setAttribute('aria-expanded',CEO_OPEN?'true':'false');
-  f.onclick=function(){CEO_OPEN=!CEO_OPEN;renderCeo(LAST_D);var g=box.querySelector('.ceo-f');if(g)g.focus();};
-  (rows.length?box:h).appendChild(f);
-  if(!CEO_OPEN)return;
-  var ol=el('ul','todo-list ceo-old');old.forEach(function(x){ol.appendChild(ceoItem(x,true,now));});box.appendChild(ol);
+  if(rows.length){var ul=el('ul','todo-list');rows.forEach(function(r){ul.appendChild(r.j?ceoNote(r.x,r.j):ceoItem(r.x,now));});box.appendChild(ul);}
+  [['later','나중에 할 일'],['done','최근 끝낸 일'],['skip','안 하기로 한 일']].forEach(function(g){
+    var a=G[g[0]],on=!!CEO_GRP[g[0]];if(!a.length)return;
+    var f=el('button','ceo-f');f.type='button';f.setAttribute('data-f','g'+g[0]);f.setAttribute('aria-expanded',on?'true':'false');
+    f.appendChild(el('span',null,g[1]+' '+a.length+'건'));f.appendChild(el('span',null,on?'▲ 접기':'▼ 보기'));
+    f.onclick=function(){CEO_GRP[g[0]]=!on;renderCeo(LAST_D);};box.appendChild(f);
+    if(on){var ol=el('ul','todo-list ceo-old');a.forEach(function(x){ol.appendChild(ceoOld(x,g[0]));});box.appendChild(ol);}
+  });
+  if(CEO_FK){var t=box.querySelector('[data-f="'+CEO_FK+'"]');if(t&&!t.disabled){try{t.focus({preventScroll:true});}catch(e){}CEO_FK='';}}
 }
 /* 옛 번호 찾기: 칠 때마다 목록을 거르고, 찾기(엔터)는 서버에서 끝난 옛 일·보관함까지 */
 function itJump(r){
@@ -6354,7 +6667,7 @@ document.querySelectorAll('.sec-chip').forEach(function(c){c.onclick=function(){
   sqAsk(c.getAttribute('data-q'));};});
 document.getElementById('secFab').onclick=function(){if(SEC_OPEN)secClose();else secOpen();};
 document.getElementById('secX').onclick=function(){secClose();};
-document.getElementById('secBg').onclick=function(){secClose();};
+document.getElementById('secBg').onclick=function(){if(Date.now()-CX_OT<700)return;secClose();}; /* [232] 무슨 말이에요? 를 두 번 눌러도 방금 연 창이 닫히지 않게 */
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&SEC_OPEN&&!document.querySelector('.lb'))secClose();});
 drawFab(0);
 /* 지시 보내기 */
