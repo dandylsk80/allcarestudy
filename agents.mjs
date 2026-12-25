@@ -449,7 +449,13 @@ async function handleLog(request, env) {
     if (['now', 'later', 'out', 'note', 'pconly', 'up', 'down', 'top', 'pos', 'date', 'stop', 'restart'].indexOf(act) < 0) return J({ ok: false, error: 'act 가 맞지 않습니다' });
     return J(await itemAct(env, { id: b.id, act: act, note: b.note, pc: b.pc, pos: b.pos, day: b.day, time: b.time, _sec: 1 }));
   }
-  if (b.ev === 'sec-decide') { await ordEnsure(env); return J(await secDecide(env, b, now)); }
+  if (b.ev === 'sec-decide') {
+    await ordEnsure(env);
+    const r = await secDecide(env, b, now);
+    /* [226] 앱 말은 이 컴퓨터의 훅이 남긴 것이라(로그인 화면을 거치지 않음), 그 말로 결정이 적히면 텔레그램으로 알려 대표님이 한 게 아니면 바로 드러나게 */
+    if (r && r.ok) { try { const x = await env.DB.prepare("SELECT src FROM agent_sec WHERE id = ?1 AND test = 0").bind(num(b.sec_id)).first(); if (x && x.src === 'app') await tgText(env, '앱에서 하신 말로 결정을 적었어요: ' + r.target + ' → ' + r.choice + '\n대표님이 하신 게 아니면 나의 회사에서 바로 멈춰 주세요.'); } catch (e) {} }
+    return J(r);
+  }
   if (b.ev === 'sec-inbox-add') {
     const sm = await secAuth(env, b.sec_id, now);
     if (!sm) return J({ ok: false, error: '대표님이 대화칸·텔레그램에서 한 말(1시간 안)에만 대신 넣을 수 있습니다' });
