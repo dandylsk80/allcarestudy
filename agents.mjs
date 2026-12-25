@@ -388,7 +388,7 @@ async function handleLog(request, env) {
     /* [226] 비서실장은 한 번에 한 컴퓨터만(집 컴 먼저) — 두 컴퓨터가 켜져 있어도 대화가 한 세션으로만 가게 */
     if (!(await secOwner(env, pc, now))) return J({ ok: true, items: [], pc: pc, rseq: 0, standby: 1 });
     /* [226] 비서실장이 막 다시 켜졌으면, 가져가고 답 못 한 말(10분 안)을 다시 준다 */
-    if (b.boot) await env.DB.prepare("UPDATE agent_sec SET status = 'sent' WHERE status = 'taken' AND answer IS NULL AND src != 'app' AND ts > ?1").bind(now - 600000).run();
+    if (b.boot) await env.DB.prepare("UPDATE agent_sec SET status = 'sent' WHERE status = 'taken' AND src != 'app' AND ts > ?1").bind(now - 600000).run();
     const rs = await env.DB.prepare("UPDATE agent_sec SET status = 'taken', taken_ts = ?1 WHERE id IN (SELECT id FROM agent_sec WHERE status = 'sent' AND ts > ?2 ORDER BY id LIMIT 3) AND status = 'sent' RETURNING id, ts, src, text, test").bind(now, now - 600000).all();
     const items = ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; });
     let rseq = 0; try { const sc = await ctlGet(env, 'secretary'); rseq = sc.rseq_pc && sc.rseq_pc !== pc ? 0 : sc.rseq; } catch (e) {}
@@ -415,7 +415,8 @@ async function handleLog(request, env) {
     if (!cur) return J({ ok: false, error: 'none' }, 404);
     /* 기본 답이 먼저 나갔으면 비서실장 답으로 바꾸고, 이미 비서실장이 답했으면 이어 붙인다(첫 답 짧게 → 덧붙임) */
     const ans = cur.answer && !cur.fb ? (cur.answer + '\n\n' + text).slice(0, SEC_ANS_MAX) : text;
-    await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = ?1, aj = NULL, fb = 0, answer_ts = ?2 WHERE id = ?3").bind(ans, now, id).run();
+    /* [226] 중간 알림("확인해 볼게요")은 끝난 답이 아니다 — 상태를 taken 으로 두어, 진짜 답이 안 오면 다시 켜질 때 재전달·기본 답이 되게 */
+    await env.DB.prepare("UPDATE agent_sec SET status = CASE WHEN ?4 = 1 THEN status ELSE 'done' END, answer = ?1, aj = NULL, fb = 0, answer_ts = ?2 WHERE id = ?3").bind(ans, now, id, b.interim ? 1 : 0).run();
     if (cur.src === 'tg') await tgText(env, '비서실장: ' + text);
     return J({ ok: true });
   }
@@ -2629,7 +2630,7 @@ async function secFallback(env, row, note, now) {
   let a; try { a = await askAnswer(env, row.text, now); } catch (e) { a = { head: '지금은 답을 만들지 못했습니다.', groups: [], notes: [] }; }
   a.notes = (a.notes || []).concat([note]);
   const txt = askText(a).slice(0, SEC_ANS_MAX);
-  const r = await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = ?1, aj = ?2, fb = 1, answer_ts = ?3 WHERE id = ?4 AND answer IS NULL RETURNING src").bind(txt, JSON.stringify(a), now, row.id).first();
+  const r = await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = ?1, aj = ?2, fb = 1, answer_ts = ?3 WHERE id = ?4 AND status != 'done' RETURNING src").bind(txt, JSON.stringify(a), now, row.id).first();
   if (r && r.src === 'tg') await tgText(env, '비서실장: ' + txt);
 }
 /* 답 없는 말 정리: 30초 넘게 아무도 안 가져갔거나, 가져가고 3분 넘게 답이 없으면 기본 답
@@ -2638,11 +2639,11 @@ async function secFallback(env, row, note, now) {
    앱에서 한 말(app)은 앱에 답이 이미 보이므로 기본 답을 만들지 않는다 */
 async function secSweep(env, now) {
   if (!(await secEnsure(env))) return;
-  const rs = await env.DB.prepare("SELECT id, ts, src, text, status, taken_ts FROM agent_sec WHERE status IN ('sent', 'taken') AND answer IS NULL AND ts > ?1 ORDER BY id LIMIT 10").bind(now - 86400000).all();
+  const rs = await env.DB.prepare("SELECT id, ts, src, text, status, taken_ts FROM agent_sec WHERE status IN ('sent', 'taken') AND ts > ?1 ORDER BY id LIMIT 10").bind(now - 86400000).all();
   const rows = (rs && rs.results) || [];
   const lateMs = rows.length && now - (await secLastHb(env)) > SEC_ON_MS ? 90 * 1000 : SEC_LATE_MS;
   for (const x of rows) {
-    if (x.src === 'app') { if (now - x.ts > 10 * 60000) await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = '앱에서 이어서 이야기했어요.', answer_ts = ?1 WHERE id = ?2 AND answer IS NULL").bind(now, x.id).run(); continue; }
+    if (x.src === 'app') { if (now - x.ts > 10 * 60000) await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = '앱에서 이어서 이야기했어요.', answer_ts = ?1 WHERE id = ?2 AND status = 'taken'").bind(now, x.id).run(); continue; }
     if (x.status === 'sent' && now - x.ts > SEC_ON_MS) await secFallback(env, x, SEC_OFF_NOTE, now);
     else if (x.status === 'taken' && now - (x.taken_ts || x.ts) > lateMs) await secFallback(env, x, SEC_LATE_NOTE, now);
   }
@@ -6284,7 +6285,7 @@ function scRow(x){
   var s=sqSec();
   if(x.answer){
     if(x.aj)sqFill(s,x.aj);else s.b.appendChild(el('div','sq-txt',x.answer));
-    s.b.appendChild(el('span','sq-meta',(x.fb?'기본 답 · ':'')+kst(x.answer_ts)));
+    s.b.appendChild(el('span','sq-meta',(x.fb?'기본 답 · ':'')+(x.status==='taken'?'찾아보는 중 · ':'')+kst(x.answer_ts)));
   }else{
     var p=el('p','sq-wait',x.status==='taken'?'읽는 중':'비서실장에게 보냈어요');
     if(x.status==='taken'){var dt=el('span','sq-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));p.appendChild(dt);}
