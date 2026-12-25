@@ -411,8 +411,9 @@ async function handleLog(request, env) {
     if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
     const id = num(b.id), text = cleanLines(b.text, SEC_ANS_MAX);
     if (!id || !text) return J({ ok: false, error: 'id/text' }, 400);
-    const cur = await env.DB.prepare('SELECT id, src, answer, fb FROM agent_sec WHERE id = ?1').bind(id).first();
+    const cur = await env.DB.prepare('SELECT id, src, status, answer, fb FROM agent_sec WHERE id = ?1').bind(id).first();
     if (!cur) return J({ ok: false, error: 'none' }, 404);
+    if (b.interim && cur.status === 'done') return J({ ok: true, skip: 1 }); /* [226] 이미 답(기본 답 포함)이 나간 말에 늦은 중간 알림이 덮지 않게 */
     /* 기본 답이 먼저 나갔으면 비서실장 답으로 바꾸고, 이미 비서실장이 답했으면 이어 붙인다(첫 답 짧게 → 덧붙임) */
     const ans = cur.answer && !cur.fb ? (cur.answer + '\n\n' + text).slice(0, SEC_ANS_MAX) : text;
     /* [226] 중간 알림("확인해 볼게요")은 끝난 답이 아니다 — 상태를 taken 으로 두어, 진짜 답이 안 오면 다시 켜질 때 재전달·기본 답이 되게 */
