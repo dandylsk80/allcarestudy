@@ -385,10 +385,27 @@ async function handleLog(request, env) {
     if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
     await hbPut(env, 'sechb-' + pc, pc, now);
     try { await stallCheck(env, now); } catch (e) {}
+    /* [226] 비서실장은 한 번에 한 컴퓨터만(집 컴 먼저) — 두 컴퓨터가 켜져 있어도 대화가 한 세션으로만 가게 */
+    if (!(await secOwner(env, pc, now))) return J({ ok: true, items: [], pc: pc, rseq: 0, standby: 1 });
+    /* [226] 비서실장이 막 다시 켜졌으면, 가져가고 답 못 한 말(10분 안)을 다시 준다 */
+    if (b.boot) await env.DB.prepare("UPDATE agent_sec SET status = 'sent' WHERE status = 'taken' AND answer IS NULL AND src != 'app' AND ts > ?1").bind(now - 600000).run();
     const rs = await env.DB.prepare("UPDATE agent_sec SET status = 'taken', taken_ts = ?1 WHERE id IN (SELECT id FROM agent_sec WHERE status = 'sent' AND ts > ?2 ORDER BY id LIMIT 3) AND status = 'sent' RETURNING id, ts, src, text, test").bind(now, now - 600000).all();
     const items = ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; });
     let rseq = 0; try { const sc = await ctlGet(env, 'secretary'); rseq = sc.rseq_pc && sc.rseq_pc !== pc ? 0 : sc.rseq; } catch (e) {}
+    try { items.push(...(await secResults(env, now))); } catch (e) {}
     return J({ ok: true, items: items, pc: pc, rseq: rseq });
+  }
+  /* [226] Claude 앱(원격 조종)에서 비서실장에게 직접 한 말 — 비서실장 세션의 훅(secretary-hook.mjs)이 남긴다. 화면·텔레그램 말과 같은 대화칸에 보이고, 버튼 대행도 된다 */
+  if (b.ev === 'sec-app') {
+    if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
+    const text = cleanLines(b.text, 1500) || '(사진)';
+    const r = await env.DB.prepare("INSERT INTO agent_sec (ts, src, text, status, taken_ts, test) VALUES (?1, 'app', ?2, 'taken', ?1, ?3) RETURNING id").bind(now, text, b.test ? 1 : 0).first();
+    return J({ ok: true, id: r && r.id });
+  }
+  /* [226] 대표님이 "했어/연결했어"라고 말한 할 일을 비서실장이 대신 [했어요] */
+  if (b.ev === 'sec-ceo') {
+    if (!(await secAuth(env, b.sec_id, now))) return J({ ok: false, error: '대표님이 직접 한 말(1시간 안)에만 할 수 있습니다' });
+    return J(await ceoPress(env, b.id, !!b.undo));
   }
   if (b.ev === 'sec-reply') {
     if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
@@ -446,6 +463,7 @@ async function handleLog(request, env) {
     const r = await inboxInsert(env, text, sm.test);
     if (!r.ok) return J(r);
     await chatAdd(env, 'me', r.id, r.text + '\n(비서실장이 대신 넣음)', '', sm.test);
+    try { await secWatchAdd(env, r.id, sm.id, now); } catch (e) {}
     return J({ ok: true, id: r.id });
   }
   /* [133] 단계 표시: 그 지시를 가져간 컴퓨터·팀만 */
@@ -1017,7 +1035,7 @@ export async function postMorningBrief(env, now) {
      본부팀 채널(inbox-channel.mjs)이 3초마다 ev 'ctl' 로 읽는다. 새 seq 면 하던 일을 끊고 ev 'ctl-ack'. paused 면 새 지시를 안 가져간다.
    - 멈춤 의심: 진행 중 지시가 있는데 10분 넘게 활동(바쁨 신호·담당 기록·본부팀 보고)이 없으면 화면에 빨간 표시 + 텔레그램 한 번.
    - 순서 바꾸기: agent_inbox.ord(없으면 id). 가져가기는 ORDER BY COALESCE(ord, id), id. 'sent'·'wait' 만 옮긴다. 화면 버튼은 [129]. */
-const SEC_ON_MS = 30 * 1000, SEC_LATE_MS = 90 * 1000, SEC_MAX_TEXT = 500, SEC_ANS_MAX = 3000, SEC_HIST = 20;
+const SEC_ON_MS = 30 * 1000, SEC_LATE_MS = 180 * 1000, SEC_MAX_TEXT = 500, SEC_ANS_MAX = 3000, SEC_HIST = 20;
 const STALL_MS = 10 * 60 * 1000, CHECK_EVERY_MS = 60 * 1000, HB_EVERY_MS = 10 * 1000;
 export const TEAMS = { bonbu1: { label: '본부1팀', card: 'main' }, bonbu2: { label: '본부2팀', card: 'bonbu2' } };
 const SEC_OFF_NOTE = '비서실장이 꺼져 있어 기본 답입니다.', SEC_LATE_NOTE = '비서실장 답이 늦어 기본 답을 먼저 드립니다.';
@@ -2608,13 +2626,19 @@ async function secFallback(env, row, note, now) {
   const r = await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = ?1, aj = ?2, fb = 1, answer_ts = ?3 WHERE id = ?4 AND answer IS NULL RETURNING src").bind(txt, JSON.stringify(a), now, row.id).first();
   if (r && r.src === 'tg') await tgText(env, '비서실장: ' + txt);
 }
-/* 답 없는 말 정리: 30초 넘게 아무도 안 가져갔거나, 가져가고 90초 넘게 답이 없으면 기본 답 */
+/* 답 없는 말 정리: 30초 넘게 아무도 안 가져갔거나, 가져가고 3분 넘게 답이 없으면 기본 답
+   [226] 늦어진 원인은 비서실장이 답을 자기 화면에만 쓰고 보내지 않은 것 — 이제 비서실장 세션의 훅이 턴이 끝날 때 빠진 답을 보낸다.
+   그래서 찾아보는 중인 답을 기본 답이 앞지르지 않게 90초 → 3분. 비서실장이 꺼진 게 분명하면(신호 끊김) 90초 그대로.
+   앱에서 한 말(app)은 앱에 답이 이미 보이므로 기본 답을 만들지 않는다 */
 async function secSweep(env, now) {
   if (!(await secEnsure(env))) return;
   const rs = await env.DB.prepare("SELECT id, ts, src, text, status, taken_ts FROM agent_sec WHERE status IN ('sent', 'taken') AND answer IS NULL AND ts > ?1 ORDER BY id LIMIT 10").bind(now - 86400000).all();
-  for (const x of (rs && rs.results) || []) {
+  const rows = (rs && rs.results) || [];
+  const lateMs = rows.length && now - (await secLastHb(env)) > SEC_ON_MS ? 90 * 1000 : SEC_LATE_MS;
+  for (const x of rows) {
+    if (x.src === 'app') { if (now - x.ts > 10 * 60000) await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = '앱에서 이어서 이야기했어요.', answer_ts = ?1 WHERE id = ?2 AND answer IS NULL").bind(now, x.id).run(); continue; }
     if (x.status === 'sent' && now - x.ts > SEC_ON_MS) await secFallback(env, x, SEC_OFF_NOTE, now);
-    else if (x.status === 'taken' && now - (x.taken_ts || x.ts) > SEC_LATE_MS) await secFallback(env, x, SEC_LATE_NOTE, now);
+    else if (x.status === 'taken' && now - (x.taken_ts || x.ts) > lateMs) await secFallback(env, x, SEC_LATE_NOTE, now);
   }
 }
 /* 대표님 말 저장(화면·텔레그램). 비서실장이 꺼져 있으면 바로 기본 답 */
@@ -2728,6 +2752,40 @@ async function teamBeat(env, team, pc, now) {
 function standbyPcs(hrs, team, ownerPc, now) {
   return hrs.filter(function (r) { return r.k === 'tsb-' + team + '-' + r.pc && r.pc !== ownerPc && now - r.ts < ONLINE_MS; }).map(function (r) { return PC_LABEL[r.pc] || r.pc; });
 }
+/* [226] 비서실장 주인 컴퓨터: 집 컴이 켜져 있으면 늘 집 컴. 다른 컴퓨터는 주인 신호가 1분 넘게 끊겼을 때만 */
+async function secOwner(env, pc, now) {
+  await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('secown', '', ?1, ?2, 0) ON CONFLICT(k) DO UPDATE SET ts = excluded.ts, pc = excluded.pc WHERE (agent_tasks.pc = excluded.pc AND excluded.ts - agent_tasks.ts >= ?3) OR (agent_tasks.pc != excluded.pc AND (excluded.pc = 'home' OR excluded.ts - agent_tasks.ts >= 60000))").bind(now, pc, HB_EVERY_MS).run();
+  const r = await env.DB.prepare("SELECT pc FROM agent_tasks WHERE k = 'secown'").first();
+  return !r || !r.pc || r.pc === pc;
+}
+/* [226] 비서실장이 대신 넣은 지시가 끝나면(완료·결정 필요·취소) 결과를 비서실장에게 돌려줘 대표님께 알리게 한다.
+   agent_tasks 'sec-watch' = [{ i: 지시 번호, s: 대화 줄(sec_id), ts }]. 20초에 한 번만 보고, 14일 지난 것은 버린다 */
+let WATCH_LAST = 0;
+async function secWatchGet(env) { const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'sec-watch'").first(); if (!r || !r.v) return { v: '', rows: [] }; try { return { v: r.v, rows: JSON.parse(r.v) || [] }; } catch (e) { return { v: r.v, rows: [] }; } }
+async function secWatchPut(env, rows, old, now) {
+  /* 읽은 뒤 다른 요청이 바꿨으면(old 가 다르면) 저장하지 않는다 → 같은 결과를 두 번 알리지 않게 */
+  return await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('sec-watch', ?1, ?2, '', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts WHERE agent_tasks.v = ?3 RETURNING k").bind(JSON.stringify(rows), now, old).first();
+}
+async function secWatchAdd(env, i, s, now) {
+  for (let n = 0; n < 3; n++) { const w = await secWatchGet(env); if (await secWatchPut(env, w.rows.filter(function (x) { return x.i !== i; }).concat([{ i: i, s: s, ts: now }]).slice(-30), w.v, now)) return; }
+}
+async function secResults(env, now) {
+  if (now - WATCH_LAST < 20000) return [];
+  WATCH_LAST = now;
+  const w = await secWatchGet(env);
+  if (!w.rows.length) return [];
+  const rs = await env.DB.prepare('SELECT id, status, text, result FROM agent_inbox WHERE id IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(w.rows.map(function (x) { return x.i; }))).all();
+  const by = {}; ((rs && rs.results) || []).forEach(function (x) { by[x.id] = x; });
+  const KO = { done: '끝남', decide: '결정 필요', cancel: '취소됨' }, out = [], keep = [];
+  w.rows.forEach(function (x) {
+    const r = by[x.i];
+    if (!r || now - x.ts > 14 * 86400000) return;
+    if (KO[r.status]) out.push({ id: x.s, src: 'result', text: '지시 #' + x.i + ' ' + KO[r.status] + ' — 지시: ' + cut(first(r.text), 120) + ' / 결과: ' + cut(String(r.result || '적힌 결과 없음'), 300) });
+    else keep.push(x);
+  });
+  if (keep.length === w.rows.length) return [];
+  return (await secWatchPut(env, keep, w.v, now)) ? out : [];
+}
 /* 비서실장 도구 company_state: 대기 줄·진행 중·정할 것·팀 상태·오늘 브리핑(줄글) */
 async function secState(env, now) {
   const ion = await itemsOn(env);
@@ -2787,6 +2845,9 @@ async function secState(env, now) {
     decisions: dl.filter(function (x) { return !x.test; }).map(function (x) { return { target: x.target, kind: ion ? '결정 필요' : x.kind === 'i' ? '지시함 결정' : '작업목록 결정', title: x.title, options: x.options.map(function (o) { return o.key + ' ' + o.title + (o.rec ? ' (추천)' : ''); }), answered: x.answered ? '답함: ' + (x.kind === 'i' && x.answer ? ansSaid(x.answer) : (x.answer || '')) : '' }; }),
     teams: teams,
     brief: brief,
+    /* [226] 할 일을 말하기 전에 보는 칸: 남은 것(todo)·이미 하신 것(done_recent). claude.ai 채팅 연결은 실제로 쓴 마지막 시각 */
+    ceo_todo: await (async function () { const o = await ceoGet(env); if (o.err) return '확인 못 함'; return { todo: ceoOpen(o.rows).map(function (x) { return { id: x.id, t: x.t, no: x.no || '', imp: !!x.imp, due: x.due || '' }; }), done_recent: o.rows.filter(function (x) { return x.done_ts; }).map(function (x) { return { id: x.id, t: x.t, done_kst: kstDay(x.done_ts) + ' ' + kstHm(x.done_ts) }; }) }; })(),
+    chat_connector: await (async function () { try { const r = await env.DB.prepare("SELECT MAX(ts) ts FROM (SELECT ts FROM agent_tasks WHERE k = 'link-seen' UNION ALL SELECT ts FROM agent_inbox WHERE text LIKE ?1)").bind(LINK_TAG + '%').first(); return r && r.ts ? '연결돼 있음(마지막 사용 ' + kstDay(r.ts) + ' ' + kstHm(r.ts) + ')' : '아직 쓴 기록 없음'; } catch (e) { return '확인 못 함'; } })(),
     items_on: ion ? 1 : 0
   };
 }
@@ -2855,12 +2916,29 @@ async function decisionList(env) {
   });
   return out;
 }
+/* [했어요]·[되돌리기] — 화면 버튼과 비서실장(ev 'sec-ceo') 공용 */
+async function ceoPress(env, id, undo) {
+  const r = await ceoEv(env, { act: undo ? 'undo' : 'done', id: id }, '대표님', Date.now());
+  if (r.ok && r.row && !r.already) {
+    try { await chatAdd(env, 'me', num(r.row.no) || null, (undo ? '대표님이 되돌렸어요(아직 안 함): ' : '대표님이 했어요: ') + r.row.t, '', 0); } catch (e) {}
+    /* 관련 번호가 있으면 팀이 이어서 하도록 새 지시 한 줄(예: 열쇠를 넣었으면 그 일을 이어서) */
+    if (!undo && num(r.row.no)) {
+      try {
+        const ins = await inboxInsert(env, '[대표님 했어요] [' + num(r.row.no) + '] ' + r.row.t + ' — 이 일 뒤에 팀이 할 것이 있으면 [' + num(r.row.no) + '] 을 이어서, 없으면 확인만 하고 끝', 0);
+        if (ins && ins.ok && ins.id) { const o = await ceoGet(env), x = o.rows.find(function (q) { return q.id === r.row.id; }); if (x) { x.fu = ins.id; await ceoPut(env, o, Date.now()); } }
+      } catch (e) {}
+    }
+    /* 되돌리면 [했어요] 때 만든 지시가 아직 아무도 안 가져갔을 때만 취소(잘못 눌러 팀이 시작하지 않게) */
+    if (undo && num(r.row.fu)) { try { await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel' WHERE id = ?1 AND status = 'sent'").bind(num(r.row.fu)).run(); await lvBump(env); } catch (e) {} }
+  }
+  return r;
+}
 /* 대표님이 한 말인지: 비서실장 대화 줄(화면·텔레그램)이 있고 1시간 안 */
 async function secAuth(env, secId, now) {
   if (!(await secEnsure(env))) return null;
   const id = num(secId);
   const r = id ? await env.DB.prepare('SELECT id, ts, src, text, test FROM agent_sec WHERE id = ?1').bind(id).first() : null;
-  if (!r || (r.src !== 'web' && r.src !== 'tg') || now - r.ts > SEC_AUTH_MS) return null;
+  if (!r || (r.src !== 'web' && r.src !== 'tg' && r.src !== 'app') || now - r.ts > SEC_AUTH_MS) return null; /* [226] app = 대표님이 Claude 앱에서 비서실장 세션에 직접 친 말 */
   return r;
 }
 /* 지시 넣기(화면 op send·비서실장 공용): 500자·열린 지시 한도 */
@@ -2952,7 +3030,7 @@ async function respawnSet(env, team, now) {
   const v = await ctlRaw(env, team);
   if (num(v.rseq) > (num(v.rack) || 0) && now - (num(v.rseq_ts) || 0) < 3 * 60000) return { ok: false, error: '이미 다시 켜는 중입니다(' + Math.ceil((now - v.rseq_ts) / 1000) + '초 전 요청)' };
   /* 마지막으로 켜져 있던 컴퓨터 */
-  const hb = await env.DB.prepare('SELECT pc FROM agent_tasks WHERE ' + (team === 'secretary' ? "k LIKE 'sechb-%'" : 'k = ?1') + ' ORDER BY ts DESC LIMIT 1').bind(...(team === 'secretary' ? [] : ['thb-' + team])).first();
+  const hb = await env.DB.prepare('SELECT pc FROM agent_tasks WHERE ' + (team === 'secretary' ? "k = 'secown'" : 'k = ?1') + ' ORDER BY ts DESC LIMIT 1').bind(...(team === 'secretary' ? [] : ['thb-' + team])).first();
   if (!hb || !hb.pc) return { ok: false, error: (team === 'secretary' ? '비서실장' : teamLabel(team)) + '이 켜진 기록이 없어 다시 켤 컴퓨터를 모릅니다' };
   let stopped = 0;
   if (team !== 'secretary') {
@@ -3322,6 +3400,7 @@ async function linkOp(env, b) {
   if (!env.DB) return { ok: false, error: 'no DB' };
   const op = String(b.op || ''), now = Date.now();
   if (op === 'pw') return await linkPwCheck(env, b.pw);
+  try { await hbPut(env, 'link-seen', '', now); } catch (e) {} /* [226] 채팅 연결이 실제로 쓰인 시각 — 비서실장이 이미 연결된 것을 또 하라고 하지 않게 */
   if (op === 'notify') { /* 새 연결이 끝났을 때 텔레그램 한 줄(글은 서버가 정함) */ try { await tgText(env, '🔗 claude.ai 채팅이 나의 회사에 새로 연결됐어요(' + kstDay(now) + ' ' + new Date(now + 9 * 3600000).toISOString().slice(11, 16) + '). 대표님이 한 게 아니면 대시보드 비밀번호를 바꿔 주세요.'); } catch (e) {} return { ok: true }; }
   /* ── 읽기 ── */
   if (op === 'tasks') {
@@ -3356,7 +3435,7 @@ async function linkOp(env, b) {
     if (!(await secEnsure(env))) return { ok: true, rows: [] };
     const rs = await env.DB.prepare('SELECT * FROM (SELECT id, ts, src, text, status, answer, answer_ts FROM agent_sec WHERE ts > ?1 AND COALESCE(test, 0) = 0 ORDER BY id DESC LIMIT 30) ORDER BY id').bind(now - 7 * 86400000).all();
     const hb = await secLastHb(env);
-    return linkMaskDeep({ ok: true, online: now - hb < SEC_ON_MS, rows: ((rs && rs.results) || []).map(function (x) { return { id: x.id, ts: x.ts, from: x.src === 'tg' ? '텔레그램' : x.src === 'chat' ? '채팅' : '화면', said: x.text, state: x.status, answer: x.answer || '', answer_ts: x.answer_ts }; }) });
+    return linkMaskDeep({ ok: true, online: now - hb < SEC_ON_MS, rows: ((rs && rs.results) || []).map(function (x) { return { id: x.id, ts: x.ts, from: x.src === 'tg' ? '텔레그램' : x.src === 'chat' ? '채팅' : x.src === 'app' ? '앱' : '화면', said: x.text, state: x.status, answer: x.answer || '', answer_ts: x.answer_ts }; }) });
   }
   if (op === 'numbers') {
     if (!SEC_STATS) return { ok: false, error: '숫자 조회를 아직 못 합니다' };
@@ -3557,22 +3636,7 @@ export async function agentsRoute(request, env, path) {
       if (b.op === 'tts') return await ttsResp(env, b.text, new URL(request.url).origin, b.a, b.vo);
       /* 2026-12-20 [169] 팀 목소리 고르기: a(팀) + vo{v,r,p} → 'tts-pick' 에 저장. vo 가 null 이면 그 팀은 기본값으로 되돌림 */
       /* [222] 대표님이 직접 할 일 [했어요]·[되돌리기]: 끝내면 보고 채팅에 한 줄(관련 번호로) → 팀이 보고 이어서 함 */
-      if (b.op === 'ceo-done' || b.op === 'ceo-undo') {
-        const r = await ceoEv(env, { act: b.op === 'ceo-done' ? 'done' : 'undo', id: b.id }, '대표님', Date.now());
-        if (r.ok && r.row && !r.already) {
-          try { await chatAdd(env, 'me', num(r.row.no) || null, (b.op === 'ceo-done' ? '대표님이 했어요: ' : '대표님이 되돌렸어요(아직 안 함): ') + r.row.t, '', 0); } catch (e) {}
-          /* 관련 번호가 있으면 팀이 이어서 하도록 새 지시 한 줄(예: 열쇠를 넣었으면 그 일을 이어서) */
-          if (b.op === 'ceo-done' && num(r.row.no)) {
-            try {
-              const ins = await inboxInsert(env, '[대표님 했어요] [' + num(r.row.no) + '] ' + r.row.t + ' — 이 일 뒤에 팀이 할 것이 있으면 [' + num(r.row.no) + '] 을 이어서, 없으면 확인만 하고 끝', 0);
-              if (ins && ins.ok && ins.id) { const o = await ceoGet(env), x = o.rows.find(function (q) { return q.id === r.row.id; }); if (x) { x.fu = ins.id; await ceoPut(env, o, Date.now()); } }
-            } catch (e) {}
-          }
-          /* 되돌리면 [했어요] 때 만든 지시가 아직 아무도 안 가져갔을 때만 취소(잘못 눌러 팀이 시작하지 않게) */
-          if (b.op === 'ceo-undo' && num(r.row.fu)) { try { await env.DB.prepare("UPDATE agent_inbox SET status = 'cancel' WHERE id = ?1 AND status = 'sent'").bind(num(r.row.fu)).run(); await lvBump(env); } catch (e) {} }
-        }
-        return J(r);
-      }
+      if (b.op === 'ceo-done' || b.op === 'ceo-undo') return J(await ceoPress(env, b.id, b.op === 'ceo-undo'));
       if (b.op === 'tts-pick') {
         const a = String(b.a || '');
         if (!Object.prototype.hasOwnProperty.call(TTS_CANDS, a)) return J({ ok: false, error: '팀이 맞지 않습니다' });
@@ -6210,7 +6274,7 @@ var SC_T=null,SC_EL={},SC_SIG={},SC_BUSY=false,SC_MAX=500;
 function scOn(on){var e=document.getElementById('secOn');e.textContent='';if(on==null)return;e.className='sec-on'+(on?' on':'');e.appendChild(el('i'));e.appendChild(document.createTextNode(on?'켜짐 · 보통 10초 안에 답해요':'꺼짐 · 정해진 질문만 바로 답해요'));}
 function scRow(x){
   var w=el('div','sc');w.setAttribute('data-sid',String(x.id));
-  w.appendChild(sqMe(x.text,(x.src==='tg'?'텔레그램 · ':'')+kst(x.ts)));
+  w.appendChild(sqMe(x.text,(x.src==='tg'?'텔레그램 · ':x.src==='app'?'앱 · ':x.src==='chat'?'채팅 · ':'')+kst(x.ts)));
   var s=sqSec();
   if(x.answer){
     if(x.aj)sqFill(s,x.aj);else s.b.appendChild(el('div','sq-txt',x.answer));
