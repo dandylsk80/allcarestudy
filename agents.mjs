@@ -123,11 +123,19 @@ export const TTS_CANDS = {
   qa:        [tvo(G_DES, TTS_RATE.qa, '+0%'),         tvo(G_ACH, TTS_RATE.qa, '+0%'),        tvo(G_AOE, TTS_RATE.qa, '+0%')],
   secretary: [tvo(G_SUL, TTS_RATE.secretary, '+0%'),  tvo(G_CAL, TTS_RATE.secretary, '+0%'), tvo(G_AUT, TTS_RATE.secretary, '+0%')]
 };
-/* 이번 달 구글 글자 수 상한(무료 100만 자 아래로 여유). 넘으면 마이크로소프트 목소리로 */
-const GTTS_MONTH_MAX = 900000;
+/* 이번 달 구글 글자 수 상한(무료 100만 자 아래로 여유). 넘으면 마이크로소프트 목소리로. 달은 한국 시각 1일에 바뀐다 */
+const GTTS_MONTH_MAX = 900000, GTTS_FREE = 1000000;
+function gttsKey(now) { return 'gtts-' + new Date(now + 9 * 3600000).toISOString().slice(0, 7); }
+/* [229] 화면 "팀 목소리 고르기"에 보이는 이번 달 쓴 글자 수. 못 읽으면 null(화면은 '확인 못 함') */
+async function gttsUse(env, now) {
+  try { const u = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind(gttsKey(now)).first(); return { n: Math.round(Number(u && u.v) || 0), max: GTTS_MONTH_MAX, free: GTTS_FREE, on: !!env.GOOGLE_TTS_KEY }; } catch (e) { return null; }
+}
 const TTS_TEAM_KO = { main: '본부1팀', bonbu2: '본부2팀', planner: '기획팀', analyst: '분석팀', design: '디자인팀', marketing: '마케팅팀', scout: '스킬팀', qa: '검수팀', secretary: '비서실장' };
 
-TTS_G_VOICES.forEach(function (v) { TTS_VOICE_OK.push(v); TTS_VOICE_NAME[v] = G_NAME[v]; });  /* [209] 높이(TTS_VOICE_HZ)는 구글 키가 들어온 뒤 실제로 재서 넣는다 — 없으면 화면 설명에 높이를 안 붙임 */
+TTS_G_VOICES.forEach(function (v) { TTS_VOICE_OK.push(v); TTS_VOICE_NAME[v] = G_NAME[v]; });
+/* 2026-12-26 [229] 구글 목소리 높이(Hz): 14개에 같은 문장을 읽혀 잰 F0 중앙값 */
+Object.assign(TTS_VOICE_HZ, { [G_KORE]: 208, [G_ERI]: 205, [G_PUL]: 178, [G_GAC]: 176, [G_LAO]: 200, [G_ZEP]: 195, [G_LEDA]: 211, [G_DES]: 225, [G_SUL]: 242,
+  [G_AOE]: 198, [G_AUT]: 229, [G_CAL]: 203, [G_VIN]: 232, [G_ACH]: 216 });
 export const TTS_VOICES = {};
 Object.keys(TTS_CANDS).forEach(function (k) { TTS_VOICES[k] = TTS_CANDS[k][0]; });
 function ttsVoice(a) { return Object.prototype.hasOwnProperty.call(TTS_VOICES, a) ? TTS_VOICES[a] : TTS_VOICES.main; }
@@ -3194,6 +3202,7 @@ export async function agentsData(env) {
   try { const co = await ceoGet(env); out.ceo = { open: ceoOpen(co.rows), done: co.rows.filter(function (x) { return x.done_ts; }).sort(function (a, b) { return b.done_ts - a.done_ts; }) }; } catch (e) { out.ceo = { open: [], done: [] }; }
   /* 2026-12-20 [169] 대표님이 고른 팀 목소리(화면 카드·시험 칸이 쓴다) */
   out.tts_pick = await ttsPickGet(env);
+  out.gtts = await gttsUse(env, now); /* [229] 이번 달 구글 목소리로 읽은 글자 수 */
   /* [165] 팀별 사용량(두 컴퓨터 합). 아직 아무 컴퓨터도 안 올렸으면 응답에 usage 가 없다 */
   try {
     const ur = await env.DB.prepare("SELECT k, v, ts, pc FROM agent_tasks WHERE k IN ('usage-home', 'usage-office')").all();
@@ -3261,7 +3270,7 @@ export function ttsSsml(text, vo) {
 }
 function ttsNo(why) { return J({ ok: false, fallback: true, error: why }); }
 /* 화면 글 → mp3 응답. 같은 글은 서버 캐시(30일)로 다시 부르지 않는다. 키(AZURE_TTS_KEY)는 본부팀이 시크릿으로 등록 */
-/* [209] 구글 Chirp 3 HD 합성 → mp3 바이트(실패면 null). 높낮이는 안 보냄(이 목소리는 높낮이 조절을 안 받음), 빠르기만 */
+/* [209] 구글 Chirp 3 HD 합성 → mp3 바이트(실패면 null, 6초 넘어 끊었으면 'late' — 구글은 읽었을 수 있어 글자 수에 넣는다 [229]). 높낮이는 안 보냄(이 목소리는 높낮이 조절을 안 받음), 빠르기만 */
 async function gttsCall(env, text, vo) {
   const m = String(vo.r || '+0%').match(/^([+-]?)(\d+)%$/), rate = m ? 1 + (m[1] === '-' ? -1 : 1) * Number(m[2]) / 100 : 1;
   const ac = new AbortController(), tm = setTimeout(function () { ac.abort(); }, 6000);  /* 늦으면 6초에 끊고 마이크로소프트로 */
@@ -3275,7 +3284,7 @@ async function gttsCall(env, text, vo) {
     if (s.length < 1000) return null;
     const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
     return out.buffer;
-  } catch (e) { return null; } finally { clearTimeout(tm); }
+  } catch (e) { return ac.signal.aborted ? 'late' : null; } finally { clearTimeout(tm); }
 }
 /* [209] 구글 실패 때 쓰는 마이크로소프트 합성(연타 막기·캐시 없이 한 번) */
 async function ttsAzure(env, text, vo) {
@@ -3302,7 +3311,7 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   const azFb = function () { const t = Object.prototype.hasOwnProperty.call(TTS_CANDS_AZ, wk) ? wk : 'main', c = TTS_CANDS_AZ[t][0]; return { v: c.v, r: vo.r, p: c.p }; };
   let useG = false, gMonth = '';
   if (isG) {
-    gMonth = 'gtts-' + new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 7);
+    gMonth = gttsKey(Date.now());
     if (env.GOOGLE_TTS_KEY && env.DB) {
       const u = await env.DB.prepare('SELECT v FROM agent_tasks WHERE k = ?1').bind(gMonth).first().catch(function () { return null; });
       useG = (Number(u && u.v) || 0) + text.length <= GTTS_MONTH_MAX;
@@ -3325,7 +3334,9 @@ export async function ttsResp(env, text0, origin, who, vo0) {
   if (useG) {
     const gb = await gttsCall(env, text, vo);
     if (gb) {
-      try { await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, '', 0) ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(agent_tasks.v AS INTEGER) + ?4 AS TEXT), ts = excluded.ts").bind(gMonth, String(text.length), now, text.length).run(); } catch (e) {}
+      try { await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES (?1, ?2, ?3, '', 0) ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(agent_tasks.v AS INTEGER) + CAST(?4 AS INTEGER) AS TEXT), ts = excluded.ts").bind(gMonth, String(text.length), now, text.length).run(); } catch (e) {}
+    }
+    if (gb && gb !== 'late') {
       if (cache) await cache.put(ck, new Response(gb, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'public, max-age=2592000' } })).catch(function () {});
       return new Response(gb, { headers: Object.assign({ 'X-Tts': 'google' }, hd) });
     }
@@ -5213,8 +5224,17 @@ function voPick(a,i,btn){
     btn.disabled=false;btn.textContent='이걸로';voMsg('저장하지 못했어요'+(d&&d.error?': '+d.error:''));
   }).catch(function(){btn.disabled=false;btn.textContent='이걸로';voMsg('서버에 연결하지 못했어요.');});
 }
+/* [229] 이번 달 쓴 글자 수 한 줄. 15초마다 글자만 바꾼다(다시 그리지 않아 듣는 중인 버튼이 안 풀림) */
+function voUse(u){
+  if(!u)return '이번 달 쓴 글자 수: 확인 못 함';if(!u.on)return '구글 목소리 열쇠가 없어 예전 목소리로 읽어요.';
+  var c=function(n){return Number(n).toLocaleString('ko-KR');};
+  /* 상한은 다음 글까지 더해 보므로 200자(한 번에 읽는 최대) 남았을 때부터 바뀔 수 있음 */
+  if(u.n+200>u.max)return '이번 달 '+c(u.n)+'자를 읽어서 예전 목소리로 바꿨어요. 다음 달 1일에 구글 목소리로 돌아와요.';
+  return '이번 달 구글 목소리로 '+c(u.n)+'자 읽었어요. 무료는 한 달 '+c(u.free/10000)+'만 자이고, '+c(u.max/10000)+'만 자가 되면 저절로 예전 목소리로 바뀌어요.';
+}
 function drawVoice(d){
   var w=document.getElementById('voice');if(!w||!d)return;
+  var ue=document.getElementById('voUse');if(ue){var ut=voUse(d.gtts);if(ue.textContent!==ut)ue.textContent=ut;}
   TTS_PICK=d.tts_pick&&typeof d.tts_pick==='object'?d.tts_pick:{};
   var keys=Object.keys(TTS_C),n=keys.filter(function(a){return TTS_PICK[a];}).length;
   /* 자동 새로고침(15초)마다 다시 그리면 듣는 중인 버튼이 풀리므로, 펼침·고른 값이 같으면 그대로 둔다 */
@@ -5224,6 +5244,7 @@ function drawVoice(d){
   if(!VO_OPEN)return;
   var bx=el('div','vo-box fold-in');
   bx.appendChild(el('p','vo-help','듣기를 눌러 들어 보고, 마음에 드는 목소리에서 이걸로를 누르세요. 고른 목소리는 팀 카드 인사에 바로 쓰여요. 1분에 15번까지 들을 수 있어요.'));
+  var us=el('p','vo-help',voUse(d.gtts));us.id='voUse';bx.appendChild(us);
   var m=el('p','vo-msg');m.id='voMsg';m.setAttribute('role','status');m.textContent=VO_MSG;m.hidden=!VO_MSG;bx.appendChild(m);
   var ul=el('ul','vo-list');
   keys.forEach(function(a){
