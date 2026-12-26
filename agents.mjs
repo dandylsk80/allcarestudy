@@ -5034,7 +5034,7 @@ body{padding:10px}
 var PW='',PAGE_VER='__PAGE_VER__';
 var COLORS={main:'#334155',bonbu2:'#1e3a8a',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e',secretary:'#854d0e'};
 /* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 본부팀은 merge-settings.mjs — 바꾸면 여기도) */
-var MODEL={main:'Opus · 높음',bonbu2:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Sonnet · 중간'};
+var MODEL={main:'Opus · 높음',bonbu2:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Opus · 높음'};
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
 function kst(ts){if(!ts)return '';var d=new Date(Number(ts)+9*3600000);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());}
