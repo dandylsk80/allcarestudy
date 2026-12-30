@@ -9399,7 +9399,7 @@ th{color:#64748b;font-weight:600}
       <button data-r="30d" onclick="load('30d',this)">30일</button>
     </div>
   </div>
-  <div class="gtabs" id="grpTabs"><span class="gl">묶음</span><button data-g="" class="on">전체</button><button data-g="tutor">과외</button><button data-g="academy">학원</button><button data-g="pay">더세이브</button><button data-g="lang">파워</button><span class="gnote" id="v3Label"></span></div>
+  <div class="gtabs" id="grpTabs"><span class="gl">묶음</span><button data-g="" class="on">전체</button><button data-g="tutor">과외</button><button data-g="academy">학원</button><button data-g="pay">결제/POS</button><button data-g="lang">파워</button><span class="gnote" id="v3Label"></span></div>
   <div class="v3row r1">
     <div class="chart v3c"><div class="chhead"><h3>오늘 어때? <span class="q">핵심 숫자 · 지난 같은 기간 대비</span></h3></div><div class="kpis" id="v3Kpi"></div></div>
     <div class="chart v3c"><div class="chhead"><h3>이번 달 목표 <span class="q">이번 달 목표 얼마나?</span></h3></div><div id="v3Gauge" class="v3gauge"></div></div>
@@ -9576,7 +9576,7 @@ function load(range,btn){
     document.getElementById('totClick').textContent=totC;
     document.getElementById('totUniq').textContent=totU;
     var html='';
-    var GROUP_NAME={edu:"과외",aca:"학원",ben:"더세이브",pow:"파워"};var lastG='';
+    var GROUP_NAME={edu:"과외",aca:"학원",ben:"결제/POS",pow:"파워"};var lastG='';
     for(var k=0;k<SITE_LIST.length;k++){
       var g=SITE_LIST[k][0];var sk=SITE_LIST[k][1];var types=bySite[sk]||{};
       if(g!==lastG){var _gc=0;for(var _q=0;_q<SITE_LIST.length;_q++)if(SITE_LIST[_q][0]===g)_gc++;html+='<div class="grouphdr">'+(GROUP_NAME[g]||g)+' <span class="gcnt">'+_gc+'개</span></div>';lastG=g;}
@@ -9650,7 +9650,7 @@ function loadYt(){
 /* ===== 전환 만든 페이지 TOP 20 ===== */
 var CONVRANGE='90d', CONVLOADED=0;
 var SITE_DOMAIN={};for(var _d=0;_d<SITE_LIST.length;_d++)SITE_DOMAIN[SITE_LIST[_d][1]]=SITE_LIST[_d][3];
-var SRCGROUPS=[['tutor','과외',['allcarestudy','studyonlive','semogwa','myclassup','king-study']],['academy','학원',['semoacademy','classwawa','hakwon1','hakwon2','hakwon3']],['pay','더세이브(결제/POS)',['allpaystore','thecardpos','danmalgi','24payshop','365posmall','primeposkorea','primecardkorea','primepaykorea','primebizkorea','primeshopkorea']],['lang','파워(어학)',['globaltalkup','powerlandprep','powerlandtest','powerlandbiz','powerlandschool']]],SRCOPEN={};
+var SRCGROUPS=[['tutor','과외',['allcarestudy','studyonlive','semogwa','myclassup','king-study']],['academy','학원',['semoacademy','classwawa','hakwon1','hakwon2','hakwon3']],['pay','결제/POS',['allpaystore','thecardpos','danmalgi','24payshop','365posmall','primeposkorea','primecardkorea','primepaykorea','primebizkorea','primeshopkorea']],['lang','파워(어학)',['globaltalkup','powerlandprep','powerlandtest','powerlandbiz','powerlandschool']]],SRCOPEN={};
 var SRCRANGE='today',SRCLOADED=0,SRCCOLS=[['naver','네이버'],['daum','다음'],['google','구글'],['ai','AI'],['youtube','유튜브'],['etc','기타']];
 function srcDelta(c,p){
   if(c===p) return c?'<span class="eq">–</span>':'';
@@ -9922,7 +9922,7 @@ function loadTrend(range,btn){
 /* 2. 카테고리별 비교 (막대) */
 function drawCats(){
   var el=document.getElementById('chCats');if(!el)return;
-  var GN={edu:'과외',aca:'학원',ben:'더세이브',pow:'파워'},order=['edu','aca','ben','pow'];
+  var GN={edu:'과외',aca:'학원',ben:'결제/POS',pow:'파워'},order=['edu','aca','ben','pow'];
   var by=siteAgg(),acc={},i,j;
   for(i=0;i<SITE_LIST.length;i++){var g=SITE_LIST[i][0],sk=SITE_LIST[i][1];
     if(!acc[g])acc[g]={view:0,tel:0,sms:0,contact:0};
@@ -12509,7 +12509,7 @@ function blockScraper(request){
 const SEARCH_CRON = '*/20 18-20 * * *';
 const SEARCH_SAMPLE = 50, SEARCH_SITES_PER_RUN = 4;
 const SEARCH_UA = 'Mozilla/5.0 (compatible; allcare-search-check/1.0; +https://allcarestudy.com/)';
-const SEARCH_GROUPS = [['edu', '과외'], ['aca', '학원'], ['ben', '더세이브(결제/POS)'], ['pow', '파워(어학)']];
+const SEARCH_GROUPS = [['edu', '과외'], ['aca', '학원'], ['ben', '결제/POS'], ['pow', '파워(어학)']];
 const SEARCH_SITES = [
   ['edu', 'allcarestudy', '올케어스터디', 'allcarestudy.com'], ['edu', 'studyonlive', '스터디온라이브', 'studyonlive.com'],
   ['edu', 'semogwa', '세상의모든과외', 'semogwa.com'], ['edu', 'myclassup', '우리동네과외', 'myclassup.com'],

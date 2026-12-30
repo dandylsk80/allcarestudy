@@ -3692,7 +3692,7 @@ export async function agentsData(env) {
   let itemsFlag = 0, lv = 0; try { itemsFlag = (await itemsOn(env)) ? 1 : 0; lv = await lvGet(env); } catch (e) {}
   const out = { ok: true, ver: PAGE_VER, tp: tp, tv: tv, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
   /* [222] 대표님이 직접 할 일: 남은 것(중요 먼저) + 최근 3일 끝낸 것 */
-  try { const co = await ceoGet(env); out.ceo = ceoParts(co.rows); } catch (e) { out.ceo = { open: [], go: [], later: [], done: [], skipped: [] }; }
+  try { const co = await ceoGet(env); out.ceo = ceoParts(co.rows); if (co.err) out.ceo_err = 1; } catch (e) { out.ceo = { open: [], go: [], later: [], done: [], skipped: [] }; out.ceo_err = 1; } /* [188] ceo_err = 못 읽음(정말 빈 목록과 구별) */
   /* 2026-12-20 [169] 대표님이 고른 팀 목소리(화면 팀 카드 인사가 쓴다) */
   out.tts_pick = await ttsPickGet(env);
   out.gtts = await gttsUse(env, now); /* [229] 이번 달 구글 목소리로 읽은 글자 수 */
@@ -4272,6 +4272,7 @@ button,input,textarea{font-family:inherit}
 /* 사장님이 할 일 */
 .todo{background:#fff;border:3px solid #9a3412;border-radius:14px;overflow:hidden}
 .todo.none{border-color:#64748b}
+.todo:empty{display:none} /* [188] 처음부터 못 읽었을 때 빈 칸이 줄로 보이지 않게 */
 .todo-h{background:#9a3412;color:#fff;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px 10px;padding:14px 16px;font-size:19px;font-weight:900}
 .todo-h b{font-size:16px;font-weight:900;background:#fff;color:#9a3412;border-radius:999px;padding:2px 12px}
 .todo.none .todo-h{background:#64748b}
@@ -4800,7 +4801,7 @@ textarea.dc-free-in{flex:0 0 auto;display:block;width:100%;min-height:96px;line-
 .sc{display:flex;flex-direction:column;gap:12px}
 .sq-me{flex-direction:column;align-items:flex-end;gap:4px}
 .sq-hm{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:800;color:#334155}
-.sq-av{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#334155;color:#fff;font-size:13px;font-weight:900}
+.sq-av{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#334155;color:#fff;font-size:14px;font-weight:900}
 .sq-txt{font-size:16px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
 .sq-meta{align-self:flex-end;font-size:14px;font-weight:700;color:#57534e}
 .sq-dots{display:inline-flex;gap:3px;margin-left:6px;vertical-align:middle}
@@ -6717,8 +6718,16 @@ function ceoGo(x){
   li.appendChild(m);li.appendChild(ceoUndo(x,'w'));return li;
 }
 function ceoHead(c,t,s){var h=el('div','ceo-g'+(c?' '+c:''),t);h.setAttribute('role','heading');h.setAttribute('aria-level','3');if(s)h.appendChild(el('small',null,s));return h;}
+/* [188] 할 일 목록을 못 읽었을 때: 마지막으로 읽은 목록(CEO_LAST)을 그대로 두고, 한 번도 못 읽었으면 이 한 줄만 */
+var CEO_LAST=null;
+function ceoMiss(){
+  var box=document.getElementById('ceo');if(!box||CEO_LAST)return;
+  CEO_SIG='';box.textContent='';box.hidden=false;box.className='todo ceo none';
+  var h=el('div','todo-h');h.appendChild(el('span',null,'목록을 잠깐 못 읽었어요. 곧 다시 읽어요.'));box.appendChild(h);
+}
 function renderCeo(d){
   var box=document.getElementById('ceo');if(!box||!d)return;
+  if(d.ceo_err){if(!CEO_LAST){ceoMiss();return;}d.ceo=CEO_LAST;}else if(d.ceo)CEO_LAST=d.ceo;
   if(!d.ceo){box.hidden=true;CEO_SIG='';return;}
   var c=d.ceo,now=Number(d.now)||Date.now();
   Object.keys(CEO_ACT).forEach(function(k){var a=CEO_ACT[k];if(Date.now()-a.ts>5000){delete CEO_ACT[k];return;}ceoMove(c,Number(k),a.act,a.row);});
@@ -6805,13 +6814,15 @@ function toLogin(){try{sessionStorage.removeItem('dpw');}catch(e){}if(TIMER)clea
 function load(){return post({pw:PW}).then(function(d){
   if(!d.ok&&!d.error){toLogin();return;}
   try{sessionStorage.setItem('dpw',PW);}catch(e){}document.getElementById('login').style.display='none';document.getElementById('main').style.display='block';
-  if(!d.ok){msg('자료를 읽지 못했습니다('+d.error+'). 1분 뒤 다시 읽습니다.');sched(60000);return;}
+  if(!d.ok){msg('자료를 읽지 못했습니다('+d.error+'). 1분 뒤 다시 읽습니다.');ceoMiss();sched(60000);return;}
   var open=d.items&&d.list?d.list.some(function(x){return x.k==='doing'||x.k==='todo'||x.k==='next';}):(d.inbox||[]).some(ibOpen);
   /* 지시 #48: 열어 둔 화면이 옛 코드면(배포 뒤) 한 번 다시 연다 — 자동 새로고침은 자료만 받아서 새 기능이 안 보였다 */
   if(d.ver&&PAGE_VER.indexOf('__')!==0&&d.ver!==PAGE_VER){try{if(sessionStorage.getItem('verReload')!==d.ver){sessionStorage.setItem('verReload',d.ver);location.reload();return;}}catch(e){}}
   msg('');loadOwnPhotos(d.tp);loadVideos(d.tv);SRV_OFF=d.now?Number(d.now)-Date.now():0;try{render(d);}catch(e){msg('화면 일부를 그리지 못했습니다: '+(e&&e.message)+' — 이 문장을 본부팀에 보내 주세요');}document.getElementById('refAt').textContent='새로고침 '+kst(Date.now())+', '+(open?'15초':'1분')+'마다 자동';
   sched(open?15000:60000);
-}).catch(function(){msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');sched(60000);});}
+}).catch(function(){
+  if(!LAST_D&&document.getElementById('login').style.display==='none')document.getElementById('main').style.display='block'; /* [188] 첫 읽기부터 끊기면 빈 화면 대신 안내가 보이게 */
+  msg('서버에 연결하지 못했습니다. 1분 뒤 다시 읽습니다.');ceoMiss();sched(60000);});}
 document.getElementById('go').onclick=function(){PW=document.getElementById('pw').value;load();};
 document.getElementById('pw').onkeydown=function(e){if(e.key==='Enter'){PW=this.value;load();}};
 /* 지금 새로고침(지시 #46): 누른 게 눈에 보이게 — 누르는 동안 '새로고침 중…', 끝나면 '✓ 새로 받음 시:분:초' 2초 */
@@ -6894,13 +6905,14 @@ function secBottom(smooth){
   var box=document.getElementById('secIn');if(!box)return;
   var rm=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
   var go=function(){if(!SEC_OPEN)return;var top=box.scrollHeight;if(smooth&&!rm&&box.scrollTo)box.scrollTo({top:top,behavior:'smooth'});else box.scrollTop=top;SEC_UP=false;};
+  SEC_UT=0; /* [188] 여기부터는 자동 스크롤 — 방금 전 손짓으로 '읽는 중'이 다시 켜지지 않게 */
   go();if(window.requestAnimationFrame)requestAnimationFrame(go);setTimeout(go,120);
 }
 function sqScroll(){secBottom(true);}
 (function(){var box=document.getElementById('secIn');
   var mark=function(){SEC_UT=Date.now();};
   ['wheel','touchstart','touchmove','pointerdown','keydown'].forEach(function(t){box.addEventListener(t,mark,{passive:true});});
-  box.addEventListener('scroll',function(){if(Date.now()-SEC_UT>1200)return;SEC_UP=box.scrollHeight-box.scrollTop-box.clientHeight>40;},{passive:true});
+  box.addEventListener('scroll',function(){if(box.scrollHeight-box.scrollTop-box.clientHeight<=40){SEC_UP=false;return;}if(Date.now()-SEC_UT<=1200)SEC_UP=true;},{passive:true}); /* [188] 맨 아래에 닿으면 언제든 풀림 */
 })();
 /* [181] 휴대폰 키보드: 화면에 보이는 높이(visualViewport)가 줄면 창을 키보드 위로 올리고 높이를 맞춘 뒤, 읽는 중이 아니면 맨 아래로 */
 function secVV(){
