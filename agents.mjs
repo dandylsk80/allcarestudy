@@ -5278,14 +5278,14 @@ body{padding:10px}
   <section class="ag-sec" id="team"></section>
   <section class="ag-sec" id="usage" hidden></section>
   <section class="ag-sec" id="logsec"></section>
-  <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="비서실장에게 말하기, 오늘 브리핑" title="비서실장에게"></button>
+  <button id="secFab" class="sec-fab" type="button" aria-haspopup="dialog" aria-controls="secPanel" aria-expanded="false" aria-label="본부팀에 말하기, 오늘 브리핑" title="말하기"></button>
   <div id="secBg" class="sec-bg" hidden></div>
   <div id="secPanel" class="sec-pn" role="dialog" aria-labelledby="secTitle" hidden>
-    <div class="sec-hd"><span id="secFace"></span><div class="sec-ht"><b id="secTitle">비서실장에게</b><span id="secOn" class="sec-on"></span></div><button id="secX" class="sec-x" type="button">닫기</button></div>
+    <div class="sec-hd"><span id="secFace"></span><div class="sec-ht"><b id="secTitle">대표님 말씀</b><span id="secOn" class="sec-on"></span></div><button id="secX" class="sec-x" type="button">닫기</button></div>
     <div id="secIn" class="sec-in"><div id="secDay" class="sec-day"></div><div id="secBr" class="sec-br"></div><div id="secFt" class="sec-ft"></div><div id="secQa" class="sec-qa" aria-live="polite"></div></div>
     <form id="secForm" class="sec-ask" autocomplete="off">
       <div class="sec-chips" role="group" aria-label="자주 묻는 질문"><button class="sec-chip" type="button" data-q="오늘 할 일">오늘 할 일</button><button class="sec-chip" type="button" data-q="정할 것">정할 것</button><button class="sec-chip" type="button" data-q="막힌 일">막힌 일</button><button class="sec-chip" type="button" data-q="어제 끝난 일">어제 끝난 일</button><button class="sec-chip sec-chip-n" type="button" data-n="1">번호로 묻기</button></div>
-      <div class="sec-row"><input id="secQ" class="sec-q" type="text" maxlength="500" enterkeyhint="send" aria-label="비서실장에게 할 말" placeholder="예: 지금 하던 일 멈춰 줘"><button id="secAsk" class="sec-send" type="submit">보내기</button></div>
+      <div class="sec-row"><input id="secQ" class="sec-q" type="text" maxlength="500" enterkeyhint="send" aria-label="본부팀에 할 말" placeholder="예: 본부1팀 멈춰 줘"><button id="secAsk" class="sec-send" type="submit">보내기</button></div>
     </form>
   </div>
 </div>
@@ -5295,16 +5295,16 @@ var COLORS={main:'#334155',bonbu2:'#1e3a8a',planner:'#7c3aed',analyst:'#0e7490',
 /* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 본부팀은 merge-settings.mjs — 바꾸면 여기도) */
 var MODEL={main:'Opus · 아주 높음',bonbu2:'Opus · 아주 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Opus · 높음'};
 /* [283] 본부3팀: 서버 b3 이 1이면 비서실장 카드(열쇠말 secretary 그대로)가 본부3팀이다 — 순서·이름·대화칸을 바꾼다. 0이면 모두 예전 그대로 */
-var B3=0,B3_OLD=null,B3_ORD=['main','bonbu2','secretary','planner','design','marketing','analyst','qa','scout'];
+var B3=1,B3_SET=0,B3_OLD=null,B3_ORD=['main','bonbu2','secretary','planner','design','marketing','analyst','qa','scout'];
 function isSec(c){return !B3&&!!c&&c.agent==='secretary';}
 function b3Sort(a){return a.slice().sort(function(p,q){var i=B3_ORD.indexOf(p.agent),j=B3_ORD.indexOf(q.agent);return (i<0?99:i)-(j<0?99:j);});}
 function b3Name(r){return r&&r.agent==='secretary'?Object.assign({},r,{label:'본부3팀'}):r;}
 function b3Set(d){
   var on=d.b3?1:0;
   if(on){d.cards=b3Sort((d.cards||[]).map(b3Name));d.log=(d.log||[]).map(b3Name);if(d.usage&&d.usage.rows)d.usage.rows=b3Sort(d.usage.rows.map(b3Name));}
-  if(on===B3)return;B3=on;
+  if(on===B3&&B3_SET)return;B3=on;B3_SET=1;
   var T=document.getElementById('secTitle'),F=document.getElementById('secFab'),Q=document.getElementById('secQ'),H=document.querySelector('.ib-hint');
-  if(!B3_OLD)B3_OLD={t:T.textContent,f:F.title,q:Q.getAttribute('aria-label'),p:Q.placeholder,h:H.textContent,m:MODEL.secretary};
+  if(!B3_OLD)B3_OLD={t:'비서실장에게',f:'비서실장에게',q:'비서실장에게 할 말',p:'예: 지금 하던 일 멈춰 줘',h:H.textContent,m:MODEL.secretary};
   T.textContent=on?'대표님 말씀':B3_OLD.t;F.title=on?'말하기':B3_OLD.f;
   Q.setAttribute('aria-label',on?'본부팀에 할 말':B3_OLD.q);Q.placeholder=on?'예: 본부1팀 멈춰 줘':B3_OLD.p;
   H.textContent=on?B3_OLD.h.replace('본부2팀은','본부2·3팀은'):B3_OLD.h;
@@ -5413,7 +5413,7 @@ function drawTeamCtl(d,now){
   });
 }
 /* [149 보정] 카드 제목: 채널 꼬리표 글("<channel source=…") 같은 기계 글은 빼고, 남는 게 없으면 무슨 일인지 짧게 */
-function cardTitle(t,c){t=String(t||'').replace(/<\/?(channel|agent-message|summary|task-notification)\b[^>]*>?/gi,' ').replace(/\s+/g,' ').trim();
+function cardTitle(t,c){if(/<channel\b[^>]*kind="ask"/.test(String(t||'')))return '대표님 말씀에 답하기';t=String(t||'').replace(/<\/?(channel|agent-message|summary|task-notification)\b[^>]*>?/gi,' ').replace(/\s+/g,' ').trim();
   return t||(isSec(c)?'대표님과 대화':c&&c.team?'지시함 지시':'(제목 없음)');}
 /* [154] 팀이 켜진 컴퓨터 이름("(사무실 컴)")과, 다른 컴퓨터가 대기 중이면 한 줄(한 번에 한 컴퓨터만 지시를 받음) */
 function onPc(c){return c.team&&c.on_pc?'('+c.on_pc+')':'';}
