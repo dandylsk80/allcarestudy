@@ -385,6 +385,8 @@ async function handleLog(request, env) {
     if (bootStopped) cr.boot_stopped = bootStopped;
     /* [252] 멈춘 것 같으면 스스로 살펴보라는 글(살펴보기 1·2번째)을 그 세션에 준다 */
     { try { const h = await healStep(env, team, pc, now, { alive: 1, cap: num(b.cap) || 0 }); if (h && h.nudge) cr.nudge = h.nudge; } catch (e) {} }
+    /* [281] 말 받기를 아는 새 창(ask)에만: 대표님 말 나눠 받기, 꺼진 옆 팀 창 다시 켜기. 비서실장 창이 켜져 있으면 둘 다 예전처럼 그 창이 한다 */
+    if (b.ask && ow.owner) { try { Object.assign(cr, await askStep(env, team, pc, now, b.ask)); } catch (e) {} }
     return J(cr);
   }
   if (b.ev === 'lock') return J(mvNote(b, await lockTake(env, b, pc, now)));
@@ -406,7 +408,7 @@ async function handleLog(request, env) {
     /* [226] 비서실장은 한 번에 한 컴퓨터만(집 컴 먼저) — 두 컴퓨터가 켜져 있어도 대화가 한 세션으로만 가게 */
     if (!(await secOwner(env, pc, now))) return J({ ok: true, items: [], pc: pc, rseq: 0, standby: 1, revive: revive });
     /* [226] 비서실장이 막 다시 켜졌으면, 가져가고 답 못 한 말(10분 안)을 다시 준다 */
-    if (b.boot) await env.DB.prepare("UPDATE agent_sec SET status = 'sent' WHERE status = 'taken' AND src != 'app' AND ts > ?1").bind(now - 600000).run();
+    if (b.boot) await env.DB.prepare("UPDATE agent_sec SET status = 'sent' WHERE status = 'taken' AND src != 'app' AND team IS NULL AND ts > ?1").bind(now - 600000).run();
     const rs = await env.DB.prepare("UPDATE agent_sec SET status = 'taken', taken_ts = ?1 WHERE id IN (SELECT id FROM agent_sec WHERE status = 'sent' AND ts > ?2 ORDER BY id LIMIT 3) AND status = 'sent' RETURNING id, ts, src, text, test").bind(now, now - 600000).all();
     const items = ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; });
     let rseq = 0; try { const sc = await ctlGet(env, 'secretary'); rseq = sc.rseq_pc && sc.rseq_pc !== pc ? 0 : sc.rseq; } catch (e) {}
@@ -424,6 +426,7 @@ async function handleLog(request, env) {
   if (b.ev === 'sec-ceo') {
     if (b.act === 'yes' || b.act === 'answer') return J({ ok: false, error: '[네, 해 주세요]와 답 단추는 대표님이 나의 회사 화면에서 직접 누르셔야 합니다 — 눌러 달라고 안내하세요' });
     if (!(await secAuth(env, b.sec_id, now))) return J({ ok: false, error: '대표님이 직접 한 말(1시간 안)에만 할 수 있습니다' });
+    if (!(await secAlive(env, now))) return J({ ok: false, error: '비서실장 창이 꺼져 있어 쓸 수 없습니다' });
     const act = b.undo ? 'undo' : b.act == null || b.act === '' ? 'done' : String(b.act);
     if (['done', 'later', 'skip', 'undo'].indexOf(act) < 0) return J({ ok: false, error: '누를 수 있는 단추가 아닙니다(done·later·skip·undo)' });
     return J(await ceoPress(env, b.id, act));
@@ -443,6 +446,9 @@ async function handleLog(request, env) {
     return J({ ok: true });
   }
   if (b.ev === 'sec-state') return J(await secState(env, now));
+  if (b.ev === 'ask-reply' || b.ev === 'ask-add' || b.ev === 'ask-item' || b.ev === 'ask-ceo') return J(await askDo(env, b, teamOf(b), now));
+  /* [281] 아래 바꾸는 길은 비서실장 창 전용 — 그 창이 꺼져 있으면 닫힌다(본부팀은 위 ask-… 길만) */
+  if (['ctl-set', 'move', 'restart', 'sec-cancel', 'respawn', 'sec-item', 'sec-decide', 'sec-inbox-add'].indexOf(b.ev) >= 0 && !(await secAlive(env, now))) return J({ ok: false, error: '비서실장 창이 꺼져 있어 쓸 수 없습니다' });
   /* [225] 비서실장이 지금 들고 있는 말이 claude.ai 채팅에서 온 것뿐이면 바꾸는 일(멈춤·순서·다시 시작)은 막는다(채팅은 대답만) */
   if ((b.ev === 'ctl-set' || b.ev === 'move' || b.ev === 'restart') && (await secChatOnly(env, now))) return J({ ok: false, error: 'claude.ai 채팅으로 온 말이 있어 15분 동안 비서실장은 멈춤·순서·다시 시작을 못 해요. 급하면 나의 회사 화면 버튼을 눌러 주세요' });
   if (b.ev === 'ctl-set') {
@@ -1056,7 +1062,7 @@ export async function askAnswer(env, q, now) {
 }
 /* 본부팀 보고에 올릴 글(줄글). 빈 칸은 빼고, 다 비면 "오늘 급한 건 없습니다" */
 export function briefText(br) {
-  const L = ['비서실장 아침 브리핑, ' + br.day_ko];
+  const L = ['아침 브리핑, ' + br.day_ko];
   (br.notes || []).forEach(function (t) { L.push(t); });
   if (br.empty) L.push('오늘 급한 건 없습니다.');
   else br.sections.forEach(function (s) {
@@ -1076,7 +1082,7 @@ export async function postMorningBrief(env, now) {
   if (!got) return { skip: k };
   const br = await buildBrief(env, now);
   const text = briefText(br);
-  await env.DB.prepare('INSERT INTO agent_chat (ts, pc, who, inbox_id, text, test) VALUES (?1, ?2, ?3, ?4, ?5, 0)').bind(Date.now(), '', 'secretary', null, text).run();
+  await env.DB.prepare('INSERT INTO agent_chat (ts, pc, who, inbox_id, text, test) VALUES (?1, ?2, ?3, ?4, ?5, 0)').bind(Date.now(), '', 'brief', null, text).run();
   await env.DB.prepare("UPDATE agent_tasks SET v = ?1 WHERE k = ?2").bind(String(text.length), k).run();
   try { await env.DB.prepare("DELETE FROM agent_tasks WHERE k LIKE 'brief-%' AND ts < ?1").bind(Date.now() - 40 * 86400000).run(); } catch (e) {}
   return { k: k, len: text.length };
@@ -1092,13 +1098,17 @@ export async function postMorningBrief(env, now) {
    - 순서 바꾸기: agent_inbox.ord(없으면 id). 가져가기는 ORDER BY COALESCE(ord, id), id. 'sent'·'wait' 만 옮긴다. 화면 버튼은 [129]. */
 const SEC_ON_MS = 30 * 1000, SEC_LATE_MS = 180 * 1000, SEC_MAX_TEXT = 500, SEC_ANS_MAX = 3000, SEC_HIST = 20;
 const CHECK_EVERY_MS = 60 * 1000, HB_EVERY_MS = 10 * 1000;
-export const TEAMS = { bonbu1: { label: '본부1팀', card: 'main' }, bonbu2: { label: '본부2팀', card: 'bonbu2' } };
-const SEC_OFF_NOTE = '비서실장이 꺼져 있어 기본 답입니다.', SEC_LATE_NOTE = '비서실장 답이 늦어 기본 답을 먼저 드립니다.';
+export const TEAMS = { bonbu1: { label: '본부1팀', card: 'main' }, bonbu2: { label: '본부2팀', card: 'bonbu2' },
+  bonbu3: { label: '본부3팀', card: 'secretary' } }; /* [281] 비서실장 자리를 이어받은 팀 — 카드 열쇠말은 옛 것 그대로(사진·영상·목소리·지난 기록이 이어지게) */
+const SEC_OFF_NOTE = '지금 답할 팀이 없어 기본 답이에요.', SEC_LATE_NOTE = '답이 늦어져 기본 답을 먼저 드려요.';
 let SEC_READY = false, ORD_READY = false, LAST_CHECK = 0;
 async function secEnsure(env) {
   if (SEC_READY) return true;
   try {
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS agent_sec (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, src TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL, taken_ts INTEGER, answer TEXT, answer_ts INTEGER, aj TEXT, fb INTEGER NOT NULL DEFAULT 0, tg_uid INTEGER, test INTEGER NOT NULL DEFAULT 0)').run();
+    /* [281] 어느 팀이 맡아 답하는지(team·apc). 비서실장 창이 답한 옛 줄은 비어 있음 */
+    const cols = ((await env.DB.prepare('PRAGMA table_info(agent_sec)').all()).results || []).map(function (x) { return x.name; });
+    for (const c of ['team', 'apc']) if (cols.indexOf(c) < 0) { try { await env.DB.prepare('ALTER TABLE agent_sec ADD COLUMN ' + c + ' TEXT').run(); } catch (e) {} }
     SEC_READY = true; return true;
   } catch (e) { return false; }
 }
@@ -1916,7 +1926,7 @@ async function itemAct(env, b) {
   if (!cur || cur.status === 'moved') return { ok: false, error: '그 번호가 없습니다' };
   const no = refNo(id), note = clean(b.note, 200);
   /* [201] 비서실장이 대표님 대신 누른 버튼(ev sec-item, 대표님 말 1시간 안만): 채팅에 표시하고 멈춤·다시 시작 기록은 secretary */
-  const SEC = !!b._sec, SECBY = SEC ? '(비서실장이 대신) ' : '', BY = SEC ? 'secretary' : 'me';
+  const SEC = !!b._sec, SECN = b._by || '비서실장', SECBY = SEC ? '(' + SECN + '이 대신) ' : '', BY = SEC ? 'secretary' : 'me';
   /* [159] 컴퓨터 전용 고르기 {pc: ''|'home'|'office'} */
   if (act === 'pconly') {
     const v = pcOnlyKey(b.pc);
@@ -1979,7 +1989,7 @@ async function itemAct(env, b) {
   if (act === 'note') {
     if (!note) return { ok: false, error: '메모를 적어 주세요' };
     if (END_ST.indexOf(cur.status) >= 0) return { ok: false, error: '끝난 항목에는 메모를 붙이지 않습니다' };
-    if (!(await itemAppend(env, cur, '메모(' + kstDay(now).slice(5) + ' ' + kstHm(now) + (SEC ? ' 비서실장이 대표님 말씀대로' : ' 대표님') + '): ' + note, now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
+    if (!(await itemAppend(env, cur, '메모(' + kstDay(now).slice(5) + ' ' + kstHm(now) + (SEC ? ' ' + SECN + '이 대표님 말씀대로' : ' 대표님') + '): ' + note, now))) return { ok: false, error: '본문이 너무 깁니다(8천 자)' };
     await lvBump(env);
     await chatAdd(env, 'me', id, SECBY + no + ' 메모: ' + note, '', cur.test);
     return { ok: true, id: id };
@@ -2598,7 +2608,17 @@ const TURN_ALIVE_MS = 45 * 1000;
 async function turnBlocks(env, team, now, on, pc) {
   const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'turn-claim'").first();
   const t = r && TEAMS[r.v] ? r.v : null;
-  if (!t || t === team) return false;
+  if (!t) return false;
+  /* [281] 팀이 셋: 차례인 팀이 못 받으면 그다음 팀 차례로 본다. 내 앞에 받을 수 있는 팀이 있으면 기다린다 */
+  const ks = Object.keys(TEAMS), at = ks.indexOf(t);
+  for (let i = 0; i < ks.length; i++) {
+    const k = ks[(at + i) % ks.length];
+    if (k === team) return false;
+    if (await turnCan(env, k, now, on, pc)) return true;
+  }
+  return false;
+}
+async function turnCan(env, t, now, on, pc) {
   const cl = await env.DB.prepare('SELECT ts, pc FROM agent_tasks WHERE k = ?1').bind('tcl-' + t).first();
   if (!cl || now - (cl.ts || 0) > TURN_ALIVE_MS) return false;
   /* 차례 팀이 다른 컴퓨터에 있으면, 그 컴퓨터가 볼 수 있는 새 지시가 남았을 때만 막는다(이 컴퓨터 전용 지시가 멈추지 않게) */
@@ -2838,6 +2858,12 @@ function askText(a) {
   (a.notes || []).forEach(function (t) { L.push(t); });
   return L.filter(Boolean).join('\n');
 }
+/* [281] 본부3팀이 이 자리를 쓰고 있나: 켜진 기록이 있고, '비서실장 창만 켜져 있는' 때(되돌리기)가 아님 */
+async function b3Live(env, now) {
+  const r = await env.DB.prepare("SELECT ts FROM agent_tasks WHERE k = 'thb-bonbu3'").first();
+  if (!r) return false;
+  return now - (num(r.ts) || 0) < ONLINE_MS || !(await secAlive(env, now));
+}
 async function secLastHb(env) {
   const r = await env.DB.prepare("SELECT MAX(ts) ts FROM agent_tasks WHERE k LIKE 'sechb-%'").first();
   return (r && r.ts) || 0;
@@ -2848,7 +2874,7 @@ async function secFallback(env, row, note, now) {
   a.notes = (a.notes || []).concat([note]);
   const txt = askText(a).slice(0, SEC_ANS_MAX);
   const r = await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = ?1, aj = ?2, fb = 1, answer_ts = ?3 WHERE id = ?4 AND status != 'done' RETURNING src").bind(txt, JSON.stringify(a), now, row.id).first();
-  if (r && r.src === 'tg') await tgText(env, '비서실장: ' + txt);
+  if (r && r.src === 'tg') await tgText(env, '나의 회사: ' + txt);
 }
 /* 답 없는 말 정리: 30초 넘게 아무도 안 가져갔거나, 가져가고 3분 넘게 답이 없으면 기본 답
    [226] 늦어진 원인은 비서실장이 답을 자기 화면에만 쓰고 보내지 않은 것 — 이제 비서실장 세션의 훅이 턴이 끝날 때 빠진 답을 보낸다.
@@ -2858,7 +2884,7 @@ async function secSweep(env, now) {
   if (!(await secEnsure(env))) return;
   const rs = await env.DB.prepare("SELECT id, ts, src, text, status, taken_ts FROM agent_sec WHERE status IN ('sent', 'taken') AND ts > ?1 ORDER BY id LIMIT 10").bind(now - 86400000).all();
   const rows = (rs && rs.results) || [];
-  const lateMs = rows.length && now - (await secLastHb(env)) > SEC_ON_MS ? 90 * 1000 : SEC_LATE_MS;
+  const lateMs = rows.length && !(await secOnline(env, now)) ? 90 * 1000 : SEC_LATE_MS;
   for (const x of rows) {
     if (x.src === 'app') { if (now - x.ts > 10 * 60000) await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = '앱에서 이어서 이야기했어요.', answer_ts = ?1 WHERE id = ?2 AND status = 'taken'").bind(now, x.id).run(); continue; }
     if (x.status === 'sent' && now - x.ts > SEC_ON_MS) await secFallback(env, x, SEC_OFF_NOTE, now);
@@ -2871,7 +2897,12 @@ async function secAdd(env, src, text, uid, test) {
   const now = Date.now();
   if (uid) { const dup = await env.DB.prepare('SELECT id FROM agent_sec WHERE tg_uid = ?1').bind(uid).first(); if (dup) return { ok: true, id: dup.id, dup: 1 }; }
   const r = await env.DB.prepare("INSERT INTO agent_sec (ts, src, text, status, tg_uid, test) VALUES (?1, ?2, ?3, 'sent', ?4, ?5) RETURNING id").bind(now, src, text, uid || null, test ? 1 : 0).first();
-  const on = now - (await secLastHb(env)) < SEC_ON_MS;
+  /* [281] 결정 답·멈춤처럼 팀이 대신 누르면 안 되는 것은 대표님 글자가 분명할 때만 서버가 바로 처리한다(비서실장 창이 켜져 있으면 예전처럼 그 창이) */
+  if (r && (src === 'web' || src === 'tg') && !(await secAlive(env, now))) {
+    let d = null; try { d = await askDirect(env, r.id, text, now); } catch (e) {}
+    if (d) { await askPut(env, { id: r.id, src: src }, d, now, '나의 회사'); return { ok: true, id: r.id, online: true, direct: 1 }; }
+  }
+  const on = await secOnline(env, now);
   if (!on && r) await secFallback(env, { id: r.id, text: text }, SEC_OFF_NOTE, now);
   if (Math.random() < 0.02) { try { await env.DB.prepare('DELETE FROM agent_sec WHERE ts < ?1').bind(now - 60 * 86400000).run(); } catch (e) {} }
   return { ok: true, id: r && r.id, online: on };
@@ -2879,13 +2910,160 @@ async function secAdd(env, src, text, uid, test) {
 async function secChat(env, now) {
   if (!(await secEnsure(env))) return { rows: [], online: false };
   await secSweep(env, now);
-  const rs = await env.DB.prepare('SELECT * FROM (SELECT id, ts, src, text, status, taken_ts, answer, answer_ts, aj, fb, test FROM agent_sec WHERE ts > ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id').bind(now - 7 * 86400000, SEC_HIST).all();
+  const rs = await env.DB.prepare('SELECT * FROM (SELECT id, ts, src, text, status, taken_ts, answer, answer_ts, aj, fb, test, team FROM agent_sec WHERE ts > ?1 ORDER BY id DESC LIMIT ?2) ORDER BY id').bind(now - 7 * 86400000, SEC_HIST).all();
   const hb = await secLastHb(env);
   const rows = ((rs && rs.results) || []).map(function (x) {
     let aj = null; if (x.aj) { try { aj = JSON.parse(x.aj); } catch (e) {} }
-    return { id: x.id, ts: x.ts, src: x.src, text: x.text, status: x.status, answer: x.answer || '', answer_ts: x.answer_ts, aj: aj, fb: !!x.fb, test: !!x.test };
+    return { id: x.id, ts: x.ts, src: x.src, text: x.text, status: x.status, answer: x.answer || '', answer_ts: x.answer_ts, aj: aj, fb: !!x.fb, test: !!x.test, by: x.team && TEAMS[x.team] ? teamLabel(x.team) : '' };
   });
-  return { rows: rows, online: now - hb < SEC_ON_MS, hb: hb || null };
+  return { rows: rows, online: await secOnline(env, now), hb: hb || null };
+}
+/* ===================== [281] 대표님 말에 세 본부팀이 답하기 (2027-01-01) =====================
+   비서실장을 본부3팀으로 바꾸면서, 화면·텔레그램·채팅에서 온 말은 쉬는 본부팀이 나눠 답한다.
+   - 비서실장 창(sechb)이 30초 안에 살아 있으면 아무것도 하지 않는다 → 그 창이 예전처럼 답한다. 창을 끄면 저절로 팀이 받고, 다시 켜면 저절로 예전으로 돌아간다(되돌리기).
+   - 팀 채널이 ev 'ctl' 에 ask 를 붙여 오면 'tak-<팀>' 에 표시하고, 답할 말이 있으면 한 팀만 가져간다(한 문장 UPDATE). 하던 일이 적은 팀 먼저, 같으면 본부3팀 먼저, 20초 넘게 기다린 말은 아무 팀이나.
+   - 팀이 할 수 있는 것(askDo): 답하기, 지시 대신 넣기, 목록 단추 몇 가지, 대표님 할 일의 [했어요]·[나중에]·[안 할래요]. 모두 자기가 맡은 말(화면·텔레그램, 1시간 안)에만.
+   - 팀이 못 하는 것: 결정 답·멈춤·일시정지·다시 시작·창 다시 켜기. 대표님 글자가 분명하면 서버가 바로 하고(askDirect), 아니면 화면 단추를 안내한다. [네, 해 주세요]와 답 단추는 늘 대표님만. */
+const ASK_WAIT_MS = 20 * 1000, ASK_AGE_MS = 10 * 60000;
+async function secAlive(env, now) { return now - (await secLastHb(env)) < SEC_ON_MS; }
+/* 지금 답할 창이 있나: 비서실장 창 또는 말 받기를 아는 팀 창 */
+async function secOnline(env, now) {
+  const r = await env.DB.prepare("SELECT MAX(ts) ts FROM agent_tasks WHERE k LIKE 'sechb-%' OR k LIKE 'tak-%'").first();
+  return now - ((r && r.ts) || 0) < SEC_ON_MS;
+}
+async function askStep(env, team, pc, now, ask) {
+  const out = {};
+  await hbPut(env, 'tak-' + team, pc, now);
+  if (!(await secEnsure(env))) return out;
+  /* 창이 새로 켜졌으면(ask 2), 앞 창이 가져가고 답 못 한 말(10분 안)을 다시 내놓는다 */
+  if (Number(ask) === 2) await env.DB.prepare("UPDATE agent_sec SET status = 'sent', team = NULL, apc = NULL WHERE status = 'taken' AND team = ?1 AND apc = ?2 AND ts > ?3").bind(team, pc, now - ASK_AGE_MS).run();
+  if (await secAlive(env, now)) return out;
+  try { await secResultsTell(env, now); } catch (e) {}
+  try { const rv = await healDead(env, pc, now); if (rv.length) out.revive = rv; } catch (e) {}
+  const w = await env.DB.prepare("SELECT id, ts FROM agent_sec WHERE status = 'sent' AND ts > ?1 ORDER BY id LIMIT 1").bind(now - ASK_AGE_MS).first();
+  if (!w || (now - w.ts < ASK_WAIT_MS && !(await askTurn(env, team, now)))) return out;
+  const rs = await env.DB.prepare("UPDATE agent_sec SET status = 'taken', taken_ts = ?1, team = ?2, apc = ?3 WHERE id IN (SELECT id FROM agent_sec WHERE status = 'sent' AND ts > ?4 ORDER BY id LIMIT 3) AND status = 'sent' RETURNING id, ts, src, text, test").bind(now, team, pc, now - ASK_AGE_MS).all();
+  const rows = ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; });
+  if (rows.length) out.asks = rows;
+  return out;
+}
+/* 지금 답하기 좋은 팀인가: 켜져 있고 일시정지가 아닌 팀 가운데 맡은 일(지시 + 답하는 중인 말)이 가장 적은 팀. 같으면 본부3팀 → 본부1팀 → 본부2팀 */
+async function askTurn(env, team, now) {
+  const order = ['bonbu3', 'bonbu1', 'bonbu2'];
+  let best = null, bn = 0;
+  for (const t of order) {
+    const h = await env.DB.prepare('SELECT ts FROM agent_tasks WHERE k = ?1').bind('tak-' + t).first();
+    if (!h || now - (num(h.ts) || 0) > SEC_ON_MS || (await ctlGet(env, t)).paused) continue;
+    const q = await env.DB.prepare("SELECT COUNT(*) n FROM agent_sec WHERE status = 'taken' AND team = ?1 AND taken_ts > ?2").bind(t, now - SEC_LATE_MS).first();
+    const n = (await progCount(env, t)) * 10 + ((q && q.n) || 0);
+    if (best == null || n < bn) { best = t; bn = n; }
+  }
+  return best == null || best === team;
+}
+/* 답 적기(화면 대화칸) + 텔레그램에서 온 말이면 텔레그램으로도. 기본 답이 먼저 나갔으면 바꾸고, 이미 답했으면 이어 붙인다 */
+async function askPut(env, x, text, now, who, interim) {
+  const cur = await env.DB.prepare('SELECT id, src, status, answer, fb FROM agent_sec WHERE id = ?1').bind(x.id).first();
+  if (!cur) return { ok: false, error: '그 말을 찾지 못했습니다' };
+  if (interim && cur.status === 'done') return { ok: true, skip: 1 };
+  const ans = cur.answer && !cur.fb ? (cur.answer + '\n\n' + text).slice(0, SEC_ANS_MAX) : text;
+  await env.DB.prepare("UPDATE agent_sec SET status = CASE WHEN ?4 = 1 THEN status ELSE 'done' END, answer = ?1, aj = NULL, fb = 0, answer_ts = ?2 WHERE id = ?3").bind(ans, now, cur.id, interim ? 1 : 0).run();
+  if (cur.src === 'tg') await tgText(env, who + ': ' + text);
+  return { ok: true };
+}
+/* 이 팀이 맡은 말인지. 바꾸는 일은 화면·텔레그램 말(대표님이 로그인·대화방으로 하신 말)이고 1시간 안일 때만 */
+async function askRow(env, secId, team, now, write) {
+  if (!(await secEnsure(env))) return null;
+  const x = await env.DB.prepare('SELECT id, ts, src, text, test, team FROM agent_sec WHERE id = ?1').bind(num(secId) || 0).first();
+  if (!x || x.team !== team) return null;
+  if (write && ((x.src !== 'web' && x.src !== 'tg') || now - x.ts > SEC_AUTH_MS)) return null;
+  return x;
+}
+async function askDo(env, b, team, now) {
+  const ko = teamLabel(team);
+  if (b.ev === 'ask-reply') {
+    const x = await askRow(env, b.id, team, now, false), text = cleanLines(b.text, SEC_ANS_MAX);
+    if (!x) return { ok: false, error: '이 팀이 맡은 말이 아닙니다' };
+    if (!text) return { ok: false, error: '답이 비어 있습니다' };
+    return await askPut(env, x, text, now, ko, b.interim ? 1 : 0);
+  }
+  const x = await askRow(env, b.sec_id, team, now, true);
+  if (!x) return { ok: false, error: '대표님이 화면·텔레그램에서 하신 말(1시간 안) 가운데 이 팀이 맡은 것에만 할 수 있습니다' };
+  if (b.ev === 'ask-add') {
+    const text = String(b.text == null ? '' : b.text).trim();
+    /* 단추 글("[작업목록] …", "[결정] …", "[대표님 네] …")을 흉내 내 결정·허락을 대신 적지 못하게 */
+    if (/^\s*\[/.test(text)) return { ok: false, error: '대신 넣는 지시는 대괄호로 시작할 수 없습니다. 결정 답과 [네]는 대표님이 화면 단추로 누르셔야 합니다' };
+    const dup = text ? await env.DB.prepare("SELECT id FROM agent_inbox WHERE text = ?1 AND ts > ?2 AND status != 'cancel' ORDER BY id DESC LIMIT 1").bind(text, now - 600000).first() : null;
+    if (dup) return { ok: true, id: dup.id, dup: 1 };
+    const r = await inboxInsert(env, text, x.test);
+    if (!r.ok) return r;
+    await chatAdd(env, 'me', r.id, r.text + '\n(' + ko + '이 대신 넣음. 하신 말씀: ' + cut(x.text, 120) + ')', '', x.test);
+    try { await secWatchAdd(env, r.id, x.id, now); } catch (e) {}
+    return { ok: true, id: r.id };
+  }
+  if (b.ev === 'ask-item') {
+    const act = String(b.act || '');
+    if (['now', 'later', 'note', 'pconly', 'up', 'down', 'top', 'pos', 'date'].indexOf(act) < 0) return { ok: false, error: '팀이 대신 누를 수 없는 단추입니다. 대표님께 화면 단추를 안내해 주세요' };
+    return await itemAct(env, { id: b.id, act: act, note: b.note, pc: b.pc, pos: b.pos, day: b.day, time: b.time, _sec: 1, _by: ko });
+  }
+  if (b.ev === 'ask-ceo') {
+    const act = String(b.act || '');
+    if (act === 'yes' || act === 'answer') return { ok: false, error: '[네, 해 주세요]와 답 단추는 대표님이 나의 회사 화면에서 직접 누르셔야 합니다 — 눌러 달라고 안내하세요' };
+    if (['done', 'later', 'skip', 'undo'].indexOf(act) < 0) return { ok: false, error: '누를 수 있는 단추가 아닙니다(done·later·skip·undo)' };
+    return await ceoPress(env, b.id, act);
+  }
+  return { ok: false, error: '없는 동작입니다' };
+}
+/* 대표님 글자가 통째로 정해진 말일 때만(앞뒤에 다른 말이 섞이면 null → 팀이 읽고 단추를 안내).
+   "본부1팀 멈춰" "전부 멈춰" "2팀 일시정지" "본부3팀 다시 시작" "1팀 창 다시 켜 줘" "281 A안으로 해 줘" "281 추천대로" "281 보류" */
+const ASK_STOP = '(?:즉시\\s*멈춤|멈춰|멈춤|멈추|정지|중지|스톱|스탑)', ASK_TAIL = '\\s*(?:해|시켜|하게)?\\s*(?:줘|주세요|줄래|주십시오|라|요|하세요)?\\s*요?';
+const ASK_TEAM = '(?:본부\\s*)?([123])\\s*팀(?:을|를|은|는|만|도)?', ASK_ALL = '(?:전부|모두|전체|다|세\\s*팀(?:\\s*(?:다|모두|전부))?|(?:모든|전체)\\s*팀(?:을|를)?|팀\\s*(?:다|전부|모두))';
+const ASK_ADV = '(?:\\s*(?:지금|당장|바로|즉시|빨리|좀|일단))*\\s*';
+const ASK_RE = {
+  stop: new RegExp('^(?:' + ASK_TEAM + '|' + ASK_ALL + ')' + ASK_ADV + ASK_STOP + ASK_TAIL + '$'),
+  lone: new RegExp('^' + ASK_ADV + ASK_STOP + ASK_TAIL + '$'),
+  pause: new RegExp('^(?:' + ASK_TEAM + '|' + ASK_ALL + ')' + ASK_ADV + '일시\\s*정지' + ASK_TAIL + '$'),
+  resume: new RegExp('^(?:' + ASK_TEAM + '|' + ASK_ALL + ')' + ASK_ADV + '(?:다시\\s*시작|재개|일시\\s*정지\\s*(?:를\\s*)?(?:풀어|해제))' + ASK_TAIL + '$'),
+  window: new RegExp('^' + ASK_TEAM + '(?:\\s*창(?:을|도)?)?' + ASK_ADV + '(?:다시\\s*켜|새로\\s*켜|껐다\\s*켜|재시작)' + ASK_TAIL + '$'),
+  decide: /^(?:결정\s*)?[#\[]?\s*(\d{1,4}(?:-[A-Za-z]?\d{1,3})?)\s*\]?\s*번?(?:은|는)?\s*[,:]?\s*(?:([A-Ea-e])\s*(?:안)?|(추천)(?:\s*(?:대로|안))?|(보류))\s*(?:으로|로)?\s*(?:진행|결정|선택)?\s*(?:할게|갈게|가자|하자|해|하세요)?\s*(?:줘|주세요)?\s*요?$/
+};
+function askNormTxt(t) { return String(t == null ? '' : t).replace(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*/, '').replace(/[.!~?…\s]+$/g, '').replace(/\s+/g, ' ').trim(); }
+function askCmd(text) {
+  const t = askNormTxt(text);
+  if (!t || t.length > 40 || /[?？]\s*$/.test(String(text))) return null;
+  let m;
+  const tm = function (n) { return n ? ['bonbu' + n] : Object.keys(TEAMS); };
+  if ((m = t.match(ASK_RE.stop))) return { act: 'stop', teams: tm(m[1]) };
+  if ((m = t.match(ASK_RE.pause))) return { act: 'pause', teams: tm(m[1]) };
+  if ((m = t.match(ASK_RE.resume))) return { act: 'restart', teams: tm(m[1]) };
+  if ((m = t.match(ASK_RE.window))) return { act: 'window', teams: tm(m[1]) };
+  if (ASK_RE.lone.test(t)) return { act: 'which' };
+  if ((m = t.match(ASK_RE.decide))) return { act: 'decide', target: m[1], choice: m[4] ? '보류' : m[3] ? '추천' : m[2].toUpperCase() };
+  return null;
+}
+async function askDirect(env, secId, text, now) {
+  const c = askCmd(text);
+  if (!c) return null;
+  if (c.act === 'which') return '어느 팀을 멈출까요?\n- “본부1팀 멈춰”처럼 팀 이름을 같이 적어 주세요.\n- 세 팀 모두면 “전부 멈춰”라고 적어 주세요.\n- 팀 카드의 [즉시 멈춤]을 누르셔도 돼요.';
+  if (c.act === 'decide') {
+    const r = await secDecide(env, { sec_id: secId, target: c.target, choice: c.choice, _srv: 1 }, now);
+    if (r.ok) return '됐어요. ' + r.target + ' 결정을 ‘' + (r.choice === '보류' ? '보류' : r.choice + '안') + '’으로 적었어요. 맡은 팀이 이어서 할게요.';
+    if (/^그런 결정이 없습니다/.test(String(r.error))) return null; /* 결정 번호가 아니면(할 일 번호 등) 팀이 읽고 답한다 */
+    return '안 됐어요. ' + r.error + '.\n나의 회사의 [결정 필요] 카드에서 단추를 눌러 주셔도 돼요.';
+  }
+  const ok = [], bad = [];
+  for (const t of c.teams) {
+    /* 한 번도 켜진 적 없는 팀은 건너뛴다 */
+    if (!(await env.DB.prepare('SELECT 1 x FROM agent_tasks WHERE k = ?1').bind('thb-' + t).first())) { if (c.teams.length === 1) bad.push(teamLabel(t) + '은 아직 켜진 적이 없어요'); continue; }
+    const r = c.act === 'window' ? await respawnSet(env, t, now) : await ctlSet(env, t, c.act, 'me');
+    if (r.ok) { ok.push(teamLabel(t)); if (c.act !== 'window') await chatAdd(env, 'me', null, teamLabel(t) + ({ stop: ' 즉시 멈춤', pause: ' 일시정지', restart: ' 다시 시작' })[c.act] + ' (대화로 말씀하심)', '', 0); }
+    else bad.push(teamLabel(t) + ': ' + r.error);
+  }
+  const KO = { stop: '을 멈추고 있어요. 다시 하려면 “본부1팀 다시 시작”처럼 적어 주세요.', pause: '을 일시정지했어요. 하던 일은 마저 하고 새 일은 받지 않아요.', restart: '이 다시 시작했어요.', window: ' 창을 다시 켜고 있어요. 하던 일은 저절로 이어서 할게요.' };
+  return (ok.length ? '됐어요. ' + ok.join('·') + KO[c.act] : '안 됐어요.') + (bad.length ? '\n' + bad.join('\n') : '');
+}
+/* 대신 넣은 지시가 끝나면 서버가 바로 그 대화 줄(과 텔레그램)에 결과를 붙인다(전에는 비서실장이 알려 드림) */
+async function secResultsTell(env, now) {
+  for (const o of await secResults(env, now)) await askPut(env, { id: o.id }, o.say, now, '나의 회사');
 }
 /* 팀 제어 상태 */
 async function ctlRaw(env, team) {
@@ -2933,7 +3111,7 @@ async function teamAct(env, team) {
   team = TEAMS[team] ? team : 'bonbu1';
   await ordEnsure(env);
   const bk = team === 'bonbu1' ? "k LIKE 'busy-%' AND k NOT LIKE 'busy-%-%'" : "k LIKE 'busy-%-" + team + "'";
-  const r = await env.DB.prepare("SELECT (SELECT MAX(ts) FROM agent_tasks WHERE " + bk + ") b, (SELECT MAX(ts) FROM agent_log WHERE agent != 'secretary' AND test = 0 AND COALESCE(team, 'bonbu1') = ?1) l, (SELECT MAX(ts) FROM agent_chat WHERE who = ?2 AND test = 0) c, (SELECT COUNT(*) FROM agent_inbox WHERE status IN ('doing', 'taken') AND test = 0 AND COALESCE(team, 'bonbu1') = ?1) n").bind(team, cardOf(team)).first();
+  const r = await env.DB.prepare("SELECT (SELECT MAX(ts) FROM agent_tasks WHERE " + bk + ") b, (SELECT MAX(ts) FROM agent_log WHERE (agent != 'secretary' OR team = 'bonbu3') AND test = 0 AND COALESCE(team, 'bonbu1') = ?1) l, (SELECT MAX(ts) FROM agent_chat WHERE who = ?2 AND test = 0) c, (SELECT COUNT(*) FROM agent_inbox WHERE status IN ('doing', 'taken') AND test = 0 AND COALESCE(team, 'bonbu1') = ?1) n").bind(team, cardOf(team)).first();
   const last = Math.max((r && r.b) || 0, (r && r.l) || 0, (r && r.c) || 0);
   return { last: last || null, open: (r && r.n) || 0 };
 }
@@ -2947,9 +3125,9 @@ async function stallCheck(env, now) {
 /* ===================== [252] 멈춤은 대표님께 묻기 전에 스스로 (2026-12-27) =====================
    agent_tasks 'heal-<팀>-<컴퓨터>' = { phase:''|'nudge'|'respawn'|'fail', n, ts, ids, rs:{지시번호:[다시 시작한 시각…]}, d0, d1 }
    ① 진행 중 일이 있는데 10분(올린 남은 시간 안이면 30분) 넘게 움직임이 없음 → 그 세션에 살펴보기 글 1번째(nudge)
-   ② 5분 더 아무 반응이 없음 → 하던 것을 끊고(Esc) 2번째  ③ 5분 더 반응 없음 → 비서실장 이름으로 창을 다시 켬 → 새 세션이 저절로 이어서(bootCheck → autoRestart)
+   ② 5분 더 아무 반응이 없음 → 하던 것을 끊고(Esc) 2번째  ③ 5분 더 반응 없음 → 창을 저절로 다시 켬 → 새 세션이 저절로 이어서(bootCheck → autoRestart)
    ④ 켜기에 실패하거나 10분이 지나도 그대로면, 또는 같은 일이 2시간에 3번 되풀이해 끊기면 → 대표님께 한 번만 알림(빨간 표시)
-   창이 통째로 꺼졌으면(채널 신호 없음 3분) 살펴보기 없이 비서실장 채널이 다시 켠다(sec-claim 응답 revive).
+   창이 통째로 꺼졌으면(채널 신호 없음 3분) 살펴보기 없이 비서실장 채널(sec-claim) 또는 [281] 켜져 있는 옆 팀 채널(ctl ask)이 다시 켠다(응답 revive).
    일시정지·즉시 멈춤 뒤에는 아무것도 하지 않는다. 대표님을 기다리는 일(wait_on.ceo)은 진행 중이 아니라서 세지 않는다.
    시험: 환경값 HEAL_SCALE(0~1)로 기다리는 시간을 줄인다. */
 const HEAL_IDLE_MS = 10 * 60000, HEAL_LONG_MS = 30 * 60000, HEAL_GAP_MS = 5 * 60000, HEAL_BOOT_MS = 10 * 60000, HEAL_DEAD_MS = 3 * 60000, HEAL_REAL_MS = 60000, HEAL_RS_MS = 2 * 3600000, HEAL_RS_MAX = 3;
@@ -2978,7 +3156,7 @@ async function healAct(env, team, pc, now) {
   await ordEnsure(env);
   const rs = ((await env.DB.prepare("SELECT id, text, title, taken_ts, touch_ts, answer_ts, status, steps FROM agent_inbox WHERE (status IN ('doing', 'taken') OR (status = 'answered' AND answer_sent = 1)) AND test = 0 AND pc = ?1 AND COALESCE(team, 'bonbu1') = ?2 ORDER BY id").bind(pc, team).all()).results) || [];
   if (!rs.length) return { rows: [], ids: [] };
-  const a = await env.DB.prepare("SELECT (SELECT ts FROM agent_tasks WHERE k = ?1) b, (SELECT MAX(ts) FROM agent_log WHERE agent != 'secretary' AND test = 0 AND pc = ?2 AND COALESCE(team, 'bonbu1') = ?3) l, (SELECT MAX(ts) FROM agent_chat WHERE who = ?4 AND pc = ?2 AND test = 0) c, (SELECT ts FROM agent_tasks WHERE k = ?5) t, (SELECT MAX(ts) FROM agent_log WHERE agent NOT IN ('secretary', 'main', 'bonbu2') AND test = 0 AND pc = ?2 AND COALESCE(team, 'bonbu1') = ?3) g").bind(busyKey(pc, team), pc, team, cardOf(team), 'act-' + team + '-' + pc).first() || {};
+  const a = await env.DB.prepare("SELECT (SELECT ts FROM agent_tasks WHERE k = ?1) b, (SELECT MAX(ts) FROM agent_log WHERE (agent != 'secretary' OR team = 'bonbu3') AND test = 0 AND pc = ?2 AND COALESCE(team, 'bonbu1') = ?3) l, (SELECT MAX(ts) FROM agent_chat WHERE who = ?4 AND pc = ?2 AND test = 0) c, (SELECT ts FROM agent_tasks WHERE k = ?5) t, (SELECT MAX(ts) FROM agent_log WHERE agent NOT IN ('secretary', 'main', 'bonbu2') AND test = 0 AND pc = ?2 AND COALESCE(team, 'bonbu1') = ?3) g").bind(busyKey(pc, team), pc, team, cardOf(team), 'act-' + team + '-' + pc).first() || {};
   let real = num(a.c) || 0, eta = 0;
   rs.forEach(function (x) {
     const st = stepsOf(x.steps);
@@ -3032,7 +3210,7 @@ function healNote(n, A, idle) {
     + '① 하던 일이면 어디까지 됐는지 확인하고 바로 이어서 하세요. ' + ONCE_NOTE + ' '
     + '② 대표님의 로그인·답·단추를 기다리는 일이면 inbox_wait_ceo(번호, 무엇을 기다리는지)로 바꾸고 다음 일을 하세요. '
     + '③ 뒤에서 오래 도는 작업(렌더 등)을 기다리는 중이면 정말 진행되는지 보고 work_progress 로 남은 시간을 올리세요. '
-    + '④ 이미 끝났으면 검수를 확인하고 상태를 완료로 바꾸세요. 살펴봤으면 inbox_say 나 work_progress 를 꼭 한 번 부르세요(살아 있다는 표시).' + (n > 1 ? ' 이번에도 움직임이 없으면 비서실장이 이 창을 다시 켭니다.' : '');
+    + '④ 이미 끝났으면 검수를 확인하고 상태를 완료로 바꾸세요. 살펴봤으면 inbox_say 나 work_progress 를 꼭 한 번 부르세요(살아 있다는 표시).' + (n > 1 ? ' 이번에도 움직임이 없으면 이 창은 저절로 다시 켜집니다.' : '');
 }
 /* 이 컴퓨터의 본부팀 창이 꺼졌는데(채널 신호 없음) 하던 일이 남은 팀 → 다시 켤 팀 목록.
    꺼진 것을 3분 넘게 이어서 봤을 때만(컴퓨터를 막 켜서 창이 뜨는 중에 건드리지 않게) */
@@ -3049,7 +3227,7 @@ async function healDead(env, pc, now) {
     h.d1 = now;
     if (!(await healPut(env, team, pc, S, now)) || now - h.d0 < healT(env, HEAL_DEAD_MS)) continue;
     const r = await healStep(env, team, pc, now, { alive: 0 });
-    if (r && r.revive) { out.push(team); await chatAdd(env, cardOf(team), null, teamLabel(team) + ' 창이 꺼져 있어 비서실장이 다시 켜고 있어요. 하던 일은 저절로 이어서 할게요.', '', 0); }
+    if (r && r.revive) { out.push(team); await chatAdd(env, cardOf(team), null, teamLabel(team) + ' 창이 꺼져 있어 다시 켜고 있어요. 하던 일은 저절로 이어서 할게요.', '', 0); }
   }
   return out;
 }
@@ -3078,7 +3256,7 @@ async function healWatch(env, now) {
 async function healTell(env, team, pc, rows, why, stopped, off) {
   const x = rows[0], pl = PC_LABEL[pc] || pc;
   const t = '대표님이 하실 일 있어요\n' + teamLabel(team) + '이 하던 일이 멈췄어요. ' + why + '.\n- 멈춘 일: ' + refNo(x.id) + ' ' + cut(itemTitle(x), 50) + (rows.length > 1 ? ' 외 ' + (rows.length - 1) + '건' : '')
-    + '\n대표님이 하실 일\n1. ' + (stopped ? '나의 회사에서 [다시 시작]을 한 번 눌러 주세요. 급하면 비서실장에게 무슨 일인지 물어보셔도 돼요.' : off ? pl + '을 켜고 회사 창(claude)을 켜 주세요. 켜지면 하던 일은 저절로 이어서 할게요.' : pl + '의 회사 창(claude)을 껐다가 다시 켜 주세요. 켜지면 하던 일은 저절로 이어서 할게요.') + '\n급한 일이 아니면 나중에 하셔도 돼요.';
+    + '\n대표님이 하실 일\n1. ' + (stopped ? '나의 회사에서 [다시 시작]을 한 번 눌러 주세요. 급하면 대화칸에 무슨 일인지 물어보셔도 돼요.' : off ? pl + '을 켜고 회사 창(claude)을 켜 주세요. 켜지면 하던 일은 저절로 이어서 할게요.' : pl + '의 회사 창(claude)을 껐다가 다시 켜 주세요. 켜지면 하던 일은 저절로 이어서 할게요.') + '\n급한 일이 아니면 나중에 하셔도 돼요.';
   await chatAdd(env, cardOf(team), x.id, t, '', 0);
   await tgText(env, '나의 회사 알림: ' + t);
 }
@@ -3200,8 +3378,8 @@ async function hbPut(env, k, pc, now) {
    - 한 문장 UPSERT 의 WHERE 로 정하므로 두 컴퓨터가 동시에 와도 한쪽만 주인. 대기 컴퓨터는 thb 를 덮지 않고 tsb-팀-pc 에만 남긴다.
    - 이미 진행 중인 지시는 그 지시의 pc 가 그대로 맡는다(가져가기만 막고, 넘겨주지 않음). 결정 답도 지시를 맡은 컴퓨터로 간다(answers-claim 이 pc 로 거름, [208] 그 컴퓨터가 10분 넘게 꺼져 있으면 켜진 같은 팀이 이어받음). */
 const OWNER_MS = 3 * 60 * 1000;
-/* 주인 컴퓨터 규칙을 쓰는 팀(대표님 A안: 본부2팀만). 본부1팀은 예전처럼 두 컴퓨터가 함께 가져간다 */
-const SINGLE_PC_TEAMS = ['bonbu2'];
+/* 주인 컴퓨터 규칙을 쓰는 팀(대표님 A안: 본부2팀, [281] 본부3팀도 같게). 본부1팀은 예전처럼 두 컴퓨터가 함께 가져간다 */
+const SINGLE_PC_TEAMS = ['bonbu2', 'bonbu3'];
 async function teamBeat(env, team, pc, now) {
   const k = 'thb-' + team;
   if (SINGLE_PC_TEAMS.indexOf(team) < 0) { await hbPut(env, k, pc, now); return { owner: true }; }
@@ -3243,7 +3421,8 @@ async function secResults(env, now) {
   w.rows.forEach(function (x) {
     const r = by[x.i];
     if (!r || now - x.ts > 14 * 86400000) return;
-    if (KO[r.status]) out.push({ id: x.s, src: 'result', text: '지시 #' + x.i + ' ' + KO[r.status] + ' — 지시: ' + cut(first(r.text), 120) + ' / 결과: ' + cut(String(r.result || '적힌 결과 없음'), 300) });
+    if (KO[r.status]) out.push({ id: x.s, src: 'result', text: '지시 #' + x.i + ' ' + KO[r.status] + ' — 지시: ' + cut(first(r.text), 120) + ' / 결과: ' + cut(String(r.result || '적힌 결과 없음'), 300),
+      say: '맡기신 일 ' + refNo(x.i) + ({ done: '이 끝났어요.', decide: '에 대표님이 정하실 것이 있어요. 나의 회사의 [결정 필요] 카드를 봐 주세요.', cancel: '은 취소됐어요.' })[r.status] + '\n- 맡기신 일: ' + cut(first(r.text), 80) + (r.status === 'decide' ? '' : '\n- 결과: ' + cut(String(r.result || '적힌 결과 없음'), 300)) });
     else keep.push(x);
   });
   if (keep.length === w.rows.length) return [];
@@ -3267,7 +3446,9 @@ async function secState(env, now) {
   const on = hrs.filter(function (r) { return r.k.indexOf('hb-') === 0 && now - r.ts < ONLINE_MS; }).map(function (r) { return PC_LABEL[r.pc] || r.pc; });
   const locks = await lockList(env, now);
   const teams = [], SV = await healViews(env);
+  const B3 = await b3Live(env, now);
   for (const t of Object.keys(TEAMS)) {
+    if (t === 'bonbu3' && !B3) continue;
     const act = await teamAct(env, t), ctl = await ctlGet(env, t), th = hrs.find(function (r) { return r.k === 'thb-' + t; });
     const ton = !!(th && now - th.ts < ONLINE_MS);
     teams.push({ team: t, label: TEAMS[t].label, on: ton, on_pc: ton ? PC_LABEL[th.pc] || th.pc : '', standby_pcs: standbyPcs(hrs, t, ton ? th.pc : '', now), computers_on: on, paused: !!ctl.paused, stop_pending: ctl.seq > ctl.ack, last_stop_done_kst: ctl.ack_ts ? kstHm(ctl.ack_ts) : '', last_activity_kst: act.last ? kstHm(act.last) : '', minutes_since_activity: act.last ? Math.floor((now - act.last) / 60000) : null, stall: SV.some(function (h) { return h.team === t && h.phase === 'fail'; }) && !!act.open, self_check: act.open ? (SV.find(function (h) { return h.team === t && h.phase !== 'fail'; }) || {}).text || '' : '', waiting_for_ceo: (await ceoHolds(env, t)).map(function (h) { return refNo(h.id) + ' ' + h.what + (h.todo ? ' (할일' + h.todo + ')' : ''); }),
@@ -3484,13 +3665,13 @@ async function secDecide(env, b, now) {
   else if (/^\s*(의견|메모대로)/.test(choice0)) key = '의견'; /* [201] 선택지 없이 글로만 답(화면 "의견으로 보내기"와 같음) */
   else if (/추천/.test(choice0)) { const r = D.options.find(function (o) { return o.rec; }); if (!r) return { ok: false, error: D.target + ' 에는 추천 선택지가 없습니다. 선택지: ' + (D.options.map(function (o) { return o.key; }).join(', ') || '없음') }; key = r.key; }
   else { const k = choice0.toUpperCase().replace(/\s*안.*$/, '').replace(/[^A-Z0-9]/g, ''); if (D.options.some(function (o) { return o.key === k; })) key = k; }
-  const note = (SEC_ON_BEHALF + ' ' + (note0 || ('대표님 말씀: ' + cut(sm.text, 100)))).slice(0, 200);
+  const note = b._srv ? '(대화칸 글 그대로) ' + cut(sm.text, 100) : (SEC_ON_BEHALF + ' ' + (note0 || ('대표님 말씀: ' + cut(sm.text, 100)))).slice(0, 200);
   if (!key && D.options.length) return { ok: false, error: '선택지가 맞지 않습니다. ' + D.target + ' 선택지: ' + D.options.map(function (o) { return o.key + (o.rec ? '(추천)' : ''); }).join(', ') + ', 보류' };
   /* [132-5] 켜진 뒤: 결정은 모두 한 목록 행 — 화면 결정 버튼과 같은 길(itemAnswer). 새 지시를 넣지 않는다 */
   if (D.kind === 'i' && (await itemsOn(env))) {
     const cur = await env.DB.prepare('SELECT id, text, title, body, status, pc, team, later, decide_json, test FROM agent_inbox WHERE id = ?1').bind(D.id).first();
     if (!cur) return { ok: false, error: '그런 결정이 없습니다' };
-    const r = await itemAnswer(env, cur, key || choice0, note, 'sec', now, true);
+    const r = await itemAnswer(env, cur, key || choice0, note, b._srv ? 'web' : 'sec', now, true);
     if (!r.ok) return r;
     return { ok: true, target: D.target, choice: key || choice0, kind: 'item' };
   }
@@ -3533,7 +3714,7 @@ async function inboxCancel(env, id, by) {
 /* 세션 다시 켜기: 번호(rseq)를 올리면 그 팀 채널(비서실장은 비서실장 채널)이 company-start.sh respawn 을 돌리고 확인(rack)한다.
    [252] 진행 중 지시는 새 세션이 켜지면 저절로 대기 맨 앞으로 가서 '[다시 시작]' 글과 함께 이어진다 */
 async function respawnSet(env, team, now, auto, pc) {
-  if (team !== 'secretary' && !TEAMS[team]) return { ok: false, error: '팀은 bonbu1·bonbu2·secretary 중 하나입니다' };
+  if (team !== 'secretary' && !TEAMS[team]) return { ok: false, error: '팀은 bonbu1·bonbu2·bonbu3·secretary 중 하나입니다' };
   const v = await ctlRaw(env, team);
   if (num(v.rseq) > (num(v.rack) || 0) && now - (num(v.rseq_ts) || 0) < 3 * 60000) return { ok: false, error: '이미 다시 켜는 중입니다(' + Math.ceil((now - v.rseq_ts) / 1000) + '초 전 요청)' };
   /* 마지막으로 켜져 있던 컴퓨터 */
@@ -3544,7 +3725,7 @@ async function respawnSet(env, team, now, auto, pc) {
   if (team !== 'secretary') { await ordEnsure(env); if (await itemsOn(env)) stopped = await progCount(env, team); else stopped = await stopRows(env, team, null, '멈춤: 세션 다시 켜기 전에 멈춤', 'sec'); }
   v.rseq = (num(v.rseq) || 0) + 1; v.rseq_ts = now; v.rseq_pc = hb.pc; v.rack_err = '';
   await ctlPut(env, team, v);
-  if (team !== 'secretary') await chatAdd(env, cardOf(team), null, auto ? '비서실장이 ' + teamLabel(team) + '을 다시 켜고 있어요. 두 번 살펴봐도 움직임이 없었어요. 하던 일은 저절로 이어서 할게요.' : teamLabel(team) + '을 다시 켜고 있어요(비서실장).' + (stopped ? ' 하던 일 ' + stopped + '건은 켜진 뒤 저절로 이어서 할게요.' : ''), auto ? '' : hb.pc, 0);
+  if (team !== 'secretary') await chatAdd(env, cardOf(team), null, auto ? teamLabel(team) + ' 창을 다시 켜고 있어요. 두 번 살펴봐도 움직임이 없었어요. 하던 일은 저절로 이어서 할게요.' : teamLabel(team) + ' 창을 다시 켜고 있어요.' + (stopped ? ' 하던 일 ' + stopped + '건은 켜진 뒤 저절로 이어서 할게요.' : ''), auto ? '' : hb.pc, 0);
   return { ok: true, team: team, rseq: v.rseq, pc: PC_LABEL[hb.pc] || hb.pc, stopped: stopped };
 }
 async function respawnAck(env, team, rseq, pc, err) {
@@ -3552,7 +3733,7 @@ async function respawnAck(env, team, rseq, pc, err) {
   if (!s || s > (num(v.rseq) || 0) || s <= (num(v.rack) || 0)) return { ok: true, ctl: ctlView(v) };
   v.rack = s; v.rack_ts = Date.now(); v.rack_err = clean(err, 100);
   await ctlPut(env, team, v);
-  /* 비서실장 쪽 글은 보고 채팅에 남기지 않는다(비서실장 글 + 지시 번호 없음 = 아침 브리핑으로 보임) */
+  /* 비서실장 창 쪽 글은 보고 채팅에 남기지 않는다(대표님이 보실 일이 아님) */
   if (team !== 'secretary') await chatAdd(env, cardOf(team), null, teamLabel(team) + (v.rack_err ? ' 세션을 다시 켜지 못했습니다: ' + v.rack_err : ' 창을 새로 여는 중이에요. 하던 일은 저절로 이어서 할게요.'), '', 0);
   return { ok: true, ctl: ctlView(v) };
 }
@@ -3648,9 +3829,11 @@ export async function agentsData(env) {
   });
   const online = hrs.filter(function (r) { return r.k.indexOf('hb-') === 0; }).map(function (r) { return { pc: PC_LABEL[r.pc] || r.pc, ts: r.ts, on: now - r.ts < ONLINE_MS || !!busyPc[r.pc] }; });
   let HVS = null;
+  const B3 = await b3Live(env, now);
   for (const t of Object.keys(TEAMS)) {
     const tc = cards.find(function (c) { return c.agent === TEAMS[t].card; });
-    if (!tc) continue;
+    if (!tc || (t === 'bonbu3' && !B3)) continue;
+    if (t === 'bonbu3') tc.label = TEAMS[t].label;
     const th = hrs.find(function (r) { return r.k === 'thb-' + t; }), bp = busyBy[t] || {};
     /* 켜짐: 그 팀 채널 신호(thb-팀)가 1분 안에 왔거나 도구를 쓰는 중 */
     tc.hb = th ? th.ts : null;
@@ -3684,13 +3867,13 @@ export async function agentsData(env) {
     } catch (e) { tc.prog = []; }
   }
   /* [127] 비서실장 세션 켜짐(2초마다 오는 신호) */
-  const secCard = cards.find(function (c) { return c.agent === 'secretary'; });
+  const secCard = B3 ? null : cards.find(function (c) { return c.agent === 'secretary'; });
   if (secCard) { try { const hb = await secLastHb(env); secCard.online = now - hb < SEC_ON_MS; secCard.hb = hb || null; } catch (e) {} }
   /* [133] 작업목록 결정에 이미 들어간 답(화면 버튼·비서실장 대신 기록 모두) — 휴대폰·PC 어디서나 "답함"으로 */
   const dtAns = await taskAnswers(env, tasksTs);
   /* [132] 한 목록 스위치·목록 판 번호(화면 [132-4] 가 쓴다) */
   let itemsFlag = 0, lv = 0; try { itemsFlag = (await itemsOn(env)) ? 1 : 0; lv = await lvGet(env); } catch (e) {}
-  const out = { ok: true, ver: PAGE_VER, tp: tp, tv: tv, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv };
+  const out = { ok: true, ver: PAGE_VER, tp: tp, tv: tv, now: now, online: online, cards: cards, tasks: tasks, tasks_ts: tasksTs, tasks_pc: tasksPc, log: log, inbox: inbox, chat: chat, locks: locks, dt_ans: dtAns, items: itemsFlag, lv: lv, b3: B3 ? 1 : 0 };
   /* [222] 대표님이 직접 할 일: 남은 것(중요 먼저) + 최근 3일 끝낸 것 */
   try { const co = await ceoGet(env); out.ceo = ceoParts(co.rows); if (co.err) out.ceo_err = 1; } catch (e) { out.ceo = { open: [], go: [], later: [], done: [], skipped: [] }; out.ceo_err = 1; } /* [188] ceo_err = 못 읽음(정말 빈 목록과 구별) */
   /* 2026-12-20 [169] 대표님이 고른 팀 목소리(화면 팀 카드 인사가 쓴다) */
@@ -3923,7 +4106,7 @@ async function linkOp(env, b) {
   }
   if (op === 'teams') {
     const d = await agentsData(env);
-    const ctl = {}; for (const t of Object.keys(TEAMS)) { try { ctl[t] = await ctlGet(env, t); } catch (e) {} }
+    const ctl = {}; for (const t of Object.keys(TEAMS)) { if (t === 'bonbu3' && !d.b3) continue; try { ctl[t] = await ctlGet(env, t); } catch (e) {} }
     return linkMaskDeep({ ok: true, cards: (d.cards || []).map(function (c) { return { team: c.label, working: !!c.working, doing: c.title, last_result: c.result, since: c.since, last_ts: c.last_ts, pc: c.pc, progress: c.prog || null }; }), online: d.online || null, ctl: ctl });
   }
   if (op === 'reports') {
@@ -3944,9 +4127,8 @@ async function linkOp(env, b) {
   }
   if (op === 'secretary') {
     if (!(await secEnsure(env))) return { ok: true, rows: [] };
-    const rs = await env.DB.prepare('SELECT * FROM (SELECT id, ts, src, text, status, answer, answer_ts FROM agent_sec WHERE ts > ?1 AND COALESCE(test, 0) = 0 ORDER BY id DESC LIMIT 30) ORDER BY id').bind(now - 7 * 86400000).all();
-    const hb = await secLastHb(env);
-    return linkMaskDeep({ ok: true, online: now - hb < SEC_ON_MS, rows: ((rs && rs.results) || []).map(function (x) { return { id: x.id, ts: x.ts, from: x.src === 'tg' ? '텔레그램' : x.src === 'chat' ? '채팅' : x.src === 'app' ? '앱' : '화면', said: x.text, state: x.status, answer: x.answer || '', answer_ts: x.answer_ts }; }) });
+    const rs = await env.DB.prepare('SELECT * FROM (SELECT id, ts, src, text, status, answer, answer_ts, team FROM agent_sec WHERE ts > ?1 AND COALESCE(test, 0) = 0 ORDER BY id DESC LIMIT 30) ORDER BY id').bind(now - 7 * 86400000).all();
+    return linkMaskDeep({ ok: true, online: await secOnline(env, now), rows: ((rs && rs.results) || []).map(function (x) { return { id: x.id, ts: x.ts, from: x.src === 'tg' ? '텔레그램' : x.src === 'chat' ? '채팅' : x.src === 'app' ? '앱' : '화면', said: x.text, state: x.status, answer: x.answer || '', answer_ts: x.answer_ts, answered_by: x.team && TEAMS[x.team] ? teamLabel(x.team) : '' }; }) });
   }
   if (op === 'numbers') {
     if (!SEC_STATS) return { ok: false, error: '숫자 조회를 아직 못 합니다' };
@@ -3971,8 +4153,7 @@ async function linkOp(env, b) {
   }
   if (op === 'stop') {
     const team = String(b.team || '');
-    if (team !== 'bonbu1' && team !== 'bonbu2') return { ok: false, error: '멈출 팀은 본부1팀(bonbu1)·본부2팀(bonbu2)만 됩니다' };
-    if (!TEAMS[team]) return { ok: false, error: '팀 이름이 맞지 않습니다' };
+    if (!Object.prototype.hasOwnProperty.call(TEAMS, team)) return { ok: false, error: '멈출 팀은 본부1팀(bonbu1)·본부2팀(bonbu2)·본부3팀(bonbu3)만 됩니다' };
     const r = await ctlSet(env, team, 'stop', 'me');
     try { await chatAdd(env, 'me', null, LINK_TAG + (TEAMS[team].label || team) + ' 즉시 멈춤', '', 0); } catch (e) {}
     return { ok: !!r.ok, team: team, stopped: r.stopped == null ? null : r.stopped, error: r.error };
@@ -4015,7 +4196,8 @@ export async function agentsRoute(request, env, path) {
       const u = await request.json().catch(function () { return {}; });
       const m = u && u.message;
       if (!m || !m.chat || String(m.chat.id) !== String(env.TG_CHAT) || typeof m.text !== 'string') return J({ ok: true });
-      const mm = m.text.match(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*([\s\S]*)$/);
+      /* [281] "비서실장 …"은 계속 받고, "본부 …"(본부3팀·본부1팀 멈춰 등)로 시작하는 글도 그대로 받는다 */
+      const mm = m.text.match(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*([\s\S]*)$/) || m.text.match(/^\s*(본부[\s\S]*)$/);
       if (!mm) return J({ ok: true });
       let text = askNorm(mm[1]);
       if (!text) text = '(부르기만 함)';
@@ -6014,7 +6196,7 @@ var UR_MARK={},UR_KEEP={},UR_KEEPI={},UR_TM={},UR_IO=null;
 function isUr(m){return !!(m&&m.u)&&m.who!=='me'&&!UR_MARK[m.id];}
 function urRows(id){return rpFor(id).filter(isUr);}
 function urMap(){var mp={},tot=0;IB_LAST.filter(vis).forEach(function(x){var n=urRows(x.id).length;if(n){mp[x.id]=n;tot+=n;}});return {by:mp,tot:tot};}
-function secUr(){return CH_ALL.filter(function(m){return m.who==='secretary'&&!m.inbox_id&&!m.test&&isUr(m);});}
+function secUr(){return CH_ALL.filter(function(m){return (m.who==='brief'||(m.who==='secretary'&&!m.inbox_id&&/^비서실장 아침 브리핑/.test(m.text||'')))&&!m.test&&isUr(m);});}
 function urSend(ids){
   if(!ids.length||!PW)return;
   ids.forEach(function(i){UR_MARK[i]=1;});
@@ -6057,7 +6239,7 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden&&PW&
 var RP_OPEN={};
 function rpFor(id){return CH_ALL.filter(function(m){return m.inbox_id==id&&m.who!=='me';});}
 /* [128] 보고한 팀 이름: who 는 팀 카드 키(본부1팀 'main', 본부2팀 'bonbu2') */
-function whoName(w){return w==='bonbu2'?'본부2팀':w==='secretary'?'비서실장':'본부1팀';}
+function whoName(w){return w==='bonbu2'?'본부2팀':w==='brief'?'아침 브리핑':w==='secretary'?'비서실장':'본부1팀';}
 function rpBlock(x){
   var rs=rpFor(x.id);if(!rs.length)return null;
   var b=el('div','rp'),open=!!RP_OPEN[x.id];
