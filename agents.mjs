@@ -447,7 +447,7 @@ async function handleLog(request, env) {
     return J({ ok: true });
   }
   if (b.ev === 'sec-rest') {
-    if (b.on !== 0 && b.on !== 1) return J({ ok: true, rest: (await secResting(env)) ? 1 : 0 });
+    if (b.on !== 0 && b.on !== 1) { const t3 = await env.DB.prepare("SELECT ts FROM agent_tasks WHERE k = 'tak-bonbu3'").first(); return J({ ok: true, rest: (await secResting(env)) ? 1 : 0, b3: t3 && now - (num(t3.ts) || 0) < 15000 ? 1 : 0, sec: now - (await secLastHb(env)) < 15000 ? 1 : 0 }); } /* b3·sec: 본부3팀 창·비서실장 창이 15초 안에 말을 받으러 왔음 */
     await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('sec-rest', ?1, ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind(String(b.on), now, pc).run();
     if (b.on) await env.DB.prepare("DELETE FROM agent_tasks WHERE k IN ('sechb-home', 'sechb-office')").run(); /* 30초를 기다리지 않고 바로 팀이 받게 */
     return J({ ok: true, rest: b.on });
@@ -3009,6 +3009,13 @@ async function askRow(env, secId, team, now, write) {
   if (write && ((x.src !== 'web' && x.src !== 'tg') || now - x.ts > SEC_AUTH_MS)) return null;
   return x;
 }
+/* 대신 넣는 글이 허락·결정 단추 글을 흉내 내는지. 보통 괄호("(올페이스토어) 사진 바꾸기")는 괜찮다 */
+function askFake(text) {
+  const t = String(text).normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, function (c) { return c === '\n' ? c : ''; });
+  return /^\s*[[【〔「『〖〘〚]/m.test(t)
+    || /[[【〔「『〖〘〚<〈《]\s*(?:대표님|결정|작업\s*목록|다시\s*시작|살펴보기)/.test(t)
+    || /\(\s*(?:대표님\s*(?:네|답|했어요|안\s*할래요|되돌리기)|결정\s*답)/.test(t);
+}
 async function askDo(env, b, team, now) {
   const ko = teamLabel(team);
   if (b.ev === 'ask-reply') {
@@ -3022,7 +3029,7 @@ async function askDo(env, b, team, now) {
   if (b.ev === 'ask-add') {
     const text = String(b.text == null ? '' : b.text).trim();
     /* 단추 글("[작업목록] …", "[결정] …", "[대표님 네] …")을 흉내 내 결정·허락을 대신 적지 못하게 */
-    if (text.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, function (c) { return c === '\n' ? c : ''; }).split('\n').some(function (l) { return /^[\s\p{P}\p{S}]*[\p{Ps}<＜〈《][\s\p{P}\p{S}]*(?:작업목록|결정|대표님|다시\s*시작|살펴보기|멈춤|급함)/u.test(l) || /^\s*[\p{Ps}]/u.test(l); })) return { ok: false, error: '대신 넣는 지시는 대괄호로 시작할 수 없습니다. 결정 답과 [네]는 대표님이 화면 단추로 누르셔야 합니다' };
+    if (askFake(text)) return { ok: false, error: '대신 넣는 지시는 대괄호로 시작할 수 없습니다. 결정 답과 [네]는 대표님이 화면 단추로 누르셔야 합니다' };
     if (!text) return { ok: false, error: '지시가 비어 있습니다' };
     /* 받는 팀이 대표님이 직접 적으신 글과 구분하도록 끝줄에 표시를 붙인다(허락으로 읽지 않게) */
     const said = '(' + ko + '이 대신 넣음. 대표님 말씀: ' + cut(first(x.text).replace(/\s+/g, ' '), 100) + ')';
@@ -3065,14 +3072,15 @@ function askNormTxt(t) { return String(t == null ? '' : t).replace(/^\s*비서�
 function askCmd(text) {
   const t = askNormTxt(text);
   if (!t || t.length > 40 || /[?？]/.test(String(text))) return null; /* 물음표가 하나라도 있으면 여쭤보시는 말일 수 있어 팀이 읽는다 */
-  if (/멈춰\s*요$|멈춰\s*라\s*요$/.test(t)) return null; /* "자꾸 멈춰요"처럼 알려 주시는 말일 수 있음 */
   let m;
+  if (ASK_RE.lone.test(t)) return { act: 'which' };
+  /* 알려 주시는 말일 수 있으면 팀이 읽는다: "자꾸 멈춰요", "2팀 정지해요", "1팀 다시 켜요", "1팀은 지금 멈춤", "전부 정지" */
+  if (/팀|^(?:전부|모두|전체|다)\s/.test(t) && (/(?:멈춰|멈춰\s*라|해|켜|시켜)\s*요$/.test(t) || (/(?:멈춤|정지|중지|스톱|스탑|재개|시작)$/.test(t) && !/즉시\s*멈춤$/.test(t) && (/팀\s*(?:은|는)|지금/.test(t) || !/[123]\s*팀/.test(t))))) return null;
   const tm = function (n) { return n ? ['bonbu' + n] : Object.keys(TEAMS); };
   if ((m = t.match(ASK_RE.stop))) return { act: 'stop', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.pause))) return { act: 'pause', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.resume))) return { act: 'restart', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.window))) return { act: 'window', teams: tm(m[1]) };
-  if (ASK_RE.lone.test(t)) return { act: 'which' };
   if ((m = t.match(ASK_RE.out)) && num(m[1]) >= 134) return { act: 'out', id: num(m[1]) }; /* 134 보다 작은 번호는 옛 번호일 수 있어 팀이 읽는다 */
   if ((m = t.match(ASK_RE.decide))) return { act: 'decide', target: m[1], choice: m[8] ? '보류' : m[3] || m[6] || m[7] ? '추천' : (m[2] || m[4] || m[5]).toUpperCase() };
   return null;
