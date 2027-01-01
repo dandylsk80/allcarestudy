@@ -4993,6 +4993,13 @@ textarea.dc-free-in{flex:0 0 auto;display:block;width:100%;min-height:96px;line-
 .ag-wrap{padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
 .sec-fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:40;width:56px;height:56px;padding:0;border-radius:50%;border:3px solid #fff;background:#854d0e;box-shadow:0 0 0 2px #854d0e,0 6px 16px rgba(15,23,42,.3);cursor:pointer}
 .sec-fab:active{transform:scale(.95)}
+/* [283] 세 본부팀이 나눠 답할 때(서버 b3=1): 한 사람 얼굴 대신 말풍선, '나의 회사' 기본 답은 건물 그림 */
+.sec-say{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;width:100%;height:100%;color:#fff;font-size:12px;font-weight:900;line-height:14px;white-space:nowrap}
+.sec-say svg{width:24px;height:24px;display:block}
+.sec-ic{display:flex;align-items:center;justify-content:center;flex:0 0 auto;width:42px;height:42px;border-radius:50%;background:#854d0e;color:#fff}
+.sec-ic svg{width:24px;height:24px;display:block}
+.sq-face .sec-ic{width:34px;height:34px;background:#4338ca}
+.sq-face .sec-ic svg{width:20px;height:20px}
 .sec-fab .tm-pm,.sec-hd .tm-pm{display:block}
 .sec-fab .tm-pm{width:100%;height:100%}
 .sec-cnt{position:absolute;top:-7px;right:-7px;min-width:24px;height:24px;padding:0 6px;border-radius:12px;background:#b91c1c;color:#fff;font-size:14px;font-weight:900;line-height:24px;text-align:center;box-shadow:0 0 0 2px #fff}
@@ -5178,6 +5185,16 @@ button.it-gh:focus-visible{outline:3px solid #fff;outline-offset:-3px} /* [207] 
 .it-pcw>span{flex:1 0 100%;font-size:15px;font-weight:800;color:#334155}
 .it-b.pc-on,.it-b.pc-on:disabled{background:#7c2d12;border-color:#7c2d12;color:#fff;opacity:1}
 @media(max-width:900px){.ag-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-cols{grid-template-columns:minmax(0,1fr)}}
+/* [283] 본부팀 셋 + 담당 여섯 = 9명. 중간 폭은 3칸씩 세 줄, 그보다 좁으면 2칸 — 혼자 남는 마지막 카드는 가로로 눕혀 빈칸이 없게 */
+@media(min-width:701px) and (max-width:900px){.ag-cards.hq3{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:700px){
+.ag-cards.hq3>.ag-card:last-child:nth-child(odd){grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-auto-rows:min-content;gap:0 14px;align-content:start}
+.ag-cards.hq3>.ag-card:last-child:nth-child(odd)>*{grid-column:2;margin-bottom:7px}
+.ag-cards.hq3>.ag-card:last-child:nth-child(odd)>.tm{grid-column:1;grid-row:1/span 14;align-self:stretch;aspect-ratio:auto;height:auto;min-height:130px;margin:-2px -2px 0}
+.ag-cards.hq3>.ag-card:last-child:nth-child(odd)>.tm .tm-cl{position:absolute;left:0;top:0}
+.ag-cards.hq3>.ag-card:last-child:nth-child(odd)>.ag-foot{margin-top:0;margin-bottom:0}
+.ag-cards.hq3>.ag-card:last-child:nth-child(odd)>.tm-hib{grid-column:1/2;right:4px;margin:0}
+}
 @media(max-width:600px){
 body{padding:10px}
 .ag-top{padding:16px 0 20px}.ag-top h1{font-size:21px}
@@ -5276,7 +5293,24 @@ body{padding:10px}
 var PW='',PAGE_VER='__PAGE_VER__';
 var COLORS={main:'#334155',bonbu2:'#1e3a8a',planner:'#7c3aed',analyst:'#0e7490',design:'#be185d',marketing:'#c2410c',scout:'#4d7c0f',qa:'#0f766e',secretary:'#854d0e'};
 /* 담당별 모델·생각 깊이(원본 sites-tools/agents/*.md, 본부팀은 merge-settings.mjs — 바꾸면 여기도) */
-var MODEL={main:'Opus · 높음',bonbu2:'Opus · 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Opus · 높음'};
+var MODEL={main:'Opus · 아주 높음',bonbu2:'Opus · 아주 높음',planner:'Opus · 높음',design:'Opus · 높음',analyst:'Opus · 높음',marketing:'Sonnet · 중간',scout:'Haiku · 낮음',qa:'Opus · 높음',secretary:'Opus · 높음'};
+/* [283] 본부3팀: 서버 b3 이 1이면 비서실장 카드(열쇠말 secretary 그대로)가 본부3팀이다 — 순서·이름·대화칸을 바꾼다. 0이면 모두 예전 그대로 */
+var B3=0,B3_OLD=null,B3_ORD=['main','bonbu2','secretary','planner','design','marketing','analyst','qa','scout'];
+function isSec(c){return !B3&&!!c&&c.agent==='secretary';}
+function b3Sort(a){return a.slice().sort(function(p,q){var i=B3_ORD.indexOf(p.agent),j=B3_ORD.indexOf(q.agent);return (i<0?99:i)-(j<0?99:j);});}
+function b3Name(r){return r&&r.agent==='secretary'?Object.assign({},r,{label:'본부3팀'}):r;}
+function b3Set(d){
+  var on=d.b3?1:0;
+  if(on){d.cards=b3Sort((d.cards||[]).map(b3Name));d.log=(d.log||[]).map(b3Name);if(d.usage&&d.usage.rows)d.usage.rows=b3Sort(d.usage.rows.map(b3Name));}
+  if(on===B3)return;B3=on;
+  var T=document.getElementById('secTitle'),F=document.getElementById('secFab'),Q=document.getElementById('secQ'),H=document.querySelector('.ib-hint');
+  if(!B3_OLD)B3_OLD={t:T.textContent,f:F.title,q:Q.getAttribute('aria-label'),p:Q.placeholder,h:H.textContent,m:MODEL.secretary};
+  T.textContent=on?'대표님 말씀':B3_OLD.t;F.title=on?'말하기':B3_OLD.f;
+  Q.setAttribute('aria-label',on?'본부팀에 할 말':B3_OLD.q);Q.placeholder=on?'예: 본부1팀 멈춰 줘':B3_OLD.p;
+  H.textContent=on?B3_OLD.h.replace('본부2팀은','본부2·3팀은'):B3_OLD.h;
+  MODEL.secretary=on?MODEL.main:B3_OLD.m;
+  SC_SIG={};CEO_SIG='';drawFab(SEC_N);
+}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=String(x);return e;}
 function p2(n){return (n<10?'0':'')+n;}
 function kst(ts){if(!ts)return '';var d=new Date(Number(ts)+9*3600000);return (d.getUTCMonth()+1)+'/'+d.getUTCDate()+' '+p2(d.getUTCHours())+':'+p2(d.getUTCMinutes());}
@@ -5380,7 +5414,7 @@ function drawTeamCtl(d,now){
 }
 /* [149 보정] 카드 제목: 채널 꼬리표 글("<channel source=…") 같은 기계 글은 빼고, 남는 게 없으면 무슨 일인지 짧게 */
 function cardTitle(t,c){t=String(t||'').replace(/<\/?(channel|agent-message|summary|task-notification)\b[^>]*>?/gi,' ').replace(/\s+/g,' ').trim();
-  return t||(c&&c.agent==='secretary'?'대표님과 대화':c&&c.team?'지시함 지시':'(제목 없음)');}
+  return t||(isSec(c)?'대표님과 대화':c&&c.team?'지시함 지시':'(제목 없음)');}
 /* [154] 팀이 켜진 컴퓨터 이름("(사무실 컴)")과, 다른 컴퓨터가 대기 중이면 한 줄(한 번에 한 컴퓨터만 지시를 받음) */
 function onPc(c){return c.team&&c.on_pc?'('+c.on_pc+')':'';}
 function sbLine(c,cls,short){if(!c.team||!c.sb||!c.sb.length)return null;return el('div',cls,c.sb.join(', ')+'은 대기 중'+(short?'':c.on_pc?'('+c.on_pc+'이 3분 넘게 꺼지면 이어받음)':'(곧 이어받음)'));}
@@ -5394,7 +5428,7 @@ function card(c,now){
   w.onclick=function(e){if(e.target.closest&&e.target.closest('a,button,input,textarea,select,summary,details'))return;var sel=window.getSelection&&String(window.getSelection());if(sel)return;hello(c.agent);};
   var h=el('div','ag-head');var av=el('span','ag-av',c.team&&/\d/.test(c.label||'')?(c.label||'').replace(/\D/g,''):(c.label||c.agent||'?').charAt(0));av.style.background=color(c.agent);h.appendChild(av);
   var nm=el('span','ag-name',c.label||c.agent);if(c.test)nm.appendChild(testTag());h.appendChild(nm);w.appendChild(h);
-  var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':(c.online?'wait':'off')));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':(c.online?(c.agent==='secretary'?'켜짐, 대화 기다리는 중':'켜짐'+onPc(c)+', 지시 기다리는 중'):(c.team||c.agent==='secretary'?'꺼짐':'쉬는 중'))));st.appendChild(b);
+  var st=el('div','ag-st');var b=el('span','ag-badge '+(c.working?'on':(c.online?'wait':'off')));b.appendChild(el('i','ag-dot'));b.appendChild(document.createTextNode(c.working?'일하는 중':(c.online?(isSec(c)?'켜짐, 대화 기다리는 중':'켜짐'+onPc(c)+', 지시 기다리는 중'):(c.team||c.agent==='secretary'?'꺼짐':'쉬는 중'))));st.appendChild(b);
   if(c.working&&c.since){var sp=span(now-c.since);st.appendChild(el('span','ag-el',sp?sp+'째':'방금 시작'));}
   var wk=c.works||[];if(wk.length>1)st.appendChild(el('span','ag-multi','동시에 '+wk.length+'건'));
   w.appendChild(st);
@@ -5551,7 +5585,7 @@ function foldBtn(open,title,sub,on,fn){
 }
 /* 사장님 사진(로그인 뒤 서버에서 받음, 지시 #45) — 있으면 기본 사진 대신 쓴다 */
 var TP_DONE=false,TP_SEEN=null;
-function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;OWN_PH[a]=1;delete TV_POSTER[a];TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());if(a==='secretary')drawFab(SEC_N);});});}).catch(function(){TP_DONE=false;});}
+function loadOwnPhotos(tp){if(tp!=null&&tp!==TP_SEEN){TP_SEEN=tp;TP_DONE=false;}if(TP_DONE)return;TP_DONE=true;post({pw:PW,op:'tphotos'}).then(function(r){if(!r||!r.ok||!r.map)return;Object.keys(r.map).forEach(function(a){post({pw:PW,op:'file',id:r.map[a]}).then(function(f){if(!f||!f.ok)return;TEAM_PHOTOS[a]='data:'+f.mime+';base64,'+f.data;OWN_PH[a]=1;delete TV_POSTER[a];TM_EL={};if(LAST_D)drawTeam(LAST_D,Number(LAST_D.now)||Date.now());if(a==='secretary')drawFab(SEC_N);if(B3)SC_SIG={};});});}).catch(function(){TP_DONE=false;});}
 /* [137] 팀 카드 영상: 서버가 준 주소(파일 번호 + 서명). 일하는 팀 카드에서만 그때 만들고 불러온다 */
 var TEAM_VIDEOS={},TV_SEEN=null,SRV_OFF=0;
 var TV_FACE={main:[.58,.3],bonbu2:[.6,.21,2.5]};  /* 접힌 줄 동그라미에서 영상 속 얼굴 위치(본부2팀 영상은 전신이라 2.5배) */
@@ -5873,17 +5907,17 @@ function helloText(c,now){
     if(vk)s2='지금 '+ti.replace(/\s+일$/,'').replace(/기$/,'고')+' 있어요.';
     else if(ti&&!rep){ti=ti.replace(/\s+일$/,'');s2='지금 '+(st.cut||n>1?ti+' 등의 일을 하고':adv?ti+'하고':sayP(ti,'를')+' 하고')+' 있어요.';}
     else if(ask)s2='지금 대표님 질문에 답하고 있어요.';
-    else if(c.agent==='secretary')s2='지금 대표님 말씀을 정리하고 있어요.';
+    else if(isSec(c))s2='지금 대표님 말씀을 정리하고 있어요.';
     else s2=d||l!=null?'지금 열심히 일하고 있어요.':'방금 일을 시작했어요.';
     var s3=l!=null?sayMin(l):d&&s2.indexOf('시작')<0?'시작한 지 '+d+' 됐어요.':'';
     return sayJoin([t,s2,sayUniq([t,s2],[s3])]);
   }
   var off=(c.team||c.agent==='secretary')&&!c.online;
-  var s2r=off?'지금은 꺼져 있어요.':c.team?'지금은 다음 지시를 기다리고 있어요.':c.agent==='secretary'?'지금은 대화를 기다리고 있어요.':'지금은 쉬고 있어요.';
+  var s2r=off?'지금은 꺼져 있어요.':c.team?'지금은 다음 지시를 기다리고 있어요.':isSec(c)?'지금은 대화를 기다리고 있어요.':'지금은 쉬고 있어요.';
   /* 마지막 일: 짧은 일 이름("…를 끝냈어요")을 먼저, 못 쓰면 결과 첫 문장(짧게), 그래도 없으면 기본 문장. 끝말이 앞과 겹치면 다음 후보 */
   var room=Math.min(60,SAY_LEN-t.length-s2r.length-2),cs=[];
   if(st.t&&st.t.replace(/\s|^(다시|이어서|계속)/g,'').length>=4){var p=st.t.replace(/\s+일$/,'');cs.push('마지막으로 '+(st.cut?p+' 등의 일을 끝냈어요.':adv?p+'했어요.':sayP(p,'를')+' 끝냈어요.'));}
-  if(c.agent==='secretary')return sayJoin([t,s2r]);  /* 비서실장은 쉬는 중엔 두 문장만(마지막 일 = 대화라 읽을 게 없음) */
+  if(isSec(c))return sayJoin([t,s2r]);  /* 비서실장은 쉬는 중엔 두 문장만(마지막 일 = 대화라 읽을 게 없음) */
   var rs=sayPast(saySents(c.result));if(!rs.length&&isSent)rs=sayPast(saySents(title));
   if(rs.length){var body=sayFit(rs.slice(0,1),room-6);if(body)cs.push((/^(지금|현재|아무것도|다만|대표님이|앞 일이|일 하나를|대표님께)/.test(body)?'':'마지막으로 ')+body);}
   if(ask)cs.push('마지막으로 대표님 질문에 답했어요.');
@@ -5971,7 +6005,7 @@ function drawTeam(d,now){
     cs.forEach(function(c){var m=el('span','tm-m '+(c.working?'on':'off'));m.appendChild(tmPic(c.agent,!!c.working,true,isDown(c)));var nm=el('span','tm-nm',short(c.label||c.agent));nm.style.background=color(c.agent);m.appendChild(nm);r.appendChild(m);});
     w.appendChild(r);return;
   }
-  var g=el('div','ag-cards fold-in');cs.forEach(function(c){g.appendChild(card(c,now));});w.appendChild(g);
+  var g=el('div','ag-cards fold-in'+(B3?' hq3':''));cs.forEach(function(c){g.appendChild(card(c,now));});w.appendChild(g);
 }
 /* 사장님이 할 일: 지시 결정 + 작업목록 결정을 한 목록으로(오래된 것부터). 답하면 본부팀에 지시로 가고 목록에서 사라짐 */
 var DT_HIDE=lsGet('dcHide'),DT_SEEN=lsGet('dtSeen'),IB_HIDE=lsGet('ibDcHide');
@@ -6298,7 +6332,7 @@ document.addEventListener('visibilitychange',function(){if(!document.hidden&&PW&
 var RP_OPEN={};
 function rpFor(id){return CH_ALL.filter(function(m){return m.inbox_id==id&&m.who!=='me';});}
 /* [128] 보고한 팀 이름: who 는 팀 카드 키(본부1팀 'main', 본부2팀 'bonbu2') */
-function whoName(w){return w==='bonbu2'?'본부2팀':w==='brief'?'아침 브리핑':w==='secretary'?'비서실장':'본부1팀';}
+function whoName(w){return w==='bonbu2'?'본부2팀':w==='brief'?'아침 브리핑':w==='secretary'?(B3?'본부3팀':'비서실장'):'본부1팀';}
 function rpBlock(x){
   var rs=rpFor(x.id);if(!rs.length)return null;
   var b=el('div','rp'),open=!!RP_OPEN[x.id];
@@ -6826,7 +6860,7 @@ function cxAsk(q,b){
     if(!SEC_OPEN)return;scApply(d,d.id);scPoll(1500);
   }).catch(function(){bad('서버에 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.');});
 }
-function cxAskBtn(q,t){var b=cxBtn('','무슨 말이에요?','q'+(q.target!=null?q.target:q.id),function(z){cxAsk(q,z);});b.setAttribute('aria-label','무슨 말이에요? 비서실장에게 묻기: '+(t||''));return b;}
+function cxAskBtn(q,t){var b=cxBtn('','무슨 말이에요?','q'+(q.target!=null?q.target:q.id),function(z){cxAsk(q,z);});b.setAttribute('aria-label','무슨 말이에요? '+(B3?'본부팀':'비서실장')+'에게 묻기: '+(t||''));return b;}
 /* ===== 대표님이 직접 할 일: 서버 d.ceo = {open, go, later, done, skipped}(옛 응답엔 go·later·skipped 없음, ceo 가 없으면 칸을 숨김) =====
    [240]·[242] 행의 who 로 세 종류(ceoKind): ask 질문(답 단추) → team 할까요?([네, 해 주세요]) → me 대표님만 할 일([했어요]·하는 법, 옛 행도 여기).
    go = [네]를 누르셔서 팀이 하는 중. 남은 일 바로 아래 늘 보임. CEO_BUSY 의 답은 'answer:'+답 글자(누른 단추에만 '저장 중…').
@@ -7026,7 +7060,7 @@ function itFound(d){
 })();
 var LAST_D=null;
 function render(d){
-  LAST_D=d;
+  LAST_D=d;b3Set(d);
   TTS_PICK=d.tts_pick&&typeof d.tts_pick==='object'?d.tts_pick:{};  /* [169] 대표님이 고른 팀 목소리. [241] 고르기 창을 없애며 여기로 옮김(팀 카드 인사가 씀) */
   var now=Number(d.now)||Date.now();
   /* [132-4] 스위치가 켜져 있으면 지시와 보고·할 일 칸 대신 한 목록. 꺼져 있으면 예전 그대로 */
@@ -7073,17 +7107,23 @@ document.getElementById('refBtn').onclick=function(){var b=this;if(!PW||b.disabl
 /* 비서실장 버튼·브리핑 창(지시 #86 [116]): 누를 때마다 서버가 새로 짠 브리핑(op brief)을 받아 보여 준다 */
 var SEC_N=0,SEC_OPEN=false,SEC_REQ=0;
 var SEC_COL={decide:'#c2410c',ceo:'#7e22ce',today:'#854d0e',blocked:'#b91c1c',doing:'#1d4ed8',done:'#15803d',hold:'#6b7280'};
-function secFace(){
-  var a='secretary',F=faceOf(a)||[.5,.3],s=el('span','tm tm-pm');s.setAttribute('aria-hidden','true');
+function secFace(k){
+  var a=k||'secretary',F=faceOf(a)||[.5,.3],s=el('span','tm tm-pm');s.setAttribute('aria-hidden','true');
   s.style.setProperty('--fx',F[0]);s.style.setProperty('--fy',F[1]);s.style.setProperty('--z',F[2]||1.5);
-  var cl=el('span','tm-cl'),im=el('img');im.alt='';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);return s;
+  var cl=el('span','tm-cl'),im=el('img');im.alt='';im.src=TEAM_PHOTOS[a];cl.appendChild(im);s.appendChild(cl);
+  if(k){s.style.boxShadow='0 0 0 2px '+color(a);if(!TEAM_PHOTOS[a]){tvPoster(a);cl.textContent='';cl.innerHTML=tmSvg(a,false,true);}else if(!OWN_PH[a]&&!TV_POSTER[a]&&TEAM_PHOTOS[a]!==SEC_ICON)s.className+=' def';}
+  return s;
 }
+/* [283] 세 본부팀이 나눠 답하므로 버튼·창 머리는 말풍선 그림 */
+var SAY_IC='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.5 4h13A2.5 2.5 0 0 1 21 6.500v7a2.500 2.500 0 0 1-2.500 2.500H12l-5 4.300V16H5.500A2.500 2.500 0 0 1 3 13.500v-7A2.500 2.500 0 0 1 5.500 4z" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linejoin="round"/><path d="M8 8.500h8M8 11.700h5" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/></svg>';
+var CO_IC='<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 20V5.500A1.500 1.500 0 0 1 6.500 4h7A1.500 1.500 0 0 1 15 5.500V20M15 10h3a1.500 1.500 0 0 1 1.500 1.500V20M3 20h18" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.500 8.500h3M8.500 12h3M8.500 15.500h3" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/></svg>';
+function icEl(c,h,t){var s=el('span',c);s.setAttribute('aria-hidden','true');s.innerHTML=h;if(t)s.appendChild(document.createTextNode(t));return s;}
 function drawFab(n){
-  var b=document.getElementById('secFab');if(!b)return;var nu=secUr().length;var key=n+'|'+nu+'|'+String(TEAM_PHOTOS.secretary).length;if(b.getAttribute('data-k')===key)return;b.setAttribute('data-k',key);b.textContent='';b.appendChild(secFace());
+  var b=document.getElementById('secFab');if(!b)return;var nu=secUr().length;var key=(B3?'b3|':'')+n+'|'+nu+'|'+String(TEAM_PHOTOS.secretary).length;if(b.getAttribute('data-k')===key)return;b.setAttribute('data-k',key);b.textContent='';b.appendChild(B3?icEl('sec-say',SAY_IC,'말하기'):secFace());
   if(n)b.appendChild(el('span','sec-cnt',n>9?'9+':String(n)));
   if(nu)b.appendChild(el('span','sec-ur'));
-  b.setAttribute('aria-label','비서실장에게 말하기, 오늘 브리핑'+(n?', 정하실 것 '+n+'건':'')+(nu?', 안 본 아침 브리핑 있음':''));
-  var f=document.getElementById('secFace');if(f){f.textContent='';f.appendChild(secFace());}
+  b.setAttribute('aria-label',(B3?'본부팀에 말하기':'비서실장에게 말하기')+', 오늘 브리핑'+(n?', 정하실 것 '+n+'건':'')+(nu?', 안 본 아침 브리핑 있음':''));
+  var f=document.getElementById('secFace');if(f){f.textContent='';f.appendChild(B3?icEl('sec-ic',SAY_IC):secFace());}
 }
 function secGo(go){
   secClose(false);
@@ -7166,7 +7206,15 @@ function secVV(){
 if(window.visualViewport){visualViewport.addEventListener('resize',secVV);visualViewport.addEventListener('scroll',secVV);}
 document.getElementById('secQ').addEventListener('focus',function(){if(SEC_OPEN&&!SEC_UP)setTimeout(function(){if(!SEC_UP)secBottom(false);},350);});
 function sqKeep(){var qa=document.getElementById('secQa'),n=qa.children.length;for(var i=0;i<qa.children.length&&n>40;){var c=qa.children[i];if(c.getAttribute('data-sid')){i++;continue;}qa.removeChild(c);n--;}}
-function sqSec(){var w=el('div','sq sq-sec'),b=el('div','sq-b'),h=el('div','sq-hd'),f=el('span','sq-face');f.appendChild(secFace());h.appendChild(f);h.appendChild(el('b','sq-who','비서실장'));b.appendChild(h);w.appendChild(b);return {w:w,b:b};}
+/* [283] 답한 곳의 이름과 얼굴: 팀이 답했으면(by) 그 팀, 팀 이름 없이 비서실장 창이 켜져 있던 때의 답이면 비서실장, 나머지(기본 답·서버가 바로 처리한 답·아직 받은 팀 없음)는 나의 회사 */
+var SC_TEAM={'본부1팀':'main','본부2팀':'bonbu2','본부3팀':'secretary'},SC_HB=null;
+function scWho(x){
+  if(x.by)return {n:x.by,k:SC_TEAM[x.by]};
+  if(x.answer&&!x.fb&&!(SC_HB&&Number(x.answer_ts)>SC_HB+25000))return {n:'비서실장',k:'secretary'};
+  return null;
+}
+function sqSec(o){var w=el('div','sq sq-sec'),b=el('div','sq-b'),h=el('div','sq-hd'),f=el('span','sq-face'),q=B3?(o&&o.k?o:{n:o&&o.n||'나의 회사'}):null;
+  f.appendChild(!q?secFace():q.k?secFace(q.k):icEl('sec-ic',CO_IC));h.appendChild(f);var nm=el('b','sq-who',q?q.n:'비서실장');if(q)nm.style.color=q.k?color(q.k):'#4338ca';h.appendChild(nm);b.appendChild(h);w.appendChild(b);return {w:w,b:b};}
 function sqMe(t,meta){var w=el('div','sq sq-me'),h=el('div','sq-hm');h.appendChild(el('span','sq-av','대'));h.appendChild(document.createTextNode('대표님'+(meta?' · '+meta:'')));w.appendChild(h);w.appendChild(el('div','sq-b',t));return w;}
 function sqItems(b,g){
   if(g.title)b.appendChild(el('div','sq-gt',g.title));
@@ -7202,27 +7250,27 @@ function sqAsk(q){
 /* [127] 비서실장에게(대화): 적은 말은 늘 켜 둔 비서실장 세션이 받아 답한다(op secsend). 창이 열려 있으면 2초마다 새 답을 읽는다(op secchat).
    비서실장이 꺼져 있으면 서버가 기본 답(위 버튼과 같은 답)을 바로 준다. 대화는 서버에 남아 휴대폰·PC·텔레그램이 같이 본다. */
 var SC_T=null,SC_EL={},SC_SIG={},SC_BUSY=false,SC_MAX=500;
-function scOn(on){var e=document.getElementById('secOn');e.textContent='';if(on==null)return;e.className='sec-on'+(on?' on':'');e.appendChild(el('i'));e.appendChild(document.createTextNode(on?'켜짐 · 보통 10초 안에 답해요':'꺼짐 · 정해진 질문만 바로 답해요'));}
+function scOn(on){var e=document.getElementById('secOn');e.textContent='';if(on==null)return;e.className='sec-on'+(on?' on':'');e.appendChild(el('i'));e.appendChild(document.createTextNode(B3?(on?'세 본부팀 가운데 쉬는 팀이 답해요':'모두 꺼짐 · 정해진 질문만 바로 답해요'):on?'켜짐 · 보통 10초 안에 답해요':'꺼짐 · 정해진 질문만 바로 답해요'));}
 function scRow(x){
   var w=el('div','sc');w.setAttribute('data-sid',String(x.id));
   w.appendChild(sqMe(x.text,(x.src==='tg'?'텔레그램 · ':x.src==='app'?'앱 · ':x.src==='chat'?'채팅 · ':'')+kst(x.ts)));
-  var s=sqSec();
+  var s=sqSec(B3?scWho(x):null);
   if(x.answer){
     if(x.aj)sqFill(s,x.aj);else s.b.appendChild(el('div','sq-txt',x.answer));
     s.b.appendChild(el('span','sq-meta',(x.fb?'기본 답 · ':'')+(x.status==='taken'?'찾아보는 중 · ':'')+kst(x.answer_ts)));
   }else{
-    var p=el('p','sq-wait',x.status==='taken'?'읽는 중':'비서실장에게 보냈어요');
+    var p=el('p','sq-wait',x.status==='taken'?'읽는 중':B3?'세 본부팀에 보냈어요':'비서실장에게 보냈어요');
     if(x.status==='taken'){var dt=el('span','sq-dots');dt.appendChild(el('i'));dt.appendChild(el('i'));dt.appendChild(el('i'));p.appendChild(dt);}
     s.b.appendChild(p);
   }
   w.appendChild(s.w);return w;
 }
 function scApply(d,focusId){
-  if(!d||!d.ok)return;scOn(!!d.online);
+  if(!d||!d.ok)return;SC_HB=Number(d.hb)||null;scOn(!!d.online);
   var qa=document.getElementById('secQa'),last=null;
   (d.rows||[]).forEach(function(x){
     if(x.test&&!SHOW_TEST)return;
-    var sig=x.status+'|'+(x.answer_ts||'')+'|'+(x.answer||'').length;if(SC_SIG[x.id]===sig&&SC_EL[x.id]&&SC_EL[x.id].parentNode)return;
+    var sig=x.status+'|'+(x.answer_ts||'')+'|'+(x.answer||'').length+(B3?'|'+(x.by||''):'');if(SC_SIG[x.id]===sig&&SC_EL[x.id]&&SC_EL[x.id].parentNode)return;
     var n=scRow(x),o=SC_EL[x.id];
     if(o&&o.parentNode)o.parentNode.replaceChild(n,o);else qa.appendChild(n);
     SC_EL[x.id]=n;SC_SIG[x.id]=sig;last=n;
