@@ -3075,13 +3075,13 @@ function askCmd(text) {
   let m;
   if (ASK_RE.lone.test(t)) return { act: 'which' };
   /* 알려 주시는 말일 수 있으면 팀이 읽는다: "자꾸 멈춰요", "2팀 정지해요", "1팀 다시 켜요", "1팀은 지금 멈춤", "전부 정지" */
-  if (/팀|^(?:전부|모두|전체|다)\s/.test(t) && (/(?:멈춰|멈춰\s*라|해|켜|시켜)\s*요$/.test(t) || (/(?:멈춤|정지|중지|스톱|스탑|재개|시작)$/.test(t) && !/즉시\s*멈춤$/.test(t) && (/팀\s*(?:은|는)|지금/.test(t) || !/[123]\s*팀/.test(t))))) return null;
+  if (/팀|^(?:전부|모두|전체|다)\s/.test(t) && (/(?:멈춰|멈춰\s*라|해|켜|시켜)\s*요$/.test(t) || (/(?:멈춤|정지|중지|스톱|스탑|재개|시작)$/.test(t) && !/즉시\s*멈춤$/.test(t) && (/팀\s*(?:은|는|도|만)|지금/.test(t) || !/[123]\s*팀/.test(t))))) return null;
   const tm = function (n) { return n ? ['bonbu' + n] : Object.keys(TEAMS); };
   if ((m = t.match(ASK_RE.stop))) return { act: 'stop', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.pause))) return { act: 'pause', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.resume))) return { act: 'restart', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.window))) return { act: 'window', teams: tm(m[1]) };
-  if ((m = t.match(ASK_RE.out)) && num(m[1]) >= 134) return { act: 'out', id: num(m[1]) }; /* 134 보다 작은 번호는 옛 번호일 수 있어 팀이 읽는다 */
+  if ((m = t.match(ASK_RE.out)) && num(m[1]) >= 134 && num(m[1]) !== 365) return { act: 'out', id: num(m[1]) }; /* 134 보다 작은 번호는 옛 번호, 365 는 사이트 이름일 수 있어 팀이 읽는다 */
   if ((m = t.match(ASK_RE.decide))) return { act: 'decide', target: m[1], choice: m[8] ? '보류' : m[3] || m[6] || m[7] ? '추천' : (m[2] || m[4] || m[5]).toUpperCase() };
   return null;
 }
