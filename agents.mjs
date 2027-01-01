@@ -401,6 +401,7 @@ async function handleLog(request, env) {
   /* ===== 비서실장 세션(채널 secretary-channel.mjs) ===== */
   if (b.ev === 'sec-claim') {
     if (!(await secEnsure(env))) return J({ ok: false, error: 'no table' }, 500);
+    if (await secResting(env)) return J({ ok: true, items: [], pc: pc, rseq: 0, standby: 1, revive: [], rest: 1 }); /* [281] 본부3팀으로 바뀐 뒤: 남아 있는 비서실장 창(다른 컴퓨터 포함)은 말을 받지 않는다 */
     await hbPut(env, 'sechb-' + pc, pc, now);
     try { await stallCheck(env, now); } catch (e) {}
     /* [252] 이 컴퓨터의 본부팀 창이 꺼진 채 하던 일이 남아 있으면 비서실장 채널이 그 창을 다시 켠다 */
@@ -445,10 +446,16 @@ async function handleLog(request, env) {
     if (cur.src === 'tg') await tgText(env, '비서실장: ' + text);
     return J({ ok: true });
   }
+  if (b.ev === 'sec-rest') {
+    if (b.on !== 0 && b.on !== 1) return J({ ok: true, rest: (await secResting(env)) ? 1 : 0 });
+    await env.DB.prepare("INSERT INTO agent_tasks (k, v, ts, pc, test) VALUES ('sec-rest', ?1, ?2, ?3, 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v, ts = excluded.ts, pc = excluded.pc").bind(String(b.on), now, pc).run();
+    if (b.on) await env.DB.prepare("DELETE FROM agent_tasks WHERE k IN ('sechb-home', 'sechb-office')").run(); /* 30초를 기다리지 않고 바로 팀이 받게 */
+    return J({ ok: true, rest: b.on });
+  }
   if (b.ev === 'sec-state') return J(await secState(env, now));
   if (b.ev === 'ask-reply' || b.ev === 'ask-add' || b.ev === 'ask-item' || b.ev === 'ask-ceo') return J(await askDo(env, b, teamOf(b), now));
   /* [281] 아래 바꾸는 길은 비서실장 창 전용 — 그 창이 꺼져 있으면 닫힌다(본부팀은 위 ask-… 길만) */
-  if (['ctl-set', 'move', 'restart', 'sec-cancel', 'respawn', 'sec-item', 'sec-decide', 'sec-inbox-add'].indexOf(b.ev) >= 0 && !(await secAlive(env, now))) return J({ ok: false, error: '비서실장 창이 꺼져 있어 쓸 수 없습니다' });
+  if (['ctl-set', 'move', 'restart', 'sec-cancel', 'respawn', 'sec-item', 'sec-decide', 'sec-inbox-add'].indexOf(b.ev) >= 0 && !(b.ev === 'ctl-set' && b.why === 'items-switch' && (b.action === 'pause' || b.action === 'resume')) /* switch-items.sh 가 거는 일시정지 */ && !(await secAlive(env, now))) return J({ ok: false, error: '비서실장 창이 꺼져 있어 쓸 수 없습니다' });
   /* [225] 비서실장이 지금 들고 있는 말이 claude.ai 채팅에서 온 것뿐이면 바꾸는 일(멈춤·순서·다시 시작)은 막는다(채팅은 대답만) */
   if ((b.ev === 'ctl-set' || b.ev === 'move' || b.ev === 'restart') && (await secChatOnly(env, now))) return J({ ok: false, error: 'claude.ai 채팅으로 온 말이 있어 15분 동안 비서실장은 멈춤·순서·다시 시작을 못 해요. 급하면 나의 회사 화면 버튼을 눌러 주세요' });
   if (b.ev === 'ctl-set') {
@@ -480,7 +487,7 @@ async function handleLog(request, env) {
   }
   if (b.ev === 'sec-decide') {
     await ordEnsure(env);
-    const r = await secDecide(env, b, now);
+    const r = await secDecide(env, Object.assign({}, b, { _srv: 0 }), now);
     /* [226] 앱 말은 이 컴퓨터의 훅이 남긴 것이라(로그인 화면을 거치지 않음), 그 말로 결정이 적히면 텔레그램으로 알려 대표님이 한 게 아니면 바로 드러나게 */
     if (r && r.ok) { try { const x = await env.DB.prepare("SELECT src FROM agent_sec WHERE id = ?1 AND test = 0").bind(num(b.sec_id)).first(); if (x && x.src === 'app') await tgText(env, '앱에서 하신 말로 결정을 적었어요: ' + r.target + ' → ' + r.choice + '\n대표님이 하신 게 아니면 나의 회사에서 바로 멈춰 주세요.'); } catch (e) {} }
     return J(r);
@@ -2882,12 +2889,15 @@ async function secFallback(env, row, note, now) {
    앱에서 한 말(app)은 앱에 답이 이미 보이므로 기본 답을 만들지 않는다 */
 async function secSweep(env, now) {
   if (!(await secEnsure(env))) return;
-  const rs = await env.DB.prepare("SELECT id, ts, src, text, status, taken_ts FROM agent_sec WHERE status IN ('sent', 'taken') AND ts > ?1 ORDER BY id LIMIT 10").bind(now - 86400000).all();
+  const rs = await env.DB.prepare("SELECT id, ts, src, text, status, taken_ts FROM agent_sec WHERE status IN ('sent', 'taken', 'hold') AND ts > ?1 ORDER BY id LIMIT 10").bind(now - 86400000).all();
   const rows = (rs && rs.results) || [];
   const lateMs = rows.length && !(await secOnline(env, now)) ? 90 * 1000 : SEC_LATE_MS;
+  /* [281] 비서실장 창이 막 꺼진 때는 팀이 30초 뒤부터 받으므로, 받을 팀이 켜져 있으면 기본 답을 30초 더 기다린다 */
+  const offMs = rows.length && (await askTeamOn(env, now)) ? SEC_ON_MS * 2 : SEC_ON_MS;
   for (const x of rows) {
     if (x.src === 'app') { if (now - x.ts > 10 * 60000) await env.DB.prepare("UPDATE agent_sec SET status = 'done', answer = '앱에서 이어서 이야기했어요.', answer_ts = ?1 WHERE id = ?2 AND status = 'taken'").bind(now, x.id).run(); continue; }
-    if (x.status === 'sent' && now - x.ts > SEC_ON_MS) await secFallback(env, x, SEC_OFF_NOTE, now);
+    if (x.status === 'hold') { if (now - x.ts > SEC_ON_MS) await askPut(env, x, ASK_ERR, now, '나의 회사'); continue; }
+    if (x.status === 'sent' && now - x.ts > offMs) await secFallback(env, x, SEC_OFF_NOTE, now);
     else if (x.status === 'taken' && now - (x.taken_ts || x.ts) > lateMs) await secFallback(env, x, SEC_LATE_NOTE, now);
   }
 }
@@ -2896,11 +2906,14 @@ async function secAdd(env, src, text, uid, test) {
   if (!(await secEnsure(env))) return { ok: false, error: '대화를 저장하지 못했습니다' };
   const now = Date.now();
   if (uid) { const dup = await env.DB.prepare('SELECT id FROM agent_sec WHERE tg_uid = ?1').bind(uid).first(); if (dup) return { ok: true, id: dup.id, dup: 1 }; }
-  const r = await env.DB.prepare("INSERT INTO agent_sec (ts, src, text, status, tg_uid, test) VALUES (?1, ?2, ?3, 'sent', ?4, ?5) RETURNING id").bind(now, src, text, uid || null, test ? 1 : 0).first();
+  /* [281] 서버가 바로 처리할 말("본부1팀 멈춰" 등)은 'hold' 로 넣어 그 사이 다른 창이 가져가 두 번 처리하지 않게 한다. 처리할 말이 아니었으면 아래에서 'sent' 로 푼다 */
+  const dir = (src === 'web' || src === 'tg') && !!askCmd(text) && !(await secAlive(env, now));
+  const r = await env.DB.prepare("INSERT INTO agent_sec (ts, src, text, status, tg_uid, test) VALUES (?1, ?2, ?3, ?6, ?4, ?5) RETURNING id").bind(now, src, text, uid || null, test ? 1 : 0, dir ? 'hold' : 'sent').first();
   /* [281] 결정 답·멈춤처럼 팀이 대신 누르면 안 되는 것은 대표님 글자가 분명할 때만 서버가 바로 처리한다(비서실장 창이 켜져 있으면 예전처럼 그 창이) */
-  if (r && (src === 'web' || src === 'tg') && !(await secAlive(env, now))) {
-    let d = null; try { d = await askDirect(env, r.id, text, now); } catch (e) {}
+  if (r && dir) {
+    let d = null; try { d = await askDirect(env, r.id, text, now); } catch (e) { d = ASK_ERR; }
     if (d) { await askPut(env, { id: r.id, src: src }, d, now, '나의 회사'); return { ok: true, id: r.id, online: true, direct: 1 }; }
+    await env.DB.prepare("UPDATE agent_sec SET status = 'sent' WHERE id = ?1 AND status = 'hold'").bind(r.id).run();
   }
   const on = await secOnline(env, now);
   if (!on && r) await secFallback(env, { id: r.id, text: text }, SEC_OFF_NOTE, now);
@@ -2914,7 +2927,7 @@ async function secChat(env, now) {
   const hb = await secLastHb(env);
   const rows = ((rs && rs.results) || []).map(function (x) {
     let aj = null; if (x.aj) { try { aj = JSON.parse(x.aj); } catch (e) {} }
-    return { id: x.id, ts: x.ts, src: x.src, text: x.text, status: x.status, answer: x.answer || '', answer_ts: x.answer_ts, aj: aj, fb: !!x.fb, test: !!x.test, by: x.team && TEAMS[x.team] ? teamLabel(x.team) : '' };
+    return { id: x.id, ts: x.ts, src: x.src, text: x.text, status: x.status === 'hold' ? 'sent' : x.status, answer: x.answer || '', answer_ts: x.answer_ts, aj: aj, fb: !!x.fb, test: !!x.test, by: x.team && TEAMS[x.team] ? teamLabel(x.team) : '' };
   });
   return { rows: rows, online: await secOnline(env, now), hb: hb || null };
 }
@@ -2924,7 +2937,10 @@ async function secChat(env, now) {
    - 팀 채널이 ev 'ctl' 에 ask 를 붙여 오면 'tak-<팀>' 에 표시하고, 답할 말이 있으면 한 팀만 가져간다(한 문장 UPDATE). 하던 일이 적은 팀 먼저, 같으면 본부3팀 먼저, 20초 넘게 기다린 말은 아무 팀이나.
    - 팀이 할 수 있는 것(askDo): 답하기, 지시 대신 넣기, 목록 단추 몇 가지, 대표님 할 일의 [했어요]·[나중에]·[안 할래요]. 모두 자기가 맡은 말(화면·텔레그램, 1시간 안)에만.
    - 팀이 못 하는 것: 결정 답·멈춤·일시정지·다시 시작·창 다시 켜기. 대표님 글자가 분명하면 서버가 바로 하고(askDirect), 아니면 화면 단추를 안내한다. [네, 해 주세요]와 답 단추는 늘 대표님만. */
-const ASK_WAIT_MS = 20 * 1000, ASK_AGE_MS = 10 * 60000;
+const ASK_WAIT_MS = 20 * 1000, ASK_AGE_MS = 10 * 60000, ASK_DIR_MS = 3 * 60000;
+const ASK_ERR = '안 됐어요. 처리하다 멈춰서 됐는지 확실하지 않아요.\n나의 회사 화면에서 팀 카드와 [결정 필요] 카드를 보시고 단추로 눌러 주세요.';
+async function askTeamOn(env, now) { const r = await env.DB.prepare("SELECT MAX(ts) ts FROM agent_tasks WHERE k LIKE 'tak-%'").first(); return now - ((r && r.ts) || 0) < SEC_ON_MS; }
+async function secResting(env) { const r = await env.DB.prepare("SELECT v FROM agent_tasks WHERE k = 'sec-rest'").first(); return !!(r && r.v === '1'); }
 async function secAlive(env, now) { return now - (await secLastHb(env)) < SEC_ON_MS; }
 /* 지금 답할 창이 있나: 비서실장 창 또는 말 받기를 아는 팀 창 */
 async function secOnline(env, now) {
@@ -2940,11 +2956,26 @@ async function askStep(env, team, pc, now, ask) {
   if (await secAlive(env, now)) return out;
   try { await secResultsTell(env, now); } catch (e) {}
   try { const rv = await healDead(env, pc, now); if (rv.length) out.revive = rv; } catch (e) {}
+  /* 비서실장 창이 가져간 채 꺼진 말(앱에서 한 말은 앱에 답이 보이므로 빼고)도 팀이 이어 받는다 */
+  await env.DB.prepare("UPDATE agent_sec SET status = 'sent' WHERE status = 'taken' AND team IS NULL AND src != 'app' AND ts > ?1 AND taken_ts < ?2").bind(now - ASK_AGE_MS, now - SEC_ON_MS).run();
   const w = await env.DB.prepare("SELECT id, ts FROM agent_sec WHERE status = 'sent' AND ts > ?1 ORDER BY id LIMIT 1").bind(now - ASK_AGE_MS).first();
   if (!w || (now - w.ts < ASK_WAIT_MS && !(await askTurn(env, team, now)))) return out;
   const rs = await env.DB.prepare("UPDATE agent_sec SET status = 'taken', taken_ts = ?1, team = ?2, apc = ?3 WHERE id IN (SELECT id FROM agent_sec WHERE status = 'sent' AND ts > ?4 ORDER BY id LIMIT 3) AND status = 'sent' RETURNING id, ts, src, text, test").bind(now, team, pc, now - ASK_AGE_MS).all();
-  const rows = ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; });
-  if (rows.length) out.asks = rows;
+  const rows = [];
+  for (const x of ((rs && rs.results) || []).sort(function (a, c) { return a.id - c.id; })) {
+    /* 창이 바뀌는 30초 사이에 온 "본부1팀 멈춰"·"281 A안으로"도 팀에 넘기지 않고 서버가 바로 처리(3분 안의 말만) */
+    let d = null;
+    if ((x.src === 'web' || x.src === 'tg') && now - x.ts < ASK_DIR_MS && askCmd(x.text)) { try { d = await askDirect(env, x.id, x.text, now); } catch (e) { d = ASK_ERR; } }
+    if (d) await askPut(env, x, d, now, '나의 회사'); else rows.push(x);
+  }
+  if (rows.length) {
+    out.asks = rows;
+    /* 팀마다 대화를 따로 기억하므로, 바로 앞 대화(하루 안, 5개까지)를 짧게 함께 준다("그거 해 줘"를 알아듣게) */
+    try {
+      const hs = await env.DB.prepare("SELECT id, text, answer, team, fb FROM agent_sec WHERE id < ?1 AND ts > ?2 AND COALESCE(test, 0) = 0 ORDER BY id DESC LIMIT 5").bind(rows[0].id, now - 86400000).all();
+      out.ask_hist = ((hs && hs.results) || []).reverse().map(function (x) { return { q: cut(first(x.text), 160), a: cut(String(x.answer || '').replace(/\s*\n\s*/g, ' / '), 300), by: x.fb ? '' : x.team && TEAMS[x.team] ? teamLabel(x.team) : '비서실장' }; });
+    } catch (e) {}
+  }
   return out;
 }
 /* 지금 답하기 좋은 팀인가: 켜져 있고 일시정지가 아닌 팀 가운데 맡은 일(지시 + 답하는 중인 말)이 가장 적은 팀. 같으면 본부3팀 → 본부1팀 → 본부2팀 */
@@ -2991,12 +3022,15 @@ async function askDo(env, b, team, now) {
   if (b.ev === 'ask-add') {
     const text = String(b.text == null ? '' : b.text).trim();
     /* 단추 글("[작업목록] …", "[결정] …", "[대표님 네] …")을 흉내 내 결정·허락을 대신 적지 못하게 */
-    if (/^\s*\[/.test(text)) return { ok: false, error: '대신 넣는 지시는 대괄호로 시작할 수 없습니다. 결정 답과 [네]는 대표님이 화면 단추로 누르셔야 합니다' };
-    const dup = text ? await env.DB.prepare("SELECT id FROM agent_inbox WHERE text = ?1 AND ts > ?2 AND status != 'cancel' ORDER BY id DESC LIMIT 1").bind(text, now - 600000).first() : null;
+    if (text.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, function (c) { return c === '\n' ? c : ''; }).split('\n').some(function (l) { return /^[\s\p{P}\p{S}]*[\p{Ps}<＜〈《][\s\p{P}\p{S}]*(?:작업목록|결정|대표님|다시\s*시작|살펴보기|멈춤|급함)/u.test(l) || /^\s*[\p{Ps}]/u.test(l); })) return { ok: false, error: '대신 넣는 지시는 대괄호로 시작할 수 없습니다. 결정 답과 [네]는 대표님이 화면 단추로 누르셔야 합니다' };
+    if (!text) return { ok: false, error: '지시가 비어 있습니다' };
+    /* 받는 팀이 대표님이 직접 적으신 글과 구분하도록 끝줄에 표시를 붙인다(허락으로 읽지 않게) */
+    const said = '(' + ko + '이 대신 넣음. 대표님 말씀: ' + cut(first(x.text).replace(/\s+/g, ' '), 100) + ')';
+    const dup = await env.DB.prepare("SELECT id FROM agent_inbox WHERE (text = ?1 OR substr(text, 1, ?3) = ?4) AND ts > ?2 AND status != 'cancel' ORDER BY id DESC LIMIT 1").bind(text, now - 600000, text.length + 2, text + '\n(').first();
     if (dup) return { ok: true, id: dup.id, dup: 1 };
-    const r = await inboxInsert(env, text, x.test);
+    const r = await inboxInsert(env, text.slice(0, INBOX_MAX_TEXT - said.length - 1) + '\n' + said, x.test);
     if (!r.ok) return r;
-    await chatAdd(env, 'me', r.id, r.text + '\n(' + ko + '이 대신 넣음. 하신 말씀: ' + cut(x.text, 120) + ')', '', x.test);
+    await chatAdd(env, 'me', r.id, text + '\n(' + ko + '이 대신 넣음. 하신 말씀: ' + cut(x.text, 120) + ')', '', x.test);
     try { await secWatchAdd(env, r.id, x.id, now); } catch (e) {}
     return { ok: true, id: r.id };
   }
@@ -3024,12 +3058,13 @@ const ASK_RE = {
   pause: new RegExp('^(?:' + ASK_TEAM + '|' + ASK_ALL + ')' + ASK_ADV + '일시\\s*정지' + ASK_TAIL + '$'),
   resume: new RegExp('^(?:' + ASK_TEAM + '|' + ASK_ALL + ')' + ASK_ADV + '(?:다시\\s*시작|재개|일시\\s*정지\\s*(?:를\\s*)?(?:풀어|해제))' + ASK_TAIL + '$'),
   window: new RegExp('^' + ASK_TEAM + '(?:\\s*창(?:을|도)?)?' + ASK_ADV + '(?:다시\\s*켜|새로\\s*켜|껐다\\s*켜|재시작)' + ASK_TAIL + '$'),
-  decide: /^(?:결정\s*)?[#\[]?\s*(\d{1,4}(?:-[A-Za-z]?\d{1,3})?)\s*\]?\s*번?(?:은|는)?\s*[,:]?\s*(?:([A-Ea-e])\s*(?:안)?|(추천)(?:\s*(?:대로|안))?|(보류))\s*(?:으로|로)?\s*(?:진행|결정|선택)?\s*(?:할게|갈게|가자|하자|해|하세요)?\s*(?:줘|주세요)?\s*요?$/
+  decide: /^(?:결정\s*)?[#\[]?\s*(\d{1,4}(?:-[A-Za-z]?\d{1,3})?)\s*\]?\s*번?(?:은|는)?\s*[,:]?\s*(?:(?:([A-Ea-e])|(추천))\s*안(?:으로)(?:\s*(?:진행|결정|선택))?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?|([A-Ea-e])안(?:\s*(?:진행|결정|선택)(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?)?|([A-Ea-e])(?:로)?(?:\s*(?:진행|결정|선택))?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?|(추천)\s*대로(?:\s*(?:진행|결정|선택))?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?|(추천)안(?:\s*(?:진행|결정|선택)(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?)?|(보류)(?:로)?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?)$/
 };
 function askNormTxt(t) { return String(t == null ? '' : t).replace(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*/, '').replace(/[.!~?…\s]+$/g, '').replace(/\s+/g, ' ').trim(); }
 function askCmd(text) {
   const t = askNormTxt(text);
-  if (!t || t.length > 40 || /[?？]\s*$/.test(String(text))) return null;
+  if (!t || t.length > 40 || /[?？]/.test(String(text))) return null; /* 물음표가 하나라도 있으면 여쭤보시는 말일 수 있어 팀이 읽는다 */
+  if (/멈춰\s*요$|멈춰\s*라\s*요$/.test(t)) return null; /* "자꾸 멈춰요"처럼 알려 주시는 말일 수 있음 */
   let m;
   const tm = function (n) { return n ? ['bonbu' + n] : Object.keys(TEAMS); };
   if ((m = t.match(ASK_RE.stop))) return { act: 'stop', teams: tm(m[1]) };
@@ -3037,7 +3072,7 @@ function askCmd(text) {
   if ((m = t.match(ASK_RE.resume))) return { act: 'restart', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.window))) return { act: 'window', teams: tm(m[1]) };
   if (ASK_RE.lone.test(t)) return { act: 'which' };
-  if ((m = t.match(ASK_RE.decide))) return { act: 'decide', target: m[1], choice: m[4] ? '보류' : m[3] ? '추천' : m[2].toUpperCase() };
+  if ((m = t.match(ASK_RE.decide))) return { act: 'decide', target: m[1], choice: m[8] ? '보류' : m[3] || m[6] || m[7] ? '추천' : (m[2] || m[4] || m[5]).toUpperCase() };
   return null;
 }
 async function askDirect(env, secId, text, now) {
@@ -4154,6 +4189,7 @@ async function linkOp(env, b) {
   if (op === 'stop') {
     const team = String(b.team || '');
     if (!Object.prototype.hasOwnProperty.call(TEAMS, team)) return { ok: false, error: '멈출 팀은 본부1팀(bonbu1)·본부2팀(bonbu2)·본부3팀(bonbu3)만 됩니다' };
+    if (team === 'bonbu3' && !(await env.DB.prepare("SELECT 1 x FROM agent_tasks WHERE k = 'thb-bonbu3'").first())) return { ok: false, error: '본부3팀은 아직 켜진 적이 없습니다' };
     const r = await ctlSet(env, team, 'stop', 'me');
     try { await chatAdd(env, 'me', null, LINK_TAG + (TEAMS[team].label || team) + ' 즉시 멈춤', '', 0); } catch (e) {}
     return { ok: !!r.ok, team: team, stopped: r.stopped == null ? null : r.stopped, error: r.error };
@@ -4196,8 +4232,8 @@ export async function agentsRoute(request, env, path) {
       const u = await request.json().catch(function () { return {}; });
       const m = u && u.message;
       if (!m || !m.chat || String(m.chat.id) !== String(env.TG_CHAT) || typeof m.text !== 'string') return J({ ok: true });
-      /* [281] "비서실장 …"은 계속 받고, "본부 …"(본부3팀·본부1팀 멈춰 등)로 시작하는 글도 그대로 받는다 */
-      const mm = m.text.match(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*([\s\S]*)$/) || m.text.match(/^\s*(본부[\s\S]*)$/);
+      /* [281] "비서실장 …"은 계속 받고, "본부3팀 …"·"본부팀 …"으로 시작하는 글과 정해진 말("전부 멈춰", "281 A안으로")도 받는다 */
+      const mm = m.text.match(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*([\s\S]*)$/) || m.text.match(/^\s*(본부\s*[1-3]?\s*팀[\s\S]*)$/) || (askCmd(m.text) ? [0, m.text] : null);
       if (!mm) return J({ ok: true });
       let text = askNorm(mm[1]);
       if (!text) text = '(부르기만 함)';
