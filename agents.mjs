@@ -1933,7 +1933,7 @@ async function itemAct(env, b) {
   if (!cur || cur.status === 'moved') return { ok: false, error: '그 번호가 없습니다' };
   const no = refNo(id), note = clean(b.note, 200);
   /* [201] 비서실장이 대표님 대신 누른 버튼(ev sec-item, 대표님 말 1시간 안만): 채팅에 표시하고 멈춤·다시 시작 기록은 secretary */
-  const SEC = !!b._sec, SECN = b._by || '비서실장', SECBY = SEC ? '(' + SECN + '이 대신) ' : '', BY = SEC ? 'secretary' : 'me';
+  const SEC = !!b._sec, SECN = b._by || '비서실장', SECBY = SEC ? (SECN === '대화' ? '(대화로 말씀하심) ' : '(' + SECN + '이 대신) ') : '', BY = SEC ? 'secretary' : 'me';
   /* [159] 컴퓨터 전용 고르기 {pc: ''|'home'|'office'} */
   if (act === 'pconly') {
     const v = pcOnlyKey(b.pc);
@@ -3048,7 +3048,7 @@ async function askDo(env, b, team, now) {
   return { ok: false, error: '없는 동작입니다' };
 }
 /* 대표님 글자가 통째로 정해진 말일 때만(앞뒤에 다른 말이 섞이면 null → 팀이 읽고 단추를 안내).
-   "본부1팀 멈춰" "전부 멈춰" "2팀 일시정지" "본부3팀 다시 시작" "1팀 창 다시 켜 줘" "281 A안으로 해 줘" "281 추천대로" "281 보류" */
+   "본부1팀 멈춰" "전부 멈춰" "2팀 일시정지" "본부3팀 다시 시작" "1팀 창 다시 켜 줘" "281 A안으로 해 줘" "281 추천대로" "281 보류" "281 빼 줘" */
 const ASK_STOP = '(?:즉시\\s*멈춤|멈춰|멈춤|멈추|정지|중지|스톱|스탑)', ASK_TAIL = '\\s*(?:해|시켜|하게)?\\s*(?:줘|주세요|줄래|주십시오|라|요|하세요)?\\s*요?';
 const ASK_TEAM = '(?:본부\\s*)?([123])\\s*팀(?:을|를|은|는|만|도)?', ASK_ALL = '(?:전부|모두|전체|다|세\\s*팀(?:\\s*(?:다|모두|전부))?|(?:모든|전체)\\s*팀(?:을|를)?|팀\\s*(?:다|전부|모두))';
 const ASK_ADV = '(?:\\s*(?:지금|당장|바로|즉시|빨리|좀|일단))*\\s*';
@@ -3058,6 +3058,7 @@ const ASK_RE = {
   pause: new RegExp('^(?:' + ASK_TEAM + '|' + ASK_ALL + ')' + ASK_ADV + '일시\\s*정지' + ASK_TAIL + '$'),
   resume: new RegExp('^(?:' + ASK_TEAM + '|' + ASK_ALL + ')' + ASK_ADV + '(?:다시\\s*시작|재개|일시\\s*정지\\s*(?:를\\s*)?(?:풀어|해제))' + ASK_TAIL + '$'),
   window: new RegExp('^' + ASK_TEAM + '(?:\\s*창(?:을|도)?)?' + ASK_ADV + '(?:다시\\s*켜|새로\\s*켜|껐다\\s*켜|재시작)' + ASK_TAIL + '$'),
+  out: /^\[?\s*(\d{3,4})\s*\]?\s*번?(?:은|는|을|를)?\s*(?:목록에서\s*)?(?:빼|취소\s*해)\s*(?:줘|주세요)\s*요?$/,
   decide: /^(?:결정\s*)?[#\[]?\s*(\d{1,4}(?:-[A-Za-z]?\d{1,3})?)\s*\]?\s*번?(?:은|는)?\s*[,:]?\s*(?:(?:([A-Ea-e])|(추천))\s*안(?:으로)(?:\s*(?:진행|결정|선택))?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?|([A-Ea-e])안(?:\s*(?:진행|결정|선택)(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?)?|([A-Ea-e])(?:로)?(?:\s*(?:진행|결정|선택))?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?|(추천)\s*대로(?:\s*(?:진행|결정|선택))?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?|(추천)안(?:\s*(?:진행|결정|선택)(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?)?|(보류)(?:로)?(?:\s*(?:할게|갈게|가자|하자|해|하세요))?(?:\s*(?:줘|주세요))?\s*요?)$/
 };
 function askNormTxt(t) { return String(t == null ? '' : t).replace(/^\s*비서실장(?:님)?\s*[,.:：!]?\s*/, '').replace(/[.!~?…\s]+$/g, '').replace(/\s+/g, ' ').trim(); }
@@ -3072,6 +3073,7 @@ function askCmd(text) {
   if ((m = t.match(ASK_RE.resume))) return { act: 'restart', teams: tm(m[1]) };
   if ((m = t.match(ASK_RE.window))) return { act: 'window', teams: tm(m[1]) };
   if (ASK_RE.lone.test(t)) return { act: 'which' };
+  if ((m = t.match(ASK_RE.out)) && num(m[1]) >= 134) return { act: 'out', id: num(m[1]) }; /* 134 보다 작은 번호는 옛 번호일 수 있어 팀이 읽는다 */
   if ((m = t.match(ASK_RE.decide))) return { act: 'decide', target: m[1], choice: m[8] ? '보류' : m[3] || m[6] || m[7] ? '추천' : (m[2] || m[4] || m[5]).toUpperCase() };
   return null;
 }
@@ -3084,6 +3086,13 @@ async function askDirect(env, secId, text, now) {
     if (r.ok) return '됐어요. ' + r.target + ' 결정을 ‘' + (r.choice === '보류' ? '보류' : r.choice + '안') + '’으로 적었어요. 맡은 팀이 이어서 할게요.';
     if (/^그런 결정이 없습니다/.test(String(r.error))) return null; /* 결정 번호가 아니면(할 일 번호 등) 팀이 읽고 답한다 */
     return '안 됐어요. ' + r.error + '.\n나의 회사의 [결정 필요] 카드에서 단추를 눌러 주셔도 돼요.';
+  }
+  if (c.act === 'out') {
+    const x = await env.DB.prepare('SELECT title, text, status, team FROM agent_inbox WHERE id = ?1').bind(c.id).first();
+    if (!x) return null;
+    if (x.status === 'doing' || x.status === 'taken') return '안 됐어요. ' + refNo(c.id) + '은 지금 하고 있는 일이에요.\n먼저 “' + teamLabel(rowTeam(x)) + ' 멈춰”라고 적으신 뒤 다시 “' + c.id + ' 빼 줘”라고 해 주세요.\n멈추면 그 팀이 하던 다른 일도 함께 멈춰요.';
+    const r = await itemAct(env, { id: c.id, act: 'out', _sec: 1, _by: '대화' });
+    return r.ok ? '됐어요. ' + refNo(c.id) + ' ‘' + cut(x.title || first(x.text), 60) + '’을(를) 목록에서 뺐어요.' : '안 됐어요. ' + r.error + '.';
   }
   const ok = [], bad = [];
   for (const t of c.teams) {
