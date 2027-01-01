@@ -460,7 +460,7 @@ async function handleLog(request, env) {
   if ((b.ev === 'ctl-set' || b.ev === 'move' || b.ev === 'restart') && (await secChatOnly(env, now))) return J({ ok: false, error: 'claude.ai 채팅으로 온 말이 있어 15분 동안 비서실장은 멈춤·순서·다시 시작을 못 해요. 급하면 나의 회사 화면 버튼을 눌러 주세요' });
   if (b.ev === 'ctl-set') {
     const team = teamOf(b);
-    return J(await ctlSet(env, team, String(b.action || ''), 'secretary'));
+    return J(await ctlSet(env, team, String(b.action || ''), b.why === 'items-switch' ? 'switch' : 'secretary'));
   }
   if (b.ev === 'move') return J(await inboxMove(env, b.id, String(b.where || '')));
   if (b.ev === 'restart') return J(await inboxRestart(env, b.id, 'secretary'));
@@ -3120,7 +3120,13 @@ export async function ctlSet(env, team, action, by) {
   if (['stop', 'pause', 'resume', 'restart'].indexOf(action) < 0) return { ok: false, error: '할 일은 stop·pause·resume·restart 중 하나입니다' };
   const v = await ctlRaw(env, team), now = Date.now();
   if (action === 'stop') { v.seq = (num(v.seq) || 0) + 1; v.stop_ts = now; v.stop_by = by; }
-  else { v.paused = action === 'pause' ? 1 : 0; v.paused_ts = now; }
+  else {
+    /* [281] 목록 스위치 도구(by 'switch')는 자기가 건 일시정지만 푼다 — 대표님이 거신 것은 그대로 둔다 */
+    if (by === 'switch') {
+      if (v.paused && v.paused_by !== 'switch') return action === 'pause' ? { ok: true, team: team, ctl: ctlView(v), restarted: 0, kept: 1 } : { ok: false, error: '이 도구가 건 일시정지가 아니라 풀 수 없습니다. 나의 회사 화면 팀 카드에서 눌러 주세요' };
+    }
+    v.paused = action === 'pause' ? 1 : 0; v.paused_ts = now; v.paused_by = action === 'pause' ? by : '';
+  }
   await ctlPut(env, team, v);
   /* [132] 스위치가 켜져 있으면 즉시 멈춤 때 그 팀 진행 중 일을 상태 stop 으로 바꾼다(꺼져 있으면 예전처럼 멈춤 시각으로만 판단) */
   let stopped = null;
