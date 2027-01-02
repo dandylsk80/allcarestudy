@@ -1015,6 +1015,21 @@ async function callinTitle(domain, page) {
      5분 안에 전화 버튼 클릭이 있으면 더 가까운 방문이 있어도 클릭을 보인다(직접 증거).
    - 대상: 8282 가 적힌 결제 10곳 + 따로 기록되는 결제 사이트(XSITE). 봇 거르기는 대시보드와 같다(DASH_SKIP_SQL·BOT_SQL). */
 const CALLIN_WIN_MIN = 5, CALLIN_TEL_MIN = 5;
+/* 전화·문자 누름만 따로 적는 사이트(2027-01-02): 그 D1(XDB3)은 읽기만 하고 events 로 옮기지 않는다. 이름·주소는 시크릿 XSITE3(JSON: name, domain)에만.
+   못 읽거나 3초를 넘으면 없는 셈 친다 — 이 사이트 때문에 8282 알림이 늦거나 빠지면 안 된다. 전화 단추 = 전화 클릭, 문자 단추 = 방문으로 본다. */
+async function callinTaps(env, fromMs, toMs) {
+  const none = { site: null, rows: [] };
+  try {
+    if (!env.XDB3 || !env.XSITE3) return none;
+    const m = JSON.parse(env.XSITE3);
+    if (!m || !m.name) return none;
+    const q = env.XDB3.prepare("SELECT at, path, kind, dev, src, sid FROM taps WHERE at >= ? AND at <= ? AND auto = '' AND our = 0 ORDER BY at DESC LIMIT 50").bind(fromMs, toMs).all();
+    const r = await Promise.race([q, new Promise(function (ok) { setTimeout(function () { ok(null); }, 3000); })]);
+    const SRC = { '네이버': 'naver', '구글': 'google', '다음': 'daum', '빙': 'bing', '그 밖': 'etc' }, DEV = { '휴대폰': 'mobile', 'PC': 'pc', '태블릿': 'tablet' };
+    return { site: [String(m.name), String(m.domain || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '')],
+      rows: ((r && r.results) || []).map(function (t) { return { site: '#taps', type: t.kind === '전화' ? 'tel' : 'view', page: t.path, ts: new Date(t.at).toISOString(), source: SRC[t.src] || 'direct', keyword: '', device: DEV[t.dev] || '', ip: t.sid }; }) };
+  } catch (e) { console.log('callin 누름 읽기 실패', e && e.message); return none; }
+}
 async function callinPrev(env, nowMs) {
   const sites = callinSites(env), keys = Object.keys(sites);
   try { await xSync(env, true); } catch (e) {}
@@ -1023,6 +1038,8 @@ async function callinPrev(env, nowMs) {
     + DASH_SKIP_SQL + BOT_SQL + " AND type IN ('tel', 'view') ORDER BY ts DESC LIMIT 300";
   const from = new Date(nowMs - CALLIN_WIN_MIN * 60000).toISOString(), to = new Date(nowMs + 5000).toISOString();
   const rows = ((await env.DB.prepare(q).bind(from, to, ...keys).all()) || {}).results || [];
+  const tp = await callinTaps(env, nowMs - CALLIN_WIN_MIN * 60000, nowMs + 5000);
+  if (tp.rows.length) { sites['#taps'] = tp.site; rows.push(...tp.rows); rows.sort(function (a, b) { return a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0; }); }
   if (!rows.length) return null;
   const who = {}; let n = 0;
   rows.forEach(function (r, i) { const k = r.site + '|' + (r.ip || ('#' + i)); if (!who[k]) { who[k] = 1; n++; } });
@@ -13985,6 +14002,19 @@ ${HEADER}<div class="wrap" style="text-align:center;padding-top:80px">
     const idx = hour % total;
     const slice = all.slice(idx * CHUNK, (idx + 1) * CHUNK);
     ctx.waitUntil(submitIndexNowChunk(postFreshUrls().concat(slice)));
+  }
+};
+/* 알림 대신 보내기(2027-01-02): 같은 계정의 다른 워커가 서비스 바인딩(entrypoint "relay")으로만 부른다. 인터넷 주소로는 닿지 않는다.
+   받은 글(텔레그램 HTML)을 이 워커의 열쇠로 한 번 보내고 텔레그램이 준 상태 번호만 돌려준다. 다시 보내기는 부른 쪽이 한다. */
+export const relay = {
+  async fetch(request, env) {
+    if (!env.TG_TOKEN || !env.TG_CHAT) return new Response(null, { status: 501 });
+    const text = (await request.text()).slice(0, 3500);
+    if (!text.trim()) return new Response(null, { status: 400 });
+    try {
+      const r = await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/sendMessage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: env.TG_CHAT, text: text, parse_mode: 'HTML', disable_web_page_preview: true }), signal: AbortSignal.timeout(3200) });
+      return new Response(null, { status: r.status === 204 ? 200 : r.status });
+    } catch (e) { return new Response(null, { status: 502 }); }
   }
 };
 export default ALLCARE_WORKER;

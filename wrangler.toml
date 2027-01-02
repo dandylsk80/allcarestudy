@@ -22,3 +22,8 @@ database_id = "e3b081c6-1307-4afa-956f-93f405f97aa4"
 [[d1_databases]]
 binding = "XDB2"
 database_id = "82753971-dd59-45fa-98b8-3a519ee16ab7"
+
+# 전화·문자 누름만 따로 적는 사이트의 D1 — 8282 알림의 "직전 5분"에 읽기(SELECT)만 한다. 이름·주소는 시크릿 XSITE3 에 둔다.
+[[d1_databases]]
+binding = "XDB3"
+database_id = "8d715de4-13a7-44d7-8c44-a6a1fd757e1c"
